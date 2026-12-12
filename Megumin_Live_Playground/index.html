@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>惠惠 Qwen3-TTS · 纯本机极速流式试听台 (Apple M4 Pro)</title>
+<style>
+  :root {
+    --bg: #0f0d13;
+    --card: #18141f;
+    --card-2: #211c2b;
+    --border: #2f283d;
+    --crimson: #e63946;
+    --crimson-soft: rgba(230, 57, 70, 0.16);
+    --gold: #f4b942;
+    --gold-soft: rgba(244, 185, 66, 0.14);
+    --green: #38d399;
+    --green-soft: rgba(56, 211, 153, 0.14);
+    --text: #f3effa;
+    --muted: #9e95b0;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at top right, rgba(230, 57, 70, 0.12), transparent 36%),
+                radial-gradient(circle at bottom left, rgba(56, 211, 153, 0.08), transparent 40%),
+                var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans", "Segoe UI", sans-serif;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 24px 20px 56px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 18px;
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+  .badge-local {
+    font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: var(--green-soft); color: var(--green); border: 1px solid rgba(56, 211, 153, 0.35);
+  }
+  .sub-links a {
+    color: var(--muted); text-decoration: none; font-size: 13px; border: 1px solid var(--border);
+    padding: 5px 11px; border-radius: 8px;
+  }
+  .sub-links a:hover { color: var(--text); border-color: var(--gold); }
+
+  .engine-card {
+    background: var(--card); border: 1px solid rgba(56, 211, 153, 0.45); border-radius: 14px;
+    padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 18px;
+  }
+  .eng-left { display: flex; flex-direction: column; gap: 4px; }
+  .eng-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #666; }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.loading { background: var(--gold); animation: pulse 1s infinite; }
+  .dot.err { background: var(--crimson); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+  .eng-meta { font-size: 12px; color: var(--muted); }
+  .eng-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .btn-xs {
+    background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+  }
+  .btn-xs:hover { border-color: var(--gold); }
+
+  .panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px; margin-bottom: 18px;
+  }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .seg {
+    display: inline-flex; background: var(--card-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 3px;
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--muted); padding: 6px 14px;
+    border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .seg button.active { background: var(--crimson); color: #fff; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    background: var(--card-2); border: 1px solid var(--border); color: #d7cee8;
+    border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer;
+  }
+  .chip:hover { border-color: var(--gold); color: var(--gold); }
+  textarea {
+    width: 100%; min-height: 92px; resize: vertical; background: #120f18; color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+    font-size: 16px; font-family: inherit; outline: none; margin-bottom: 14px;
+  }
+  textarea:focus { border-color: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+
+  .controls-box {
+    background: var(--card-2); border: 1px solid rgba(56, 211, 153, 0.35); border-radius: 12px;
+    padding: 12px 14px; margin-bottom: 12px;
+  }
+  .controls-title {
+    font-size: 12px; font-weight: 700; color: var(--green); letter-spacing: 0.4px;
+    margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .ctrl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
+  .ctrl-row label { display: inline-flex; align-items: center; gap: 6px; }
+  select, input[type="number"] {
+    background: #120f18; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 9px; font-size: 13px;
+  }
+
+  .action-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+  .btn-stream {
+    background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none;
+    border-radius: 12px; padding: 11px 22px; font-size: 15px; font-weight: 700;
+    cursor: pointer; box-shadow: 0 4px 16px rgba(16, 185, 129, 0.32);
+  }
+  .btn-stream:hover { filter: brightness(1.08); }
+  .btn-sec {
+    background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 15px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn-sec:hover { border-color: var(--gold); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .hint { font-size: 12px; color: var(--muted); }
+
+  .res-card {
+    background: var(--card); border: 1px solid rgba(56, 211, 153, 0.4); border-radius: 16px;
+    padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-bottom: 22px;
+  }
+  .res-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .res-title { font-size: 16px; font-weight: 700; }
+  .res-tag { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--green-soft); color: var(--green); }
+  .metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  @media (max-width: 640px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+  .metric {
+    background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 6px; text-align: center;
+  }
+  .metric .k { font-size: 11px; color: var(--muted); }
+  .metric .v { font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .v.fast { color: var(--green); }
+  .v.slow { color: var(--gold); }
+  .stream-bar {
+    height: 6px; border-radius: 999px; background: var(--card-2); overflow: hidden; display: none;
+  }
+  .stream-bar-fill {
+    height: 100%; width: 0%; background: linear-gradient(90deg, #10b981, #34d399); transition: width 0.15s;
+  }
+  audio { width: 100%; height: 40px; border-radius: 10px; }
+  .res-foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); }
+  .res-foot a { color: var(--gold); text-decoration: none; }
+  .err-box {
+    background: var(--crimson-soft); border: 1px solid rgba(230,57,70,0.45);
+    color: #ffb3ba; border-radius: 10px; padding: 9px 12px; font-size: 13px;
+  }
+
+  .hist-title { font-size: 15px; font-weight: 700; margin-bottom: 10px; color: var(--gold); }
+  .hist-item {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 14px; margin-bottom: 10px;
+  }
+  .hist-text { font-size: 14px; margin-bottom: 8px; display: flex; justify-content: space-between; gap: 10px; }
+  .hist-cell { background: var(--card-2); border-radius: 10px; padding: 8px 10px; font-size: 12px; }
+  .hist-cell audio { margin-top: 6px; height: 34px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>⚡ 惠惠 Qwen3-TTS · 纯本机极速流式试听台 <span class="badge-local" id="hwBadge">Apple M4 Pro · 24 GB · 纯本机离线</span></h1>
+    </div>
+    <div class="sub-links">
+      <a href="http://127.0.0.1:8765/" target="_blank">📊 25 组历史盲听总榜 (8765)</a>
+    </div>
+  </header>
+
+  <div class="engine-card">
+    <div class="eng-left">
+      <div class="eng-title"><span class="dot" id="dotQwen"></span>Qwen3-TTS 1.7B SFT ep4（本机主力引擎）</div>
+      <div class="eng-meta" id="metaQwen">检查状态中...</div>
+    </div>
+    <div class="eng-actions">
+      <select id="qwenPrec" onchange="switchQwenPrecision()" title="切换量化精度（0.6秒热切）">
+        <option value="8bit" selected>8-bit 无损极速 (推荐 · 2.9G)</option>
+        <option value="6bit">6-bit 极限提速 (2.5G)</option>
+        <option value="bf16">BF16 原版精度 (4.3G)</option>
+      </select>
+      <button class="btn-xs" onclick="engineCtrl('load')">预热</button>
+      <button class="btn-xs" onclick="engineCtrl('unload')">释放内存</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="justify-content: space-between;">
+      <div class="row" style="margin:0;">
+        <div class="seg">
+          <button id="langZh" class="active" onclick="setLang('zh')">🇨🇳 纯中文 (zh)</button>
+          <button id="langJa" onclick="setLang('ja')">🇯🇵 纯日语 (ja)</button>
+        </div>
+        <span class="hint">单句保持纯中文或纯日语效果最佳</span>
+      </div>
+    </div>
+
+    <div class="row">
+      <span class="hint">快捷试听句：</span>
+      <div class="presets" id="presetBar"></div>
+    </div>
+
+    <textarea id="textInput" placeholder="输入任何想让惠惠说的话...（按 ⌘ + Enter 立即流式极速开麦！）">吾名惠惠！乃红魔族首屈一指的大魔法师，今天就在你的电脑本机上展示最强的爆裂魔法吧！</textarea>
+
+    <div class="controls-box">
+      <div class="controls-title">
+        <span>⚡ Qwen3-TTS 极速吐字控制（Apple MLX 量化 + 因果增量流式声码器，按下 ~0.2s 立刻开口！）</span>
+      </div>
+      <div class="ctrl-row">
+        <label>流式吐字块长:
+          <select id="streamInterval">
+            <option value="0.32">⚡ 超低延迟 0.32s (~0.20s 开麦)</option>
+            <option value="0.5" selected>✨ 均衡流畅 0.50s (~0.35s 开麦 · 推荐)</option>
+            <option value="0.8">🎵 稳健长块 0.80s (~0.50s 开麦)</option>
+          </select>
+        </label>
+        <label>Temperature: <input type="number" id="qTemp" value="0.7" step="0.05" min="0.1" max="1.2" style="width:66px;" /></label>
+        <label>Top-P: <input type="number" id="qTopP" value="0.85" step="0.05" min="0.1" max="1.0" style="width:66px;" /></label>
+        <label>Seed: <input type="number" id="seedInput" value="42" style="width:68px;" /></label>
+      </div>
+    </div>
+
+    <div class="action-bar">
+      <button class="btn-stream" id="btnStream" onclick="runQwenStream()">⚡ 流式极速开麦（边生成边播 · 推荐）</button>
+      <button class="btn-sec" id="btnQwen" onclick="runQwenFull()">🎵 整句生成 WAV</button>
+      <span class="hint" id="runStatus"></span>
+    </div>
+  </div>
+
+  <div class="res-card">
+    <div class="res-head">
+      <div class="res-title">Qwen3-TTS 1.7B SFT ep4</div>
+      <span class="res-tag" id="tagQwen">Apple MLX 8-bit · 24 kHz</span>
+    </div>
+    <div class="metrics">
+      <div class="metric"><div class="k">首字开麦 TTFA</div><div class="v fast" id="qTtfa">--</div></div>
+      <div class="metric"><div class="k">整句耗时</div><div class="v" id="qTime">--</div></div>
+      <div class="metric"><div class="k">音频时长</div><div class="v" id="qDur">--</div></div>
+      <div class="metric"><div class="k">实时率 RTF</div><div class="v" id="qRtf">--</div></div>
+      <div class="metric"><div class="k">MLX 内存</div><div class="v" id="qRss">--</div></div>
+    </div>
+    <div class="stream-bar" id="streamBar"><div class="stream-bar-fill" id="streamBarFill"></div></div>
+    <div id="qErr"></div>
+    <audio id="qAudio" controls></audio>
+    <div class="res-foot">
+      <span id="qNote">点击绿色按钮体验极速瞬间开麦！</span>
+      <a id="qDl" href="#" download="megumin_qwen3_ep4.wav" style="display:none;">⬇️ 下载 WAV</a>
+    </div>
+  </div>
+
+  <div id="histWrap" style="display:none;">
+    <div class="hist-title">🕒 本次测试历史记录</div>
+    <div id="histList"></div>
+  </div>
+</div>
+
+<script>
+let currentLang = "zh";
+let busy = false;
+let audioCtx = null;
+
+const PRESETS = {
+  zh: [
+    { label: "💥 爆裂中二", text: "吾名惠惠！乃红魔族首屈一指的大魔法师，今天就在你的电脑本机上展示最强的爆裂魔法吧！" },
+    { label: "😤 傲娇吐槽", text: "喂！你盯着屏幕笑什么呢！？再敢小看我的魔法威力，我可真的要把你连同键盘一起炸飞哦！" },
+    { label: "🌸 温柔闲聊", text: "辛苦你啦，忙了这么久，要不要先休息一会儿，和我一起去外面吹吹风呢？" },
+    { label: "😳 害羞邀约", text: "那、那个……今晚刚好有空，你要不要陪我去散散步？才、才不是特意在等你呢！" },
+    { label: "⚡ 短句极速", text: "太好了！今天状态绝佳，马上出发去练习爆裂魔法吧！" },
+  ],
+  ja: [
+    { label: "💥 爆裂名乗り", text: "我が名はめぐみん！紅魔族随一の魔法の使い手にして、爆裂魔法を操りし者！我が力、見るがいい！" },
+    { label: "😤 ツンデレ", text: "ちょっと！どこを見ているんですか！？子供扱いしたら、本当に吹き飛ばしてあげますからね！" },
+    { label: "☀️ 日常会話", text: "今日はいい天気ですね。紅魔族は日に一度爆裂魔法を撃たないと死ぬのですよ？本当ですよ？" },
+    { label: "🌸 優しい", text: "いつも爆裂魔法の練習に付き合ってくれてありがとうございます。たまにはゆっくり話すのもいいですね。" },
+  ],
+};
+
+function renderPresets() {
+  const el = document.getElementById("presetBar");
+  el.innerHTML = "";
+  for (const p of PRESETS[currentLang]) {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = p.label;
+    b.onclick = () => { document.getElementById("textInput").value = p.text; };
+    el.appendChild(b);
+  }
+}
+
+function setLang(l) {
+  currentLang = l;
+  document.getElementById("langZh").classList.toggle("active", l === "zh");
+  document.getElementById("langJa").classList.toggle("active", l === "ja");
+  renderPresets();
+}
+
+function setBusy(b, msg) {
+  busy = b;
+  ["btnStream", "btnQwen"].forEach(id => document.getElementById(id).disabled = b);
+  document.getElementById("runStatus").textContent = msg || "";
+}
+
+async function pollStatus() {
+  try {
+    const r = await fetch("/api/status");
+    const d = await r.json();
+    if (d.hardware) {
+      document.getElementById("hwBadge").textContent = `${d.hardware.cpu} · ${d.hardware.mem_gb} GB · 纯本机离线`;
+    }
+    const info = d.qwen;
+    const dot = document.getElementById("dotQwen");
+    const meta = document.getElementById("metaQwen");
+    const tag = document.getElementById("tagQwen");
+    if (!info || !info.reachable) {
+      dot.className = "dot err";
+      meta.textContent = "Worker 启动中...";
+      return;
+    }
+    if (info.loading) {
+      dot.className = "dot loading";
+      meta.textContent = `正在加载并预热... (${(info.rss_mb/1024).toFixed(2)} GB)`;
+    } else if (info.loaded) {
+      dot.className = "dot on";
+      meta.textContent = `已热驻留 · ${(info.rss_mb/1024).toFixed(2)} GB · 加载 ${info.load_time_s}s`;
+    } else {
+      dot.className = "dot";
+      meta.textContent = `休眠省内存 (${info.rss_mb} MB) · 点击生成自动加载`;
+    }
+    if (info.backend) tag.textContent = `${info.backend} · ${info.sr/1000} kHz`;
+    if (info.precision) {
+      const sel = document.getElementById("qwenPrec");
+      if (!busy && sel.value !== info.precision) sel.value = info.precision;
+    }
+  } catch (e) {}
+}
+
+async function switchQwenPrecision() {
+  const prec = document.getElementById("qwenPrec").value;
+  setBusy(true, `正在热切 Qwen3-TTS 到 ${prec} 精度（约 1 秒）...`);
+  try {
+    const r = await fetch("/api/qwen/precision", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ precision: prec }),
+    });
+    const d = await r.json();
+    await pollStatus();
+    setBusy(false, d.ok ? `✅ 已切换至 ${d.backend}（加载 ${d.load_time_s}s，内存 ${(d.rss_mb/1024).toFixed(2)} GB）` : `切换失败: ${d.error}`);
+  } catch (e) {
+    setBusy(false, `切换出错: ${e}`);
+  }
+}
+
+async function engineCtrl(action) {
+  setBusy(true, `正在执行 ${action}...`);
+  await fetch(`/api/engine/qwen/${action}`, { method: "POST" });
+  await pollStatus();
+  setBusy(false, "");
+}
+
+function buildPayload() {
+  return {
+    text: document.getElementById("textInput").value.trim(),
+    lang: currentLang,
+    precision: document.getElementById("qwenPrec").value,
+    streaming_interval: parseFloat(document.getElementById("streamInterval").value || "0.5"),
+    temperature: parseFloat(document.getElementById("qTemp").value || "0.7"),
+    top_p: parseFloat(document.getElementById("qTopP").value || "0.85"),
+    seed: parseInt(document.getElementById("seedInput").value || "42", 10),
+  };
+}
+
+function base64ToInt16(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Int16Array(bytes.buffer);
+}
+
+function encodeWavFromInt16(chunks, sr) {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  const buf = new ArrayBuffer(44 + totalLen * 2);
+  const v = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  v.setUint32(4, 36 + totalLen * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  writeStr(36, "data");
+  v.setUint32(40, totalLen * 2, true);
+  let off = 44;
+  for (const c of chunks) {
+    for (let i = 0; i < c.length; i++, off += 2) v.setInt16(off, c[i], true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+async function runQwenStream() {
+  if (busy) return;
+  const payload = buildPayload();
+  if (!payload.text) { alert("请先输入一句台词！"); return; }
+
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+
+  setBusy(true, "⚡ 流式极速生成中，马上开麦...");
+  document.getElementById("qErr").innerHTML = "";
+  document.getElementById("qTtfa").textContent = "...";
+  document.getElementById("qTime").textContent = "...";
+  document.getElementById("qNote").textContent = "⏳ 等待首个流式音频块...";
+  const bar = document.getElementById("streamBar");
+  const fill = document.getElementById("streamBarFill");
+  bar.style.display = "block";
+  fill.style.width = "8%";
+
+  const tClient0 = performance.now();
+  const pcmChunks = [];
+  let sr = 24000;
+  let nextPlayTime = 0;
+  let firstChunkClientS = null;
+  let finalMeta = null;
+
+  try {
+    const resp = await fetch("/api/synth/qwen/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let leftover = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      leftover += dec.decode(value, { stream: true });
+      const lines = leftover.split("\n");
+      leftover = lines.pop();
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === "error") throw new Error(msg.error);
+        if (msg.type === "chunk") {
+          sr = msg.sr || 24000;
+          const pcm16 = base64ToInt16(msg.pcm16_b64);
+          pcmChunks.push(pcm16);
+
+          const f32 = new Float32Array(pcm16.length);
+          for (let i = 0; i < pcm16.length; i++) f32[i] = pcm16[i] / 32768.0;
+          const abuf = audioCtx.createBuffer(1, f32.length, sr);
+          abuf.copyToChannel(f32, 0);
+          const src = audioCtx.createBufferSource();
+          src.buffer = abuf;
+          src.connect(audioCtx.destination);
+          const nowCtx = audioCtx.currentTime;
+          if (nextPlayTime < nowCtx + 0.015) nextPlayTime = nowCtx + 0.015;
+          src.start(nextPlayTime);
+          nextPlayTime += abuf.duration;
+
+          if (firstChunkClientS === null) {
+            firstChunkClientS = (performance.now() - tClient0) / 1000;
+            document.getElementById("qTtfa").textContent = `${firstChunkClientS.toFixed(2)}s`;
+            document.getElementById("qNote").textContent = `🔊 已在 ${Math.round(firstChunkClientS*1000)}ms 开麦！正在边播边算...`;
+          }
+          fill.style.width = `${Math.min(95, 10 + msg.index * 8)}%`;
+        } else if (msg.type === "done") {
+          finalMeta = msg;
+        }
+      }
+    }
+
+    fill.style.width = "100%";
+    const wavBlob = encodeWavFromInt16(pcmChunks, sr);
+    const url = URL.createObjectURL(wavBlob);
+    const aud = document.getElementById("qAudio");
+    const dl = document.getElementById("qDl");
+    aud.src = url;
+    dl.href = url;
+    dl.style.display = "inline";
+
+    if (finalMeta) {
+      const ttfaShow = firstChunkClientS || finalMeta.ttfa_s;
+      document.getElementById("qTtfa").textContent = `${ttfaShow.toFixed(2)}s`;
+      document.getElementById("qTime").textContent = `${finalMeta.gen_time_s}s`;
+      document.getElementById("qDur").textContent = `${finalMeta.duration_s}s`;
+      const rEl = document.getElementById("qRtf");
+      rEl.textContent = `${finalMeta.rtf.toFixed(2)}x`;
+      rEl.className = "v " + (finalMeta.rtf < 1.0 ? "fast" : "slow");
+      document.getElementById("qRss").textContent = `${(finalMeta.rss_mb/1024).toFixed(2)}G`;
+      document.getElementById("qNote").textContent = `⚡ 流式完成！首字 ${Math.round(ttfaShow*1000)}ms 开麦，整句比实时快 ${(1/finalMeta.rtf).toFixed(1)} 倍`;
+      addHistory(payload.text, payload.lang, payload, {
+        url, ttfa: ttfaShow.toFixed(2),
+        gen_time: finalMeta.gen_time_s,
+        duration: finalMeta.duration_s,
+        rtf: finalMeta.rtf,
+      });
+    }
+    pollStatus();
+  } catch (e) {
+    document.getElementById("qErr").innerHTML = `<div class="err-box">流式生成失败: ${e.message}</div>`;
+    document.getElementById("qNote").textContent = "出错";
+  } finally {
+    setBusy(false, "✅ 流式播放完毕，可随时修改台词继续测试");
+    setTimeout(() => { bar.style.display = "none"; }, 1200);
+  }
+}
+
+async function runQwenFull() {
+  if (busy) return;
+  const payload = buildPayload();
+  if (!payload.text) { alert("请先输入一句台词！"); return; }
+  setBusy(true, `⚡ 正在用 Qwen3-TTS (${payload.precision}) 整句合成...`);
+  document.getElementById("qErr").innerHTML = "";
+  try {
+    const r = await fetch("/api/synth/qwen", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) {
+      let errText = `HTTP ${r.status}`;
+      try { const j = await r.json(); errText = j.error || errText; } catch {}
+      throw new Error(errText);
+    }
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const gen_time = r.headers.get("X-Gen-Time") || "?";
+    const duration = r.headers.get("X-Audio-Duration") || "?";
+    const rtf = parseFloat(r.headers.get("X-RTF") || "0");
+    const rss_mb = parseFloat(r.headers.get("X-RSS-MB") || "0");
+
+    document.getElementById("qTtfa").textContent = `${gen_time}s`;
+    document.getElementById("qTime").textContent = `${gen_time}s`;
+    document.getElementById("qDur").textContent = `${duration}s`;
+    const rEl = document.getElementById("qRtf");
+    rEl.textContent = `${rtf.toFixed(2)}x`;
+    rEl.className = "v " + (rtf < 1.0 ? "fast" : "slow");
+    document.getElementById("qRss").textContent = `${(rss_mb/1024).toFixed(2)}G`;
+    document.getElementById("qAudio").src = url;
+    const dl = document.getElementById("qDl");
+    dl.href = url;
+    dl.style.display = "inline";
+    document.getElementById("qNote").textContent = rtf < 1.0 ? `⚡ 比实时快 ${(1/rtf).toFixed(1)} 倍` : "本机推理完成";
+    addHistory(payload.text, payload.lang, payload, { url, gen_time, duration, rtf });
+    pollStatus();
+  } catch (e) {
+    document.getElementById("qErr").innerHTML = `<div class="err-box">生成失败: ${e.message}</div>`;
+    document.getElementById("qNote").textContent = "出错";
+  } finally {
+    setBusy(false, "✅ 合成完成！");
+  }
+}
+
+function addHistory(text, lang, payload, res) {
+  document.getElementById("histWrap").style.display = "block";
+  const list = document.getElementById("histList");
+  const item = document.createElement("div");
+  item.className = "hist-item";
+  const now = new Date().toLocaleTimeString();
+  item.innerHTML = `<div class="hist-text"><span><b>[${lang.toUpperCase()}]</b> ${text.replace(/</g,"&lt;")}</span><span style="color:var(--muted);font-size:12px;">${now}</span></div>
+    <div class="hist-cell"><div><b>Qwen3 (${payload.precision})</b> ${res.ttfa ? `· 开麦 ${res.ttfa}s` : ""} · 整句 ${res.gen_time}s / 音频 ${res.duration}s / RTF ${parseFloat(res.rtf).toFixed(2)}x</div><audio controls src="${res.url}"></audio></div>`;
+  list.prepend(item);
+}
+
+document.getElementById("textInput").addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") runQwenStream();
+});
+
+renderPresets();
+pollStatus();
+setInterval(pollStatus, 5000);
+</script>
+</body>
+</html>

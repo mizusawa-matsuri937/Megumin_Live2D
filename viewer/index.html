@@ -1,0 +1,1235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>惠惠 Live2D 动作 & 表情预览工作台</title>
+<style>
+  :root {
+    --bg: #0e1017;
+    --panel: #151823;
+    --panel-2: #1c2030;
+    --border: #282e42;
+    --text: #edf0f7;
+    --muted: #939db6;
+    --accent: #e54d42;
+    --accent-soft: rgba(229, 77, 66, 0.16);
+    --gold: #eab052;
+    --gold-soft: rgba(234, 176, 82, 0.16);
+    --ok: #3fb968;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    overflow: hidden;
+  }
+  .app {
+    display: grid;
+    grid-template-rows: 56px 1fr;
+    grid-template-columns: 1fr 420px;
+    width: 100vw; height: 100vh;
+  }
+
+  /* Header */
+  header {
+    grid-column: 1 / 3;
+    display: flex; align-items: center; gap: 12px;
+    padding: 0 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    z-index: 10;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+    font-weight: 700; font-size: 15px; letter-spacing: 0.2px;
+    white-space: nowrap;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ff8b6a, var(--accent));
+    box-shadow: 0 0 10px var(--accent);
+  }
+  select#model-select {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 10px; font-size: 13px; max-width: 310px;
+    outline: none; cursor: pointer;
+  }
+  select#model-select:focus { border-color: var(--accent); }
+  .toolbar {
+    display: flex; align-items: center; gap: 6px; margin-left: auto;
+    flex-wrap: nowrap;
+  }
+  .btn {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 7px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer;
+    transition: all 0.14s ease; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .btn:hover { border-color: #4a5578; background: #23283c; }
+  .btn.active { background: var(--accent-soft); border-color: var(--accent); color: #ffb3ad; }
+  .btn.gold { background: var(--gold-soft); border-color: var(--gold); color: #ffe0a3; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.08); }
+
+  /* Stage */
+  .stage-area {
+    position: relative; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    user-select: none;
+  }
+  .stage-area.bg-dark {
+    background: radial-gradient(circle at 50% 42%, #20263a 0%, #11141e 72%, #0a0c12 100%);
+  }
+  .stage-area.bg-light {
+    background: radial-gradient(circle at 50% 42%, #f4f6fb 0%, #dde2ee 100%);
+  }
+  .stage-area.bg-checker {
+    background-color: #202430;
+    background-image:
+      linear-gradient(45deg, #2a3040 25%, transparent 25%),
+      linear-gradient(-45deg, #2a3040 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2a3040 75%),
+      linear-gradient(-45deg, transparent 75%, #2a3040 75%);
+    background-size: 28px 28px;
+    background-position: 0 0, 0 14px, 14px -14px, -14px 0;
+  }
+  .stage-area.bg-green {
+    background: #00b140;
+  }
+  #stage-canvas {
+    width: 100%; height: 100%; display: block; cursor: grab;
+  }
+  #stage-canvas:active { cursor: grabbing; }
+
+  .hud-top-left {
+    position: absolute; top: 14px; left: 14px;
+    display: flex; flex-direction: column; gap: 6px;
+    pointer-events: none;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 11px; border-radius: 999px;
+    background: rgba(15, 18, 28, 0.78); backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-size: 12px; color: var(--text);
+    width: fit-content;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .pill.warn .dot { background: var(--gold); }
+
+  .hud-bottom {
+    position: absolute; left: 14px; right: 14px; bottom: 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    pointer-events: none;
+  }
+  .now-playing {
+    pointer-events: auto;
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(15, 18, 28, 0.84); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px; padding: 9px 13px; min-width: 280px;
+  }
+  .np-info { display: flex; flex-direction: column; gap: 2px; }
+  .np-title { font-size: 13px; font-weight: 600; }
+  .np-sub { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, monospace; }
+  .stage-hint {
+    background: rgba(15, 18, 28, 0.72); backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px; padding: 6px 10px;
+    font-size: 11px; color: var(--muted);
+  }
+
+  .loading-overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(14, 16, 23, 0.72); backdrop-filter: blur(4px);
+    font-size: 14px; color: var(--text); z-index: 5;
+  }
+  .loading-overlay.hidden { display: none; }
+
+  /* Sidebar */
+  aside {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .tabs {
+    display: grid; grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--border);
+    background: #121520;
+  }
+  .tab-btn {
+    padding: 12px 8px; border: none; background: transparent;
+    color: var(--muted); font-size: 13px; font-weight: 600;
+    cursor: pointer; border-bottom: 2px solid transparent;
+    transition: all 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(229, 77, 66, 0.07); }
+
+  .tab-body {
+    flex: 1; overflow-y: auto; padding: 12px 14px 20px;
+    display: none;
+  }
+  .tab-body.active { display: block; }
+  .tab-body::-webkit-scrollbar { width: 6px; }
+  .tab-body::-webkit-scrollbar-thumb { background: #2c334a; border-radius: 4px; }
+
+  .search-row {
+    display: flex; gap: 6px; margin-bottom: 12px;
+  }
+  .search-input {
+    flex: 1; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; font-size: 12.5px; outline: none;
+  }
+  .search-input:focus { border-color: var(--accent); }
+
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 14px 0 8px; padding-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .section-head:first-child { margin-top: 2px; }
+  .section-title {
+    font-size: 12px; font-weight: 700; color: var(--muted);
+    letter-spacing: 0.4px; display: flex; align-items: center; gap: 6px;
+  }
+  .badge {
+    background: var(--panel-2); color: var(--muted);
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 1px 7px; font-size: 11px; font-weight: 600;
+  }
+
+  .card-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 7px;
+  }
+  .motion-card {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 9px;
+    cursor: pointer; text-align: left;
+    transition: all 0.13s ease;
+    position: relative;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .motion-card:hover { border-color: #4e5a80; transform: translateY(-1px); background: #21263a; }
+  .motion-card.playing {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 1px rgba(229, 77, 66, 0.35);
+  }
+  .motion-card.overlay-on {
+    border-color: var(--gold);
+    background: var(--gold-soft);
+  }
+  .motion-card.empty-card {
+    opacity: 0.56; border-style: dashed;
+  }
+  .mc-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  }
+  .mc-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .mc-dur {
+    font-size: 10.5px; color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    white-space: nowrap;
+  }
+  .mc-stem {
+    font-size: 10.5px; color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .mc-desc { font-size: 11px; color: #b5bdd3; }
+  .mc-actions {
+    display: flex; gap: 4px; margin-top: 4px;
+  }
+  .mini-pill {
+    font-size: 10px; padding: 2px 6px; border-radius: 5px;
+    border: 1px solid var(--border); background: rgba(0, 0, 0, 0.24);
+    color: var(--muted); cursor: pointer;
+  }
+  .mini-pill:hover { color: var(--text); border-color: var(--gold); }
+  .mini-pill.on { background: var(--gold); color: #19140a; border-color: var(--gold); font-weight: 700; }
+
+  .tip-box {
+    background: rgba(234, 176, 82, 0.08);
+    border: 1px solid rgba(234, 176, 82, 0.25);
+    border-radius: 8px; padding: 8px 10px;
+    font-size: 11.5px; color: #e5cfa0; line-height: 1.5;
+    margin-bottom: 10px;
+  }
+
+  /* Parameter Studio */
+  .param-toolbar {
+    display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;
+  }
+  .param-group {
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden;
+    background: #181c29;
+  }
+  .param-group summary {
+    padding: 8px 10px; cursor: pointer;
+    font-size: 12px; font-weight: 700; color: var(--text);
+    background: var(--panel-2); user-select: none;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .param-list { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+  .param-row { display: flex; flex-direction: column; gap: 3px; }
+  .param-meta {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 11px;
+  }
+  .param-id {
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    color: #cdd5e8;
+  }
+  .param-id.modified { color: var(--gold); font-weight: 700; }
+  .param-val {
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    color: var(--muted); font-size: 11px;
+  }
+  input[type="range"] {
+    width: 100%; accent-color: var(--accent); height: 5px; cursor: pointer;
+  }
+  .toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    background: #232a40; color: #fff; border: 1px solid var(--gold);
+    padding: 8px 14px; border-radius: 8px; font-size: 12.5px;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+</style>
+<script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span class="brand-dot"></span>惠惠 Live2D 动作表情工作台</div>
+    <select id="model-select" title="切换模型"></select>
+    <div class="toolbar">
+      <button class="btn" id="btn-wait" title="播放待机呼吸">待机呼吸</button>
+      <button class="btn" id="btn-tour" title="自动依次轮播全部肢体动作">一键轮播</button>
+      <button class="btn active" id="btn-follow" title="鼠标跟随视线">视线跟随</button>
+      <button class="btn active" id="btn-blink" title="自动眨眼">自动眨眼</button>
+      <button class="btn active" id="btn-physics" title="物理摇动">物理</button>
+      <button class="btn" id="btn-bg" title="切换画布背景">背景: 暗夜</button>
+      <button class="btn" id="btn-reset-view" title="复位缩放和居中">复位视角</button>
+      <button class="btn" id="btn-reset-pose" title="清除所有表情叠加和参数覆写并重置">重置姿势</button>
+      <button class="btn" id="btn-shot" title="导出当前画面 PNG">截屏</button>
+    </div>
+  </header>
+
+  <main class="stage-area bg-dark" id="stage-area">
+    <canvas id="stage-canvas"></canvas>
+    <div class="loading-overlay" id="loading">正在加载 Live2D 运行时与模型...</div>
+
+    <div class="hud-top-left">
+      <div class="pill" id="pill-model"><span class="dot"></span><span id="hud-model-text">初始化中...</span></div>
+      <div class="pill warn" id="pill-overlay" style="display:none"><span class="dot"></span><span id="hud-overlay-text"></span></div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="now-playing">
+        <div class="np-info">
+          <div class="np-title" id="np-title">未播放动作</div>
+          <div class="np-sub" id="np-sub">点击右侧任意动作或表情开始预览</div>
+        </div>
+        <button class="btn" id="btn-replay">重播</button>
+      </div>
+      <div class="stage-hint">滚轮缩放 · 左键拖拽移动 · 双击复位视角</div>
+    </div>
+  </main>
+
+  <aside>
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="motions">动作 &amp; 表情</button>
+      <button class="tab-btn" data-tab="params">参数调试 / 导出表情</button>
+    </div>
+
+    <div class="tab-body active" id="tab-motions">
+      <div class="search-row">
+        <input type="text" class="search-input" id="motion-search" placeholder="筛选动作或表情（如：爆炎、害羞、Skill、Eye）...">
+      </div>
+      <div id="motions-container"></div>
+    </div>
+
+    <div class="tab-body" id="tab-params">
+      <div class="tip-box">
+        拖动滑块可实时覆写模型任意参数（含隐藏的红瞳发光、星星眼、冷汗、眼泪、腮红、左右 12 种手势）。调出满意的新表情后，点击下方即可导出标准 <code>.exp3.json</code> 文件。
+      </div>
+      <div class="search-row">
+        <input type="text" class="search-input" id="param-search" placeholder="搜索参数 ID（如 LIGHT、TEAR、HAND、MOUTH）...">
+      </div>
+      <div class="param-toolbar">
+        <button class="btn" id="btn-clear-overrides">清除全部参数覆写</button>
+        <button class="btn gold" id="btn-copy-exp">复制 .exp3.json</button>
+        <button class="btn primary" id="btn-dl-exp">下载 .exp3.json</button>
+      </div>
+      <div id="params-container"></div>
+    </div>
+  </aside>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+window.PIXI = PIXI;
+
+const state = {
+  catalog: [],
+  currentMeta: null,
+  app: null,
+  model: null,
+  followPointer: true,
+  eyeBlinkEnabled: true,
+  physicsEnabled: true,
+  bgIndex: 0,
+  bgs: [
+    { cls: 'bg-dark', label: '背景: 暗夜' },
+    { cls: 'bg-light', label: '背景: 浅灰' },
+    { cls: 'bg-checker', label: '背景: 透明格' },
+    { cls: 'bg-green', label: '背景: 绿幕' },
+  ],
+  playingMotion: null,
+  activeOverlays: new Map(), // stem -> { label, params }
+  paramOverrides: new Map(), // paramId -> value
+  paramMetaList: [],
+  gaze: {
+    targetX: 0,
+    targetY: 0,
+    curX: 0,
+    curY: 0,
+    eyeX: 0,
+    eyeY: 0,
+    pointerActive: false,
+    lastClientX: 0,
+    lastClientY: 0,
+    lastTime: 0,
+    params: null,
+  },
+  tourTimer: null,
+  tourQueue: [],
+  dragging: false,
+  dragStart: { x: 0, y: 0, mx: 0, my: 0 },
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function encodeModelPath(rel) {
+  return '/models/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+
+const GAZE_PARAM_CANDIDATES = {
+  angleX: ['PARAM_ANGLE_X', 'ParamAngleX'],
+  angleY: ['PARAM_ANGLE_Y', 'ParamAngleY'],
+  angleZ: ['PARAM_ANGLE_Z', 'ParamAngleZ'],
+  eyeBallX: ['PARAM_EYE_BALL_X', 'ParamEyeBallX'],
+  eyeBallY: ['PARAM_EYE_BALL_Y', 'ParamEyeBallY'],
+  bodyAngleX: ['PARAM_BODY_ANGLE_X', 'ParamBodyAngleX', 'ParamBodyAnglX'],
+  bodyAngleY: ['PARAM_BODY_ANGLE_Y', 'ParamBodyAngleY', 'ParamBodyAnglY'],
+};
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function resolveGazeParams(paramMetaList) {
+  const byExact = new Map();
+  const byUpper = new Map();
+  for (const p of paramMetaList) {
+    byExact.set(p.id, p);
+    byUpper.set(p.id.toUpperCase(), p);
+  }
+  const resolved = {};
+  for (const [key, candidates] of Object.entries(GAZE_PARAM_CANDIDATES)) {
+    let found = null;
+    for (const cid of candidates) {
+      found = byExact.get(cid) || byUpper.get(cid.toUpperCase()) || null;
+      if (found) break;
+    }
+    resolved[key] = found;
+  }
+  return resolved;
+}
+
+function updateGazeTargetFromClient(clientX, clientY) {
+  state.gaze.lastClientX = clientX;
+  state.gaze.lastClientY = clientY;
+  state.gaze.pointerActive = true;
+  if (!state.followPointer || !state.model || !state.app) return;
+
+  const canvas = $('stage-canvas');
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const model = state.model;
+  // Anchor gaze origin at head/eyes center (~24% from top of full-body model bounds)
+  const headX = model.x + model.width * 0.5;
+  const headY = model.y + model.height * 0.24;
+
+  const dx = px - headX;
+  const dy = headY - py; // screen Y grows downward; +dy means cursor is above eyes (look UP)
+
+  const rx = Math.max(160, Math.min(rect.width * 0.42, model.width * 0.72));
+  const ryUp = Math.max(110, Math.min(Math.max(headY, 140) * 0.85, model.height * 0.30));
+  const ryDown = Math.max(160, Math.min(Math.max(rect.height - headY, 200) * 0.65, model.height * 0.55));
+
+  state.gaze.targetX = clamp(dx / rx, -1, 1);
+  state.gaze.targetY = clamp(dy / (dy >= 0 ? ryUp : ryDown), -1, 1);
+}
+
+function clearGazeTarget() {
+  state.gaze.pointerActive = false;
+  state.gaze.targetX = 0;
+  state.gaze.targetY = 0;
+}
+
+function readCoreParam(cm, p) {
+  if (typeof cm.getParameterValueByIndex === 'function') {
+    return cm.getParameterValueByIndex(p.index);
+  }
+  if (typeof cm.getParameterValueById === 'function') {
+    return cm.getParameterValueById(p.id);
+  }
+  return cm._model.parameters.values[p.index];
+}
+
+function writeCoreParam(cm, p, val) {
+  const clamped = clamp(val, p.min, p.max);
+  if (typeof cm.setParameterValueByIndex === 'function') {
+    cm.setParameterValueByIndex(p.index, clamped);
+  } else {
+    cm.setParameterValueById(p.id, clamped);
+  }
+}
+
+function applyGazeTracking(cm) {
+  const gaze = state.gaze;
+  const gp = gaze.params;
+  if (!gp) return;
+
+  const now = performance.now();
+  const dt = gaze.lastTime ? clamp((now - gaze.lastTime) / 1000, 0, 0.05) : 1 / 60;
+  gaze.lastTime = now;
+
+  const active = state.followPointer && gaze.pointerActive;
+  const tx = active ? gaze.targetX : 0;
+  const ty = active ? gaze.targetY : 0;
+
+  // Exponential damping: eyes dart slightly faster than head/body for lifelike tracking
+  const eyeAlpha = 1 - Math.exp(-(active ? 16.0 : 10.0) * dt);
+  const headAlpha = 1 - Math.exp(-(active ? 9.5 : 7.5) * dt);
+
+  gaze.eyeX += (tx - gaze.eyeX) * eyeAlpha;
+  gaze.eyeY += (ty - gaze.eyeY) * eyeAlpha;
+  gaze.curX += (tx - gaze.curX) * headAlpha;
+  gaze.curY += (ty - gaze.curY) * headAlpha;
+
+  if (tx === 0 && Math.abs(gaze.eyeX) < 1e-4) gaze.eyeX = 0;
+  if (ty === 0 && Math.abs(gaze.eyeY) < 1e-4) gaze.eyeY = 0;
+  if (tx === 0 && Math.abs(gaze.curX) < 1e-4) gaze.curX = 0;
+  if (ty === 0 && Math.abs(gaze.curY) < 1e-4) gaze.curY = 0;
+
+  const ex = gaze.eyeX;
+  const ey = gaze.eyeY;
+  const hx = gaze.curX;
+  const hy = gaze.curY;
+
+  if (ex === 0 && ey === 0 && hx === 0 && hy === 0) return;
+
+  // 1. Eye balls: monotonic blend toward (ex, ey) so pupils reach full range even over 00_Wait_01's static offsets
+  if (gp.eyeBallX && ex !== 0) {
+    const p = gp.eyeBallX;
+    const base = readCoreParam(cm, p);
+    const w = Math.min(1, Math.abs(ex));
+    const target = ex >= 0 ? ex * p.max : Math.abs(ex) * p.min;
+    writeCoreParam(cm, p, base * (1 - w) + target);
+  }
+  if (gp.eyeBallY && ey !== 0) {
+    const p = gp.eyeBallY;
+    const base = readCoreParam(cm, p);
+    const w = Math.min(1, Math.abs(ey));
+    const target = ey >= 0 ? ey * p.max : Math.abs(ey) * p.min;
+    writeCoreParam(cm, p, base * (1 - w) + target);
+  }
+
+  // 2. Head angles: keep idle breathing alive while clearly turning toward cursor
+  if (gp.angleX && hx !== 0) {
+    const p = gp.angleX;
+    const base = readCoreParam(cm, p);
+    const scale = (p.max - p.min) / 60;
+    writeCoreParam(cm, p, base * (1 - 0.35 * Math.abs(hx)) + hx * 28 * scale);
+  }
+  if (gp.angleY && hy !== 0) {
+    const p = gp.angleY;
+    const base = readCoreParam(cm, p);
+    const scale = (p.max - p.min) / 60;
+    writeCoreParam(cm, p, base * (1 - 0.45 * Math.abs(hy)) + hy * 26 * scale);
+  }
+  if (gp.angleZ && (hx !== 0 || hy !== 0)) {
+    const p = gp.angleZ;
+    const base = readCoreParam(cm, p);
+    const scale = (p.max - p.min) / 60;
+    writeCoreParam(cm, p, base + hx * hy * -12 * scale);
+  }
+
+  // 3. Body angles: subtle torso turn & pitch follow
+  if (gp.bodyAngleX && hx !== 0) {
+    const p = gp.bodyAngleX;
+    const base = readCoreParam(cm, p);
+    const scale = (p.max - p.min) / 20;
+    writeCoreParam(cm, p, base * (1 - 0.25 * Math.abs(hx)) + hx * 8 * scale);
+  }
+  if (gp.bodyAngleY && hy !== 0) {
+    const p = gp.bodyAngleY;
+    const base = readCoreParam(cm, p);
+    const scale = (p.max - p.min) / 20;
+    writeCoreParam(cm, p, base + hy * 4 * scale);
+  }
+}
+
+function fitModelToStage() {
+  if (!state.model || !state.app) return;
+  const w = state.app.renderer.width / state.app.renderer.resolution;
+  const h = state.app.renderer.height / state.app.renderer.resolution;
+  const im = state.model.internalModel;
+  const scale = Math.min((w * 0.88) / im.originalWidth, (h * 0.90) / im.originalHeight);
+  state.model.scale.set(scale);
+  state.model.x = (w - state.model.width) / 2;
+  state.model.y = (h - state.model.height) / 2;
+  if (state.followPointer && state.gaze.pointerActive) {
+    updateGazeTargetFromClient(state.gaze.lastClientX, state.gaze.lastClientY);
+  }
+}
+
+function updateOverlayHud() {
+  const names = [];
+  for (const [, v] of state.activeOverlays) names.push(v.label);
+  const ovCount = state.paramOverrides.size;
+  if (ovCount > 0) names.push(`手动参数 ×${ovCount}`);
+  if (names.length > 0) {
+    $('pill-overlay').style.display = 'inline-flex';
+    $('hud-overlay-text').textContent = '实时叠加: ' + names.join(' + ');
+  } else {
+    $('pill-overlay').style.display = 'none';
+  }
+}
+
+function stopTour() {
+  if (state.tourTimer) {
+    clearTimeout(state.tourTimer);
+    state.tourTimer = null;
+  }
+  state.tourQueue = [];
+  $('btn-tour').classList.remove('active');
+  $('btn-tour').textContent = '一键轮播';
+}
+
+async function playMotionItem(m, silentToast = false) {
+  if (!state.model || !m) return;
+  state.playingMotion = m;
+  document.querySelectorAll('.motion-card.playing').forEach(el => el.classList.remove('playing'));
+  const card = document.querySelector(`.motion-card[data-stem="${CSS.escape(m.stem)}"]`);
+  if (card) card.classList.add('playing');
+
+  $('np-title').textContent = `${m.label}${m.desc ? ' — ' + m.desc : ''}`;
+  $('np-sub').textContent = `${m.file} · ${m.duration}s · ${m.curveCount} curves`;
+
+  try {
+    // MotionPriority.FORCE = 3
+    await state.model.motion(m.group, m.index, 3);
+  } catch (e) {
+    showToast('动作播放失败: ' + String(e));
+  }
+}
+
+function toggleExpressionOverlay(m) {
+  if (!m.overlayParams) return;
+  if (state.activeOverlays.has(m.stem)) {
+    state.activeOverlays.delete(m.stem);
+    showToast(`已取消叠加：${m.label}`);
+  } else {
+    // Allow stacking PARAM_LIGHT (Eye glow) with facial expressions; replace other facial expressions cleanly
+    if (m.stem !== '20_Expression_Eye_01') {
+      for (const k of Array.from(state.activeOverlays.keys())) {
+        if (k !== '20_Expression_Eye_01') state.activeOverlays.delete(k);
+      }
+    }
+    state.activeOverlays.set(m.stem, { label: m.label, params: m.overlayParams });
+    showToast(`已叠加表情：${m.label}（可与任意肢体动作混搭）`);
+  }
+  renderMotionsPanel();
+  updateOverlayHud();
+}
+
+function renderMotionsPanel() {
+  const meta = state.currentMeta;
+  const container = $('motions-container');
+  if (!meta) { container.innerHTML = ''; return; }
+  const q = ($('motion-search').value || '').trim().toLowerCase();
+  const match = (text) => !q || text.toLowerCase().includes(q);
+
+  const exps = meta.expressions || [];
+  const exprMotions = meta.motions.filter(m => m.kind === 'expression_motion');
+  const bodyMotions = meta.motions.filter(m => m.kind === 'body');
+  const emptyMotions = meta.motions.filter(m => m.kind === 'empty');
+
+  let html = '';
+
+  // 1. Standard .exp3.json Expressions
+  html += `<div class="section-head"><div class="section-title">标准表情 (.exp3.json) <span class="badge">${exps.length}</span></div></div>`;
+  if (exps.length === 0) {
+    html += `<div class="tip-box">当前模型未配置独立 <code>.exp3.json</code>（原手游把表情做成了下方 ${exprMotions.length} 个表情动作）。点表情卡右下角 <b>“叠加”</b> 即可与任意肢体动作混搭；也可在右侧“参数调试”页自定义并导出标准 <code>.exp3.json</code>。</div>`;
+  } else {
+    html += `<div class="card-grid">` + exps.filter(e => match(e.name + ' ' + e.file)).map(e => `
+      <div class="motion-card" data-exp-idx="${e.index}">
+        <div class="mc-top"><span class="mc-title">${e.name}</span><span class="mc-dur">.exp3</span></div>
+        <div class="mc-stem">${e.file}</div>
+      </div>
+    `).join('') + `</div>`;
+  }
+
+  // 2. Expression Motions
+  const fExpr = exprMotions.filter(m => match(`${m.label} ${m.desc} ${m.stem}`));
+  if (fExpr.length > 0) {
+    html += `<div class="section-head">
+      <div class="section-title">表情动作 (20_Expression) <span class="badge">${fExpr.length}</span></div>
+      ${state.activeOverlays.size ? `<button class="mini-pill" id="btn-clear-overlays">清除叠加</button>` : ''}
+    </div>`;
+    html += `<div class="card-grid">` + fExpr.map(m => {
+      const isPlaying = state.playingMotion && state.playingMotion.stem === m.stem;
+      const isOverlay = state.activeOverlays.has(m.stem);
+      return `
+        <div class="motion-card ${isPlaying ? 'playing' : ''} ${isOverlay ? 'overlay-on' : ''}" data-stem="${m.stem}">
+          <div class="mc-top">
+            <span class="mc-title">${m.label}</span>
+            <span class="mc-dur">${m.duration}s</span>
+          </div>
+          <div class="mc-desc">${m.desc || '&nbsp;'}</div>
+          <div class="mc-stem">${m.stem}</div>
+          <div class="mc-actions">
+            <span class="mini-pill ${isOverlay ? 'on' : ''}" data-overlay-stem="${m.stem}">${isOverlay ? '✓ 已叠加' : '+ 叠加到动作'}</span>
+          </div>
+        </div>
+      `;
+    }).join('') + `</div>`;
+  }
+
+  // 3. Body Motions
+  const fBody = bodyMotions.filter(m => match(`${m.label} ${m.desc} ${m.stem}`));
+  if (fBody.length > 0) {
+    html += `<div class="section-head"><div class="section-title">肢体演出动作 <span class="badge">${fBody.length}</span></div></div>`;
+    html += `<div class="card-grid">` + fBody.map(m => {
+      const isPlaying = state.playingMotion && state.playingMotion.stem === m.stem;
+      return `
+        <div class="motion-card ${isPlaying ? 'playing' : ''}" data-stem="${m.stem}">
+          <div class="mc-top">
+            <span class="mc-title">${m.label}</span>
+            <span class="mc-dur">${m.duration}s</span>
+          </div>
+          <div class="mc-desc">${m.desc || '&nbsp;'}</div>
+          <div class="mc-stem">${m.stem}</div>
+        </div>
+      `;
+    }).join('') + `</div>`;
+  }
+
+  // 4. Empty Placeholder Motions
+  const fEmpty = emptyMotions.filter(m => match(`${m.label} ${m.desc} ${m.stem}`));
+  if (fEmpty.length > 0) {
+    html += `<div class="section-head"><div class="section-title">空占位动作 (0 curves) <span class="badge">${fEmpty.length}</span></div></div>`;
+    html += `<div class="card-grid">` + fEmpty.map(m => `
+      <div class="motion-card empty-card" data-stem="${m.stem}" title="原文件 Curves 为空数组，播放无画面变化">
+        <div class="mc-top">
+          <span class="mc-title">${m.label}</span>
+          <span class="mc-dur">0 curves</span>
+        </div>
+        <div class="mc-stem">${m.stem}</div>
+      </div>
+    `).join('') + `</div>`;
+  }
+
+  container.innerHTML = html;
+
+  // Bind clicks
+  const byStem = new Map(meta.motions.map(m => [m.stem, m]));
+  container.querySelectorAll('.motion-card[data-stem]').forEach(el => {
+    el.addEventListener('click', (ev) => {
+      const ovBtn = ev.target.closest('[data-overlay-stem]');
+      if (ovBtn) {
+        ev.stopPropagation();
+        toggleExpressionOverlay(byStem.get(ovBtn.dataset.overlayStem));
+        return;
+      }
+      stopTour();
+      playMotionItem(byStem.get(el.dataset.stem));
+    });
+  });
+  container.querySelectorAll('.motion-card[data-exp-idx]').forEach(el => {
+    el.addEventListener('click', () => {
+      if (state.model) state.model.expression(Number(el.dataset.expIdx));
+    });
+  });
+  const clrOv = $('btn-clear-overlays');
+  if (clrOv) {
+    clrOv.addEventListener('click', () => {
+      state.activeOverlays.clear();
+      renderMotionsPanel();
+      updateOverlayHud();
+    });
+  }
+}
+
+function classifyParamGroup(id) {
+  const u = id.toUpperCase();
+  if (/(LIGHT|TWINKLE|CHEEK|TEAR|SWEAT|SHADOW|FACE_CHANGE)/.test(u)) return '1. 特效 / 脸红 / 泪汗 / 红瞳发光';
+  if (/(EYE|BROW)/.test(u)) return '2. 眼睛与眉毛';
+  if (/MOUTH/.test(u)) return '3. 嘴型';
+  if (/(HAND|ARM|SHOULDER|SHOLDER)/.test(u)) return '4. 手臂与 12 种手势';
+  if (/(ANGLE|BODY|BREATH|STRETCH|POSITION|ROTATION)/.test(u)) return '5. 头部与身体姿态';
+  return '6. 头发 / 服饰物理与其他';
+}
+
+function buildParamsPanel() {
+  const container = $('params-container');
+  const q = ($('param-search').value || '').trim().toLowerCase();
+  const groups = new Map();
+  for (const p of state.paramMetaList) {
+    if (q && !p.id.toLowerCase().includes(q)) continue;
+    const g = classifyParamGroup(p.id);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(p);
+  }
+  const sortedGroups = Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  container.innerHTML = sortedGroups.map(([gName, list], gi) => `
+    <details class="param-group" ${gi < 2 || q ? 'open' : ''}>
+      <summary><span>${gName}</span><span class="badge">${list.length}</span></summary>
+      <div class="param-list">
+        ${list.map(p => {
+          const isMod = state.paramOverrides.has(p.id);
+          const cur = isMod ? state.paramOverrides.get(p.id) : p.def;
+          const step = (p.max - p.min) <= 2 ? 0.01 : 0.1;
+          return `
+            <div class="param-row">
+              <div class="param-meta">
+                <span class="param-id ${isMod ? 'modified' : ''}" data-pid-label="${p.id}">${p.id}</span>
+                <span class="param-val" data-pid-val="${p.id}">${cur.toFixed(2)} (${p.min}..${p.max})</span>
+              </div>
+              <input type="range" min="${p.min}" max="${p.max}" step="${step}" value="${cur}" data-pid="${p.id}">
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </details>
+  `).join('');
+
+  container.querySelectorAll('input[type="range"][data-pid]').forEach(inp => {
+    inp.addEventListener('input', () => {
+      const pid = inp.dataset.pid;
+      const val = parseFloat(inp.value);
+      state.paramOverrides.set(pid, val);
+      const lbl = container.querySelector(`[data-pid-label="${CSS.escape(pid)}"]`);
+      const vEl = container.querySelector(`[data-pid-val="${CSS.escape(pid)}"]`);
+      const meta = state.paramMetaList.find(x => x.id === pid);
+      if (lbl) lbl.classList.add('modified');
+      if (vEl && meta) vEl.textContent = `${val.toFixed(2)} (${meta.min}..${meta.max})`;
+      updateOverlayHud();
+    });
+    inp.addEventListener('dblclick', () => {
+      const pid = inp.dataset.pid;
+      const meta = state.paramMetaList.find(x => x.id === pid);
+      state.paramOverrides.delete(pid);
+      if (meta) {
+        inp.value = meta.def;
+        const lbl = container.querySelector(`[data-pid-label="${CSS.escape(pid)}"]`);
+        const vEl = container.querySelector(`[data-pid-val="${CSS.escape(pid)}"]`);
+        if (lbl) lbl.classList.remove('modified');
+        if (vEl) vEl.textContent = `${meta.def.toFixed(2)} (${meta.min}..${meta.max})`;
+      }
+      updateOverlayHud();
+    });
+  });
+}
+
+function buildExp3Json() {
+  const merged = new Map();
+  for (const [, ov] of state.activeOverlays) {
+    for (const [k, v] of Object.entries(ov.params)) merged.set(k, v);
+  }
+  for (const [k, v] of state.paramOverrides) merged.set(k, v);
+  const parameters = [];
+  for (const [id, val] of merged) {
+    parameters.push({ Id: id, Value: Number(val.toFixed(4)), Blend: 'Overwrite' });
+  }
+  return JSON.stringify({
+    Type: 'Live2D Expression',
+    FadeInTime: 0.2,
+    FadeOutTime: 0.2,
+    Parameters: parameters,
+  }, null, 2);
+}
+
+async function loadModel(meta) {
+  stopTour();
+  $('loading').classList.remove('hidden');
+  $('loading').textContent = `正在加载 ${meta.label}...`;
+
+  if (state.model) {
+    state.app.stage.removeChild(state.model);
+    state.model.destroy({ children: true, texture: true, baseTexture: true });
+    state.model = null;
+  }
+
+  state.currentMeta = meta;
+  state.playingMotion = null;
+  state.activeOverlays.clear();
+  state.paramOverrides.clear();
+  updateOverlayHud();
+
+  const url = encodeModelPath(meta.model3RelPath);
+  try {
+    const model = await PIXI.live2d.Live2DModel.from(url, {
+      autoInteract: false,
+      motionPreload: 'NONE',
+    });
+    state.model = model;
+    state.app.stage.addChild(model);
+    fitModelToStage();
+
+    // Extract live moc3 parameters metadata
+    const cm = model.internalModel.coreModel;
+    const pObj = cm._model.parameters;
+    state.paramMetaList = [];
+    for (let i = 0; i < pObj.count; i++) {
+      state.paramMetaList.push({
+        index: i,
+        id: pObj.ids[i],
+        min: Number(pObj.minimumValues[i].toFixed(2)),
+        max: Number(pObj.maximumValues[i].toFixed(2)),
+        def: Number(pObj.defaultValues[i].toFixed(2)),
+      });
+    }
+
+    // Resolve gaze parameters across both UPPER_SNAKE_CASE (Konosuba FD) and CamelCase (Cubism 4 / c001)
+    const im = model.internalModel;
+    const gazeParams = resolveGazeParams(state.paramMetaList);
+    state.gaze.params = gazeParams;
+    state.gaze.curX = 0;
+    state.gaze.curY = 0;
+    state.gaze.eyeX = 0;
+    state.gaze.eyeY = 0;
+    state.gaze.lastTime = 0;
+    if (state.followPointer && state.gaze.pointerActive) {
+      updateGazeTargetFromClient(state.gaze.lastClientX, state.gaze.lastClientY);
+    } else {
+      state.gaze.targetX = 0;
+      state.gaze.targetY = 0;
+    }
+
+    // Sync standard internalModel param IDs and disable built-in focusController writes to prevent double-rotation on CamelCase models
+    if (gazeParams.angleX) im.idParamAngleX = gazeParams.angleX.id;
+    if (gazeParams.angleY) im.idParamAngleY = gazeParams.angleY.id;
+    if (gazeParams.angleZ) im.idParamAngleZ = gazeParams.angleZ.id;
+    if (gazeParams.eyeBallX) im.idParamEyeBallX = gazeParams.eyeBallX.id;
+    if (gazeParams.eyeBallY) im.idParamEyeBallY = gazeParams.eyeBallY.id;
+    if (gazeParams.bodyAngleX) im.idParamBodyAngleX = gazeParams.bodyAngleX.id;
+    if (im.focusController && typeof im.focusController.focus === 'function') {
+      im.focusController.focus(0, 0, true);
+    }
+    im.updateFocus = () => {};
+
+    // Hook beforeModelUpdate for physics toggle, eyeBlink toggle, expression overlays, gaze tracking & manual sliders
+    const origEyeBlink = im.eyeBlink;
+    const origPhysics = im.physics;
+    im.on('beforeModelUpdate', () => {
+      im.eyeBlink = state.eyeBlinkEnabled ? origEyeBlink : undefined;
+      im.physics = state.physicsEnabled ? origPhysics : undefined;
+      for (const [, ov] of state.activeOverlays) {
+        for (const [pid, val] of Object.entries(ov.params)) {
+          cm.setParameterValueById(pid, val);
+        }
+      }
+      applyGazeTracking(cm);
+      for (const [pid, val] of state.paramOverrides) {
+        cm.setParameterValueById(pid, val);
+      }
+    });
+
+    const bodyCnt = meta.motions.filter(m => m.kind === 'body').length;
+    const exprCnt = meta.motions.filter(m => m.kind === 'expression_motion').length;
+    $('hud-model-text').textContent = `${meta.label} · 肢体动作 ${bodyCnt} · 表情 ${exprCnt} · 参数 ${pObj.count}`;
+
+    renderMotionsPanel();
+    buildParamsPanel();
+
+    // Start with idle wait motion if available
+    const waitM = meta.motions.find(m => m.stem === '00_Wait_01' || m.stem === 'I_idling_motion_01');
+    if (waitM) {
+      await playMotionItem(waitM, true);
+    } else {
+      $('np-title').textContent = '默认站姿';
+      $('np-sub').textContent = '点击右侧动作或表情开始播放';
+    }
+    $('loading').classList.add('hidden');
+  } catch (err) {
+    $('loading').textContent = '加载模型失败: ' + String(err && err.message || err);
+    console.error(err);
+  }
+}
+
+async function init() {
+  if (typeof window.Live2DCubismCore === 'undefined' || !window.PIXI || !PIXI.live2d) {
+    $('loading').textContent = 'Live2D Cubism 4 运行时脚本加载失败（需要联网加载 CDN）';
+    return;
+  }
+
+  const stageEl = $('stage-area');
+  const canvas = $('stage-canvas');
+  state.app = new PIXI.Application({
+    view: canvas,
+    resizeTo: stageEl,
+    backgroundAlpha: 0,
+    antialias: true,
+    preserveDrawingBuffer: true,
+    resolution: Math.min(window.devicePixelRatio || 1, 2),
+    autoDensity: true,
+  });
+
+  // Load catalog from local server
+  const resp = await fetch('/api/catalog');
+  const data = await resp.json();
+  state.catalog = data.models || [];
+
+  const sel = $('model-select');
+  const byCat = new Map();
+  for (const m of state.catalog) {
+    if (!byCat.has(m.categoryLabel)) byCat.set(m.categoryLabel, []);
+    byCat.get(m.categoryLabel).push(m);
+  }
+  sel.innerHTML = Array.from(byCat.entries()).map(([cat, list]) =>
+    `<optgroup label="${cat}">${list.map(m => `<option value="${m.id}">${m.label} (${m.id})</option>`).join('')}</optgroup>`
+  ).join('');
+
+  sel.addEventListener('change', () => {
+    const target = state.catalog.find(m => m.id === sel.value);
+    if (target) loadModel(target);
+  });
+
+  // Canvas interactions: zoom, drag, focus, double-click reset
+  canvas.addEventListener('wheel', (e) => {
+    if (!state.model) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const oldScale = state.model.scale.x;
+    const newScale = Math.max(0.05, Math.min(2.5, oldScale * factor));
+    const ratio = newScale / oldScale;
+    state.model.x = mx - (mx - state.model.x) * ratio;
+    state.model.y = my - (my - state.model.y) * ratio;
+    state.model.scale.set(newScale);
+    if (state.followPointer && state.gaze.pointerActive) {
+      updateGazeTargetFromClient(e.clientX, e.clientY);
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!state.model || e.button !== 0) return;
+    state.dragging = true;
+    state.dragStart = { x: e.clientX, y: e.clientY, mx: state.model.x, my: state.model.y };
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!state.model) return;
+    if (state.dragging) {
+      state.model.x = state.dragStart.mx + (e.clientX - state.dragStart.x);
+      state.model.y = state.dragStart.my + (e.clientY - state.dragStart.y);
+      return;
+    }
+    updateGazeTargetFromClient(e.clientX, e.clientY);
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!state.model || state.dragging) return;
+    updateGazeTargetFromClient(e.clientX, e.clientY);
+  });
+  window.addEventListener('pointerup', (e) => {
+    if (state.dragging) {
+      state.dragging = false;
+      if (state.model && state.followPointer) {
+        updateGazeTargetFromClient(e.clientX, e.clientY);
+      }
+    }
+  });
+  document.documentElement.addEventListener('mouseleave', clearGazeTarget);
+  window.addEventListener('pointerout', (e) => {
+    if (!e.relatedTarget) clearGazeTarget();
+  });
+  window.addEventListener('blur', clearGazeTarget);
+  canvas.addEventListener('dblclick', fitModelToStage);
+  window.addEventListener('resize', () => setTimeout(fitModelToStage, 60));
+
+  // Toolbar buttons
+  $('btn-wait').addEventListener('click', () => {
+    stopTour();
+    const waitM = state.currentMeta?.motions.find(m => m.stem === '00_Wait_01' || m.stem === 'I_idling_motion_01');
+    if (waitM) playMotionItem(waitM);
+  });
+
+  $('btn-tour').addEventListener('click', () => {
+    if (state.tourTimer) {
+      stopTour();
+      showToast('已停止自动轮播');
+      return;
+    }
+    const list = (state.currentMeta?.motions || []).filter(m => m.kind !== 'empty');
+    if (!list.length) return;
+    state.tourQueue = list.slice();
+    $('btn-tour').classList.add('active');
+    $('btn-tour').textContent = '停止轮播';
+    const next = async () => {
+      if (!state.tourQueue.length) {
+        stopTour();
+        showToast('全部动作与表情轮播完毕');
+        return;
+      }
+      const item = state.tourQueue.shift();
+      await playMotionItem(item, true);
+      const waitMs = Math.max(1800, Math.min(4200, Math.round((item.duration || 2) * 1000)));
+      state.tourTimer = setTimeout(next, waitMs);
+    };
+    next();
+  });
+
+  $('btn-follow').addEventListener('click', (e) => {
+    state.followPointer = !state.followPointer;
+    e.currentTarget.classList.toggle('active', state.followPointer);
+    if (!state.followPointer) {
+      state.gaze.targetX = 0;
+      state.gaze.targetY = 0;
+    } else if (state.model) {
+      if (e.clientX || e.clientY) {
+        updateGazeTargetFromClient(e.clientX, e.clientY);
+      } else if (state.gaze.pointerActive) {
+        updateGazeTargetFromClient(state.gaze.lastClientX, state.gaze.lastClientY);
+      }
+    }
+  });
+  $('btn-blink').addEventListener('click', (e) => {
+    state.eyeBlinkEnabled = !state.eyeBlinkEnabled;
+    e.currentTarget.classList.toggle('active', state.eyeBlinkEnabled);
+  });
+  $('btn-physics').addEventListener('click', (e) => {
+    state.physicsEnabled = !state.physicsEnabled;
+    e.currentTarget.classList.toggle('active', state.physicsEnabled);
+  });
+  $('btn-bg').addEventListener('click', (e) => {
+    const area = $('stage-area');
+    area.classList.remove(state.bgs[state.bgIndex].cls);
+    state.bgIndex = (state.bgIndex + 1) % state.bgs.length;
+    area.classList.add(state.bgs[state.bgIndex].cls);
+    e.currentTarget.textContent = state.bgs[state.bgIndex].label;
+  });
+  $('btn-reset-view').addEventListener('click', fitModelToStage);
+  $('btn-reset-pose').addEventListener('click', () => {
+    stopTour();
+    state.activeOverlays.clear();
+    state.paramOverrides.clear();
+    if (state.model) {
+      state.model.internalModel.motionManager.stopAllMotions();
+      const cm = state.model.internalModel.coreModel;
+      for (const p of state.paramMetaList) cm.setParameterValueById(p.id, p.def);
+      if (typeof cm.saveParameters === 'function') cm.saveParameters();
+    }
+    clearGazeTarget();
+    state.gaze.curX = 0;
+    state.gaze.curY = 0;
+    state.gaze.eyeX = 0;
+    state.gaze.eyeY = 0;
+    state.gaze.lastTime = 0;
+    state.playingMotion = null;
+    $('np-title').textContent = '已重置为默认站姿';
+    $('np-sub').textContent = '已清除表情叠加与手动参数覆写';
+    renderMotionsPanel();
+    buildParamsPanel();
+    updateOverlayHud();
+  });
+  $('btn-replay').addEventListener('click', () => {
+    if (state.playingMotion) playMotionItem(state.playingMotion);
+  });
+  $('btn-shot').addEventListener('click', () => {
+    if (!state.app) return;
+    state.app.renderer.render(state.app.stage);
+    const a = document.createElement('a');
+    a.download = `${state.currentMeta?.id || 'megumin'}_${state.playingMotion?.stem || 'pose'}.png`;
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+    showToast('已导出当前画面 PNG');
+  });
+
+  // Tabs & search
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-body').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      $('tab-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+  $('motion-search').addEventListener('input', renderMotionsPanel);
+  $('param-search').addEventListener('input', buildParamsPanel);
+
+  $('btn-clear-overrides').addEventListener('click', () => {
+    state.paramOverrides.clear();
+    buildParamsPanel();
+    updateOverlayHud();
+    showToast('已清除全部手动参数覆写');
+  });
+  $('btn-copy-exp').addEventListener('click', async () => {
+    const txt = buildExp3Json();
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast('已复制 .exp3.json 到剪贴板');
+    } catch {
+      showToast('剪贴板不可用，请点击“下载 .exp3.json”');
+    }
+  });
+  $('btn-dl-exp').addEventListener('click', () => {
+    const txt = buildExp3Json();
+    const blob = new Blob([txt], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'custom_expression.exp3.json';
+    a.click();
+    showToast('已下载 custom_expression.exp3.json');
+  });
+
+  if (state.catalog.length > 0) {
+    await loadModel(state.catalog[0]);
+  }
+}
+
+window.addEventListener('load', init);
+</script>
+</body>
+</html>

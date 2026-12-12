@@ -1,0 +1,41 @@
+# OS & Editor
+.DS_Store
+**/.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python caches & virtual environments
+**/__pycache__/
+*.py[cod]
+*.pyo
+.venv*/
+**/.venv*/
+
+# Secrets & Environment Variables (keep .env.example template only)
+.env
+**/.env
+**/.env.*
+!**/.env.example
+
+# Personal Conversation History, Memory DBs, Backups & Runtime Logs
+Megumin_Live2D_Studio/data/*.sqlite3
+Megumin_Live2D_Studio/data/*.sqlite3-*
+Megumin_Live2D_Studio/data/*.db
+Megumin_Live2D_Studio/data/*.db-*
+Megumin_Live2D_Studio/data/backups/
+Megumin_Live2D_Studio/prompts/backups/
+**/logs/
+*.log
+
+# Large Model Weights, Audio Datasets, Archives & Local Game/Novel Assets
+models/
+classified/
+Megumin_Dataset_Verified/
+Megumin_Voice/
+Megumin_Voice_All_Clean/
+Megumin_3D_Reference/
+为美好世界献上祝福epub（截止绕道而行4）/
+doc/megumin_persona/
+*.zip

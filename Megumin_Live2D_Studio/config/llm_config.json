@@ -1,0 +1,25 @@
+{
+  "provider": "openai_compatible",
+  "base_url": "https://api.deepseek.com/v1",
+  "model": "deepseek-chat",
+  "temperature": 0.8,
+  "max_tokens": 2048,
+  "timeout_s": 30,
+  "max_history_turns": 10,
+  "max_segments": 6,
+  "ja_max_chars_hint": 100,
+  "zh_max_chars_hint": 85,
+  "rag_enabled": true,
+  "rag_inject_mode": "trailing_system",
+  "rag_token_budget": 750,
+  "memory_backend": "sqlite",
+  "memory_db_path": "data/memory.sqlite3",
+  "subtitle_fade_delay_ms": 3500,
+  "tts_error_hold_ms": 1800,
+  "error_messages": {
+    "missing_api_key": "唔……魔力回路尚未注入密钥（未配置 DEEPSEEK_API_KEY），快去 .env 补上魔力源吧！",
+    "upstream_timeout": "呜……远方的大魔法阵咏唱超时了（请求超过 30 秒），稍后再试一次吧！",
+    "upstream_error": "唔……魔力通信受到干扰，暂时没法接收到回音呢，请检查网络或配置后再试！",
+    "invalid_json_fallback": "唔……爆裂魔力稍微紊乱了，没能凝结成完整的咒文呢……"
+  }
+}

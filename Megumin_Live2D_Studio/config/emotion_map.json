@@ -1,0 +1,470 @@
+{
+  "neutral": {
+    "label": "平静待机",
+    "motion": "00_Wait_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": null
+  },
+  "happy": {
+    "label": "开心微笑",
+    "motion": "00_Happy_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": "20_Expression_Smile_01"
+  },
+  "proud": {
+    "label": "得意自豪",
+    "motion": "00_Pride_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": "20_Expression_Smile_01"
+  },
+  "angry": {
+    "label": "生气炸毛",
+    "motion": "00_Anger_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": "20_Expression_Anger_01"
+  },
+  "sad": {
+    "label": "失落委屈",
+    "motion": "00_Sad_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": "20_Expression_Sad_01"
+  },
+  "shy": {
+    "label": "害羞脸红",
+    "motion": "00_Shame_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": "20_Expression_Shame_01"
+  },
+  "surprised": {
+    "label": "惊讶慌张",
+    "motion": "00_Surprise_01",
+    "expression": null,
+    "eyeGlow": false,
+    "exprOnly": "20_Expression_Upset_01"
+  },
+  "excited": {
+    "label": "中二高燃",
+    "motion": "00_Excite_01",
+    "expression": null,
+    "eyeGlow": true,
+    "exprOnly": "20_Expression_Smile_01"
+  },
+  "directorVersion": 2,
+  "redEyeRule": {
+    "overlay": "20_Expression_Eye_01",
+    "maxPerTurn": 2,
+    "paramLightSafeMax": 30.0,
+    "forbidExpressionsOnAnger": [
+      "20_Expression_Smile_01",
+      "20_Expression_Puzzle_02"
+    ]
+  },
+  "motionConstraints": {
+    "00_Anger_02": {
+      "discreteEyeMesh": "PARAM_EYE_02",
+      "discreteMouthMesh": "PARAM_MOUTH_02",
+      "preserveTear": true,
+      "preferNativeFace": true
+    },
+    "00_Cry_01": {
+      "preserveTear": true,
+      "preferNativeFace": true
+    },
+    "00_Skill_01": {
+      "builtInParamLightPeak": 30.0,
+      "paramLightSafeMax": 30.0
+    },
+    "00_Skill_02": {
+      "preserveClosedEyes": true,
+      "forbidEyeGlow": true,
+      "forbidExpressions": [
+        "20_Expression_Serious_01",
+        "20_Expression_Anger_01"
+      ]
+    }
+  },
+  "flavorRecipes": {
+    "bluff": {
+      "desc": "挺胸摆谱却心虚冒冷汗或脸红死撑",
+      "allowedEmotions": ["neutral", "happy", "proud", "sad", "shy", "surprised", "excited"],
+      "motions": [
+        { "name": "00_Pride_01", "weight": 0.55 },
+        { "name": "00_Appeal_01", "weight": 0.30 },
+        { "name": "00_Upset_01", "weight": 0.15 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Upset_01", "weight": 0.62 },
+        { "name": "20_Expression_Shame_01", "weight": 0.38 }
+      ],
+      "exprWeightRange": [0.82, 0.96],
+      "eyeGlowRange": [0.0, 0.0],
+      "forceBodySwitch": false
+    },
+    "wry": {
+      "desc": "无奈歪头或待机苦笑",
+      "motions": [
+        { "name": "00_Wait_01", "weight": 0.55 },
+        { "name": "00_Puzzle_01", "weight": 0.30 },
+        { "name": "00_Sad_01", "weight": 0.15 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Puzzle_02", "weight": 1.0 }
+      ],
+      "exprWeightRange": [0.72, 0.92],
+      "eyeGlowRange": [0.0, 0.0],
+      "microActions": [
+        { "id": "M-2_scholar_tilt", "weight": 0.65 },
+        { "id": "M-3_side_glance", "weight": 0.35 }
+      ],
+      "forceBodySwitch": false
+    },
+    "fierce": {
+      "desc": "触及底线的冷厉红瞳威慑（严禁配笑脸）",
+      "allowedEmotions": ["angry"],
+      "motions": [
+        { "name": "00_Serious_01", "weight": 0.42 },
+        { "name": "00_Anger_03", "weight": 0.33 },
+        { "name": "00_Anger_01", "weight": 0.25 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Serious_01", "weight": 0.55 },
+        { "name": "20_Expression_Anger_01", "weight": 0.45 }
+      ],
+      "exprWeightRange": [0.90, 1.0],
+      "eyeGlowRange": [0.88, 1.0],
+      "forceBodySwitch": true
+    },
+    "sulk": {
+      "desc": "气鼓鼓含泪憋屈抗议",
+      "allowedEmotions": ["angry", "sad", "shy"],
+      "motions": [
+        { "name": "00_Anger_02", "weight": 0.82 },
+        { "name": "00_Cry_01", "weight": 0.18 }
+      ],
+      "expressions": [
+        { "name": null, "weight": 1.0 }
+      ],
+      "exprOnlyFallbackExpression": "20_Expression_Anger_01",
+      "exprWeightRange": [0.0, 0.0],
+      "eyeGlowRange": [0.0, 0.0],
+      "forceBodySwitch": true
+    },
+    "chant": {
+      "desc": "爆裂魔法蓄力咏唱与红魔共鸣",
+      "allowedEmotions": ["excited", "proud"],
+      "motions": [
+        { "name": "00_Skill_01", "weight": 0.72 },
+        { "name": "00_Excite_01", "weight": 0.28 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Serious_01", "weight": 0.65 },
+        { "name": null, "weight": 0.35 }
+      ],
+      "exprWeightRange": [0.80, 0.95],
+      "eyeGlowByEmotion": {
+        "excited": [1.0, 1.0],
+        "proud": [0.48, 0.60]
+      },
+      "forceBodySwitch": true
+    },
+    "exhausted": {
+      "desc": "爆裂魔法咏唱后空蓝瘫软虚脱、闭眼垂肩求背或饿肚子犯困",
+      "allowedEmotions": ["neutral", "sad", "shy", "happy", "proud"],
+      "motions": [
+        { "name": "00_Skill_02", "weight": 0.82 },
+        { "name": "00_Sad_01", "weight": 0.18 }
+      ],
+      "expressions": [
+        { "name": null, "weight": 0.55 },
+        { "name": "20_Expression_Sad_01", "weight": 0.20 },
+        { "name": "20_Expression_Shame_01", "weight": 0.15 },
+        { "name": "20_Expression_Puzzle_02", "weight": 0.10 }
+      ],
+      "exprOnlyFallbackExpression": "20_Expression_Sad_01",
+      "exprWeightRange": [0.62, 0.82],
+      "eyeGlowRange": [0.0, 0.0],
+      "forceBodySwitch": true
+    },
+    "doubt": {
+      "desc": "半眯眼怀疑审视",
+      "motions": [
+        { "name": "00_Doubt_01", "weight": 0.72 },
+        { "name": "00_Serious_01", "weight": 0.28 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Puzzle_01", "weight": 0.55 },
+        { "name": "20_Expression_Serious_01", "weight": 0.45 }
+      ],
+      "exprWeightRange": [0.78, 0.95],
+      "eyeGlowRange": [0.0, 0.0],
+      "forceBodySwitch": false
+    },
+    "puzzle": {
+      "desc": "歪头困惑不解",
+      "motions": [
+        { "name": "00_Puzzle_01", "weight": 0.78 },
+        { "name": "00_Wait_01", "weight": 0.22 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Puzzle_01", "weight": 0.75 },
+        { "name": "20_Expression_Puzzle_02", "weight": 0.25 }
+      ],
+      "exprWeightRange": [0.75, 0.94],
+      "eyeGlowRange": [0.0, 0.0],
+      "microActions": [
+        { "id": "M-2_scholar_tilt", "weight": 1.0 }
+      ],
+      "forceBodySwitch": false
+    },
+    "serious": {
+      "desc": "端庄正色推理或警告",
+      "motions": [
+        { "name": "00_Serious_01", "weight": 0.74 },
+        { "name": "00_Doubt_01", "weight": 0.26 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Serious_01", "weight": 1.0 }
+      ],
+      "exprWeightRange": [0.82, 0.98],
+      "eyeGlowRange": [0.0, 0.0],
+      "forceBodySwitch": false
+    },
+    "flustered": {
+      "desc": "慌乱动摇或害羞开心手足无措",
+      "allowedEmotions": ["neutral", "happy", "proud", "sad", "shy", "surprised", "excited"],
+      "motionsByEmotion": {
+        "happy": [
+          { "name": "00_Happy_01", "weight": 0.75 },
+          { "name": "00_Shame_01", "weight": 0.25 }
+        ],
+        "default": [
+          { "name": "00_Upset_01", "weight": 0.56 },
+          { "name": "00_Shame_01", "weight": 0.24 },
+          { "name": "00_Surprise_01", "weight": 0.20 }
+        ]
+      },
+      "expressionsByEmotion": {
+        "happy": [
+          { "name": "20_Expression_Shame_01", "weight": 1.0 }
+        ],
+        "shy": [
+          { "name": "20_Expression_Shame_01", "weight": 0.65 },
+          { "name": "20_Expression_Upset_01", "weight": 0.35 }
+        ],
+        "default": [
+          { "name": "20_Expression_Upset_01", "weight": 0.75 },
+          { "name": "20_Expression_Shame_01", "weight": 0.25 }
+        ]
+      },
+      "exprWeightRange": [0.82, 0.98],
+      "eyeGlowRange": [0.0, 0.0],
+      "forceBodySwitch": false
+    },
+    "smug": {
+      "desc": "红魔首席小恶魔式暗爽摆谱",
+      "allowedEmotions": ["neutral", "happy", "proud", "sad", "shy", "surprised", "excited"],
+      "motions": [
+        { "name": "00_Pride_01", "weight": 0.48 },
+        { "name": "00_Appeal_01", "weight": 0.37 },
+        { "name": "00_Happy_02", "weight": 0.15 }
+      ],
+      "expressions": [
+        { "name": "20_Expression_Smile_01", "weight": 0.72 },
+        { "name": "20_Expression_Puzzle_02", "weight": 0.28 }
+      ],
+      "exprWeightRange": [0.80, 0.96],
+      "eyeGlowRange": [0.0, 0.0],
+      "microActions": [
+        { "id": "M-1_proud_chin", "weight": 0.70 },
+        { "id": "M-3_side_glance", "weight": 0.30 }
+      ],
+      "forceBodySwitch": false
+    },
+    "gentle": {
+      "desc": "深夜柔声陪伴与直球暖意",
+      "motionsByEmotion": {
+        "neutral": [{ "name": "00_Wait_01", "weight": 1.0 }],
+        "happy": [
+          { "name": "00_Wait_01", "weight": 0.55 },
+          { "name": "00_Happy_01", "weight": 0.45 }
+        ],
+        "sad": [
+          { "name": "00_Sad_01", "weight": 0.65 },
+          { "name": "00_Wait_01", "weight": 0.35 }
+        ],
+        "shy": [
+          { "name": "00_Wait_01", "weight": 0.50 },
+          { "name": "00_Shame_01", "weight": 0.50 }
+        ],
+        "default": [{ "name": "00_Wait_01", "weight": 1.0 }]
+      },
+      "expressionsByEmotion": {
+        "neutral": [{ "name": "20_Expression_Smile_01", "weight": 0.65 }, { "name": null, "weight": 0.35 }],
+        "happy": [{ "name": "20_Expression_Smile_01", "weight": 0.80 }, { "name": "20_Expression_Shame_01", "weight": 0.20 }],
+        "sad": [{ "name": "20_Expression_Sad_01", "weight": 1.0 }],
+        "shy": [{ "name": "20_Expression_Shame_01", "weight": 1.0 }],
+        "default": [{ "name": "20_Expression_Smile_01", "weight": 1.0 }]
+      },
+      "exprWeightRange": [0.62, 0.84],
+      "eyeGlowRange": [0.0, 0.0],
+      "microActions": [
+        { "id": "M-2_scholar_tilt", "weight": 0.55 },
+        { "id": "M-3_side_glance", "weight": 0.45 }
+      ],
+      "forceBodySwitch": false
+    }
+  },
+  "directorPools": {
+    "neutral": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 1.0 }],
+        "expressions": [{ "name": null, "weight": 0.70 }, { "name": "20_Expression_Smile_01", "weight": 0.30 }],
+        "exprWeightRange": [0.60, 0.75],
+        "microActions": [{ "id": "M-2_scholar_tilt", "weight": 0.50 }, { "id": "M-3_side_glance", "weight": 0.50 }]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.60 }, { "name": "00_Puzzle_01", "weight": 0.20 }, { "name": "00_Serious_01", "weight": 0.20 }],
+        "expressions": [{ "name": null, "weight": 0.50 }, { "name": "20_Expression_Serious_01", "weight": 0.25 }, { "name": "20_Expression_Puzzle_01", "weight": 0.25 }],
+        "exprWeightRange": [0.85, 0.95]
+      },
+      "high": {
+        "motions": [{ "name": "00_Serious_01", "weight": 0.65 }, { "name": "00_Doubt_01", "weight": 0.35 }],
+        "expressions": [{ "name": "20_Expression_Serious_01", "weight": 1.0 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "happy": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.82 }, { "name": "00_Happy_01", "weight": 0.18 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 0.85 }, { "name": "20_Expression_Shame_01", "weight": 0.15 }],
+        "exprWeightRange": [0.64, 0.82],
+        "microActions": [{ "id": "M-1_proud_chin", "weight": 0.45 }, { "id": "M-3_side_glance", "weight": 0.55 }]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Happy_01", "weight": 0.58 }, { "name": "00_Happy_02", "weight": 0.42 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 0.82 }, { "name": "20_Expression_Puzzle_02", "weight": 0.18 }],
+        "exprWeightRange": [0.86, 0.98]
+      },
+      "high": {
+        "motions": [{ "name": "00_Happy_02", "weight": 0.68 }, { "name": "00_Appeal_01", "weight": 0.32 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 1.0 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "proud": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.80 }, { "name": "00_Pride_01", "weight": 0.20 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 0.75 }, { "name": "20_Expression_Puzzle_02", "weight": 0.25 }],
+        "exprWeightRange": [0.65, 0.84],
+        "microActions": [{ "id": "M-1_proud_chin", "weight": 0.75 }, { "id": "M-3_side_glance", "weight": 0.25 }]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Pride_01", "weight": 0.56 }, { "name": "00_Appeal_01", "weight": 0.44 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 0.78 }, { "name": "20_Expression_Serious_01", "weight": 0.22 }],
+        "exprWeightRange": [0.86, 0.98]
+      },
+      "high": {
+        "motions": [{ "name": "00_Appeal_01", "weight": 0.52 }, { "name": "00_Pride_01", "weight": 0.48 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 1.0 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "angry": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.72 }, { "name": "00_Doubt_01", "weight": 0.28 }],
+        "expressions": [{ "name": "20_Expression_Anger_01", "weight": 0.68 }, { "name": "20_Expression_Serious_01", "weight": 0.32 }],
+        "exprWeightRange": [0.65, 0.84]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Anger_01", "weight": 0.52 }, { "name": "00_Serious_01", "weight": 0.26 }, { "name": "00_Anger_02", "weight": 0.22 }],
+        "expressions": [{ "name": "20_Expression_Anger_01", "weight": 0.72 }, { "name": "20_Expression_Serious_01", "weight": 0.28 }],
+        "exprWeightRange": [0.86, 0.98]
+      },
+      "high": {
+        "motions": [{ "name": "00_Anger_03", "weight": 0.58 }, { "name": "00_Anger_01", "weight": 0.42 }],
+        "expressions": [{ "name": "20_Expression_Anger_01", "weight": 1.0 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "sad": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.78 }, { "name": "00_Sad_01", "weight": 0.22 }],
+        "expressions": [{ "name": "20_Expression_Sad_01", "weight": 0.78 }, { "name": "20_Expression_Puzzle_02", "weight": 0.22 }],
+        "exprWeightRange": [0.62, 0.82]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Sad_01", "weight": 0.74 }, { "name": "00_Upset_01", "weight": 0.26 }],
+        "expressions": [{ "name": "20_Expression_Sad_01", "weight": 0.82 }, { "name": "20_Expression_Upset_01", "weight": 0.18 }],
+        "exprWeightRange": [0.86, 0.98]
+      },
+      "high": {
+        "motions": [{ "name": "00_Cry_01", "weight": 0.68 }, { "name": "00_Sad_01", "weight": 0.32 }],
+        "expressions": [{ "name": "20_Expression_Sad_01", "weight": 1.0 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "shy": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.76 }, { "name": "00_Shame_01", "weight": 0.24 }],
+        "expressions": [{ "name": "20_Expression_Shame_01", "weight": 0.84 }, { "name": "20_Expression_Puzzle_02", "weight": 0.16 }],
+        "exprWeightRange": [0.64, 0.84],
+        "microActions": [{ "id": "M-3_side_glance", "weight": 1.0 }]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Shame_01", "weight": 0.75 }, { "name": "00_Upset_01", "weight": 0.25 }],
+        "expressions": [{ "name": "20_Expression_Shame_01", "weight": 0.80 }, { "name": "20_Expression_Upset_01", "weight": 0.20 }],
+        "exprWeightRange": [0.86, 0.98]
+      },
+      "high": {
+        "motions": [{ "name": "00_Shame_01", "weight": 0.58 }, { "name": "00_Upset_01", "weight": 0.42 }],
+        "expressions": [{ "name": "20_Expression_Shame_01", "weight": 0.70 }, { "name": "20_Expression_Upset_01", "weight": 0.30 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "surprised": {
+      "low": {
+        "motions": [{ "name": "00_Puzzle_01", "weight": 0.58 }, { "name": "00_Wait_01", "weight": 0.42 }],
+        "expressions": [{ "name": "20_Expression_Puzzle_01", "weight": 0.65 }, { "name": "20_Expression_Upset_01", "weight": 0.35 }],
+        "exprWeightRange": [0.66, 0.84],
+        "microActions": [{ "id": "M-2_scholar_tilt", "weight": 1.0 }]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Surprise_01", "weight": 0.64 }, { "name": "00_Upset_01", "weight": 0.36 }],
+        "expressions": [{ "name": "20_Expression_Upset_01", "weight": 0.75 }, { "name": "20_Expression_Puzzle_01", "weight": 0.25 }],
+        "exprWeightRange": [0.86, 0.98]
+      },
+      "high": {
+        "motions": [{ "name": "00_Surprise_01", "weight": 0.68 }, { "name": "00_Upset_01", "weight": 0.32 }],
+        "expressions": [{ "name": "20_Expression_Upset_01", "weight": 1.0 }],
+        "exprWeightRange": [1.0, 1.0]
+      }
+    },
+    "excited": {
+      "low": {
+        "motions": [{ "name": "00_Wait_01", "weight": 0.72 }, { "name": "00_Appeal_01", "weight": 0.28 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 0.70 }, { "name": "20_Expression_Serious_01", "weight": 0.30 }],
+        "exprWeightRange": [0.68, 0.84],
+        "eyeGlowRange": [0.46, 0.58],
+        "microActions": [{ "id": "M-4_crimson_twinkle", "weight": 1.0 }]
+      },
+      "mid": {
+        "motions": [{ "name": "00_Excite_01", "weight": 0.72 }, { "name": "00_Appeal_01", "weight": 0.28 }],
+        "expressions": [{ "name": "20_Expression_Smile_01", "weight": 0.65 }, { "name": "20_Expression_Serious_01", "weight": 0.35 }],
+        "exprWeightRange": [0.88, 1.0],
+        "eyeGlowRange": [0.92, 1.0]
+      },
+      "high": {
+        "motions": [{ "name": "00_Excite_01", "weight": 0.58 }, { "name": "00_Skill_01", "weight": 0.42 }],
+        "expressions": [{ "name": "20_Expression_Serious_01", "weight": 0.55 }, { "name": "20_Expression_Smile_01", "weight": 0.45 }],
+        "exprWeightRange": [1.0, 1.0],
+        "eyeGlowRange": [1.0, 1.0]
+      }
+    }
+  }
+}

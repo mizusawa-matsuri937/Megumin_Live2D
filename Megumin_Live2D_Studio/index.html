@@ -1,0 +1,3988 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>惠惠 Live2D · AI 对话与语音口型同步工作台</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g' cx='35%25' cy='30%25' r='70%25'%3E%3Cstop offset='0%25' stop-color='%23ff9b70'/%3E%3Cstop offset='55%25' stop-color='%23e6424a'/%3E%3Cstop offset='100%25' stop-color='%237c1824'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 10l5.6 15.6L53 20l-9.2 13.6L56 44l-16.4-2.2L36 56l-4-14.2L16 48l9.6-13.2L12 24l15.4 3.4z' fill='%23ffe39e'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<div class="studio-app">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand-mark">💥</span>
+      <span class="brand-title">惠惠 Live2D · AI 对话与语音口型工作台</span>
+      <span class="brand-sub">红魔校服（爆炎皮靴版）</span>
+    </div>
+    <div class="topbar-right">
+      <div class="engine-pill" title="Qwen3-TTS 1.7B SFT ep4 本机引擎状态">
+        <span class="status-dot" id="dotQwen"></span>
+        <span id="qwenStatusText">连接引擎中...</span>
+        <span class="meta-muted" id="qwenRssText"></span>
+      </div>
+      <button class="btn" id="btnEngineLoad" title="预热加载 Qwen3-TTS">预热</button>
+      <button class="btn" id="btnEngineUnload" title="释放 Qwen3-TTS 显存/内存">释放内存</button>
+      <button class="btn gold hidden" id="btnAudioRecover" type="button" title="浏览器暂停了自动发声，点击立即恢复声音并播报">🔊 恢复声音</button>
+      <button class="btn" id="btnAudioDriver" type="button" title="切换音频输出通道：极速流式 (WebAudio 分块流式 + 自动回退) ⇄ 原生稳定 (系统原生 HTML5 媒体通道，首包直出 + 同步口型)">⚡ 通道: 极速流式</button>
+      <button class="btn" id="btnAudioTest" type="button" title="播放双音测试提示音，立即检验当前扬声器/耳机是否有声">🔊 测音</button>
+      <span class="hw-chip" id="hwBadge">Apple MLX · 本机离线</span>
+    </div>
+  </header>
+
+  <!-- Left Column: Live2D Stage -->
+  <main class="stage-area bg-dark" id="stage-area">
+    <canvas id="stage-canvas"></canvas>
+
+    <div class="stage-loading" id="stageLoading">
+      <div class="spinner"></div>
+      <div id="stageLoadingText">正在加载 Live2D 运行时与校服模型...</div>
+    </div>
+
+    <!-- Top-left HUD -->
+    <div class="hud-top-left">
+      <div class="glass-pill" id="modelBadge">
+        <span class="status-dot on"></span>
+        <span id="modelBadgeText">惠惠 · 红魔校服（爆炎皮靴版）</span>
+      </div>
+      <div class="glass-pill" id="speechPill">
+        <span class="status-dot" id="speechDot"></span>
+        <span id="speechPillText">待机中 · 等待播报</span>
+      </div>
+      <div class="glass-pill overlay-pill" id="overlayPill" style="display:none;">
+        <span id="overlayPillText"></span>
+      </div>
+    </div>
+
+    <!-- Top-right Controls -->
+    <div class="hud-top-right">
+      <div class="stage-seg" role="group" aria-label="视角构图">
+        <button data-framing="closeup" id="btnFrameCloseup" title="脸部特写，清晰观察元音嘴型">特写看嘴型</button>
+        <button data-framing="halfbody" id="btnFrameHalf" class="active" title="半身构图">半身</button>
+        <button data-framing="full" id="btnFrameFull" title="全身构图（含皮靴）">全身重置</button>
+      </div>
+      <button class="stage-btn active" id="btnFollow" title="鼠标视线跟随">视线</button>
+      <button class="stage-btn active" id="btnBlink" title="自动眨眼">眨眼</button>
+      <button class="stage-btn active" id="btnPhysics" title="头发服饰物理摇动">物理</button>
+      <button class="stage-btn active" id="btnTalkMotion" title="说话时轻微点头呼吸律动">说话律动</button>
+      <button class="stage-btn" id="btnBg" title="切换画布背景">背景: 暗夜</button>
+      <button class="stage-btn" id="btnDrawer" title="展开动作与表情叠加抽屉">动作 / 表情</button>
+      <button class="stage-btn lab-trigger" id="btnMotionLab" type="button" title="打开微动作与切回过渡预演台，试看多套模板">🧪 动作预演</button>
+    </div>
+
+    <!-- Floating Expression & Motion Drawer -->
+    <section class="action-drawer hidden" id="actionDrawer" aria-label="动作与表情控制">
+      <div class="drawer-head">
+        <span>🎭 表情叠加 &amp; 动作</span>
+        <div style="display:flex;gap:5px;">
+          <button class="btn" id="btnResetPose" style="padding:3px 7px;font-size:11px;">复位</button>
+          <button class="btn" id="btnCloseDrawer" style="padding:3px 7px;font-size:11px;">✕</button>
+        </div>
+      </div>
+      <div class="drawer-body">
+        <div class="drawer-section-title">
+          <span>表情叠加（与说话口型共存）</span>
+          <button class="btn" id="btnClearOverlays" style="padding:2px 6px;font-size:10.5px;">清除叠加</button>
+        </div>
+        <div class="pill-grid" id="expressionGrid"></div>
+
+        <div class="drawer-section-title" style="margin-top:12px;">
+          <span>肢体动作</span>
+        </div>
+        <div class="pill-grid" id="motionGrid"></div>
+      </div>
+    </section>
+
+    <!-- Bottom-left Lip-Sync Telemetry Bar -->
+    <div class="hud-bottom-left">
+      <div class="telemetry-card" id="telemetryCard">
+        <div class="telemetry-head">
+          <div class="telemetry-title">
+            <span>👄 实时口型遥测</span>
+            <span class="engine-tag" id="telemetryEngineTag">wLipSync</span>
+          </div>
+          <button class="telemetry-toggle" id="btnToggleTelemetry" title="折叠/展开口型遥测">收起</button>
+        </div>
+        <div class="telemetry-body">
+          <div class="vowel-meters">
+            <div class="v-col" data-vowel="A"><div class="v-track"><div class="v-fill" id="vFillA"></div></div><span class="v-lbl">A</span></div>
+            <div class="v-col" data-vowel="I"><div class="v-track"><div class="v-fill" id="vFillI"></div></div><span class="v-lbl">I</span></div>
+            <div class="v-col" data-vowel="U"><div class="v-track"><div class="v-fill" id="vFillU"></div></div><span class="v-lbl">U</span></div>
+            <div class="v-col" data-vowel="E"><div class="v-track"><div class="v-fill" id="vFillE"></div></div><span class="v-lbl">E</span></div>
+            <div class="v-col" data-vowel="O"><div class="v-track"><div class="v-fill" id="vFillO"></div></div><span class="v-lbl">O</span></div>
+            <div class="dom-badge" id="domVowelBadge" title="当前主导元音">-</div>
+          </div>
+          <div class="mouth-readout">
+            <span>OPEN <b id="mOpenY">0.00</b></span>
+            <span>FORM <b id="mForm">0.00</b></span>
+            <span>SC_X <b id="mScaleX">0.00</b></span>
+            <span>SC_Y <b id="mScaleY">0.00</b></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage Subtitle HUD (strictly avoids #telemetryCard & .hud-bottom-right) -->
+    <div id="stageSubtitleBar" role="status" aria-live="polite" aria-atomic="true">
+      <div class="subtitle-head">
+        <span class="emo-badge" id="subtitleEmotionBadge" data-emotion="neutral">neutral · 平静待机</span>
+        <span class="subtitle-tag hidden" id="subtitleModeTag"></span>
+      </div>
+      <div class="subtitle-zh" id="subtitleZh"></div>
+      <div class="subtitle-ja hidden" id="subtitleJa" hidden></div>
+    </div>
+
+    <div class="hud-bottom-right">滚轮缩放 · 左键拖拽 · 双击复位</div>
+  </main>
+
+  <!-- Right Column: Dual-Mode AI Chat + Qwen3-TTS & Lip-Sync Studio -->
+  <aside class="studio-panel">
+    <!-- Top Tri-Mode Switcher -->
+    <div class="mode-tabs" role="tablist" aria-label="工作台模式切换">
+      <button class="mode-tab active" id="btnModeChat" data-mode="chat" role="tab" aria-selected="true" type="button">💬 AI 对话</button>
+      <button class="mode-tab" id="btnModeTts" data-mode="tts" role="tab" aria-selected="false" type="button">🎙️ 直接配音</button>
+      <button class="mode-tab" id="btnModeLab" data-mode="lab" role="tab" aria-selected="false" type="button">🧪 动作预演</button>
+    </div>
+
+    <!-- 1A. AI Dialogue Mode Card -->
+    <section class="card accent-crimson mode-panel" id="chatModePanel">
+      <div class="card-head">
+        <div class="card-title">💬 惠惠 AI 对话</div>
+        <div class="llm-status-pill" id="llmStatusPill" title="大模型接口与密钥状态">
+          <span class="status-dot" id="llmStatusDot"></span>
+          <span id="llmStatusText">读取配置中...</span>
+        </div>
+      </div>
+
+      <div class="chat-toolbar">
+        <div class="chat-toggles">
+          <label class="chat-toggle" title="在舞台字幕与对话气泡中同步展示日文台词">
+            <input type="checkbox" id="chkShowJa" checked />
+            <span>显示日文</span>
+          </label>
+          <label class="chat-toggle" title="保持 00_Wait_01 身体待机，仅叠加对应面部表情快照">
+            <input type="checkbox" id="chkExprOnly" />
+            <span>仅切表情</span>
+          </label>
+        </div>
+        <div class="chat-toolbar-right">
+          <span class="turn-badge" id="chatTurnBadge" title="滑动上下文对话轮数">0/10 轮</span>
+          <button class="btn" id="btnClearChat" type="button" title="清空短期对话滑窗（保留长期记忆画像）">🗑 清空历史</button>
+        </div>
+      </div>
+
+      <div class="voice-lang-row">
+        <span class="voice-lang-label">🎙️ 配音档位</span>
+        <div class="voice-lang-seg" id="voiceLangSeg" role="group" aria-label="AI 对话配音语言切换">
+          <button type="button" id="btnVoiceAuto" data-voice-lang="auto" class="active" aria-pressed="true" title="默认跟随惠惠本轮语种（支持中日动态切换与混语）">自动(跟随惠惠)</button>
+          <button type="button" id="btnVoiceJa" data-voice-lang="ja" aria-pressed="false" title="强制日语配音（遇纯中文空日文段自动安全回退中文）">强制日语</button>
+          <button type="button" id="btnVoiceZh" data-voice-lang="zh" aria-pressed="false" title="强制中文配音（同步隐藏日文副字幕）">强制中文</button>
+        </div>
+      </div>
+
+      <div class="chat-messages" id="chatMessages" role="log" aria-live="polite" aria-label="AI 对话记录">
+        <div class="chat-empty" id="chatEmptyHint">试着和红魔族大魔法师惠惠打个招呼，或者约她去放爆裂魔法吧！</div>
+      </div>
+
+      <div class="preset-chips" id="chatQuickBar"></div>
+
+      <textarea id="chatInput" rows="2" placeholder="和惠惠说点什么...（Enter 发送，Shift+Enter 换行）"></textarea>
+
+      <div class="chat-actions">
+        <button class="btn-stream" id="btnChatSend" type="button" title="快捷键 Enter 发送">✨ 发送对话</button>
+        <button class="btn-stop" id="btnChatInterrupt" type="button" title="立即打断思考、语音播报与口型">⏹ 打断</button>
+      </div>
+
+      <button class="audio-recover-banner hidden" id="chatAudioUnlockBtn" type="button">
+        🔊 浏览器暂停了自动发声，点击此处立即开启声音并播报刚才这句语音
+      </button>
+
+      <div class="chat-status-line" id="chatStatusLine">待机中 · Enter 发送，Shift+Enter 换行</div>
+
+      <details class="memory-details" id="memoryProfileDetails">
+        <summary class="memory-summary">
+          <span>🧠 长期记忆画像 (L1)</span>
+          <span class="memory-badge" id="memoryProfileBadge">读取中...</span>
+        </summary>
+        <div class="memory-panel-body">
+          <div class="memory-meta-row" id="memoryProfileMeta">后端: 读取中...</div>
+          <div class="memory-actions">
+            <button class="btn" id="btnRefreshMemory" type="button" title="从服务端重新读取 L1 长期记忆画像">🔄 刷新画像</button>
+            <button class="btn" id="btnClearSessionMem" type="button" title="仅清空短期对话滑窗，保留 L1 长期画像与打分">🗑 清空短期</button>
+            <button class="btn danger" id="btnClearAllMem" type="button" title="清空全部短期对话、长期画像与爆裂打分">💣 清空全部</button>
+          </div>
+          <div class="memory-section-label">用户长期画像</div>
+          <div class="memory-list" id="memoryFactsList">
+            <div class="mem-empty">暂无持久化的用户长期画像</div>
+          </div>
+          <div class="memory-section-label">爆裂魔法打分史</div>
+          <div class="memory-list" id="memoryScoresList">
+            <div class="mem-empty">暂无爆裂魔法打分记录</div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 1B. Direct TTS Script & Speak Card (100% Legacy Controls Preserved) -->
+    <section class="card accent-crimson mode-panel hidden" id="ttsModePanel">
+      <div class="card-head">
+        <div class="card-title">🎙️ 台词输入与实时播报</div>
+        <div class="lang-seg">
+          <button id="langZh" class="active" type="button">🇨🇳 纯中文 (zh)</button>
+          <button id="langJa" type="button">🇯🇵 纯日语 (ja)</button>
+        </div>
+      </div>
+
+      <div class="preset-chips" id="presetBar"></div>
+
+      <textarea id="textInput" placeholder="输入任何想让惠惠说的话...（按 ⌘ / Ctrl + Enter 立即流式极速开麦！）">吾名惠惠！乃红魔族首屈一指的大魔法师，今天就在你的电脑本机上展示最强的爆裂魔法吧！</textarea>
+
+      <div class="speak-actions">
+        <button class="btn-stream" id="btnStream" type="button" title="快捷键 ⌘/Ctrl + Enter">⚡ 流式极速开麦</button>
+        <button class="btn-crimson" id="btnFull" type="button">🎵 整句生成并播报</button>
+        <button class="btn-stop" id="btnStop" type="button" title="立即停止语音与口型">⏹ 停止</button>
+      </div>
+
+      <div class="speak-sub-row">
+        <span class="hint-line" id="runStatus">按 ⌘/Ctrl + Enter 立即流式开麦，嘴型同步跟随吐字</span>
+        <button class="btn gold" id="btnDemo" type="button" title="播放本机预置惠惠样本音频，无需等待模型加载即可测试口型">🔊 示例试音(免等模型)</button>
+      </div>
+
+      <div class="stream-bar" id="streamBar"><div class="stream-bar-fill" id="streamBarFill"></div></div>
+      <div class="err-banner" id="errBanner"></div>
+    </section>
+
+    <!-- 1C. Motion, Transition & Multi-Body Physics Preview Lab Card -->
+    <section class="card accent-emerald mode-panel hidden" id="labModePanel">
+      <div class="card-head">
+        <div class="card-title emerald">🧪 微动作与物理引擎预演台</div>
+        <span class="memory-badge" id="labActiveTemplateBadge">模板 B · P-3 红魔猎猎 (默认)</span>
+      </div>
+
+      <div class="lab-sub-note">
+        点选下方物理版本或动作模板即可在左侧惠惠身上实时生效（支持鼠标扫视、左键拖拽舞台测试惯性，选定后自动保存并同步用于真实对话）。
+      </div>
+
+      <div class="lab-physics-box">
+        <div class="lab-box-head">
+          <span class="lab-box-title">🎩 服装 · 帽子 · 头发物理引擎版本（4 版实时对比）</span>
+        </div>
+
+        <div class="lab-physics-grid" id="labPhysicsList" role="radiogroup" aria-label="服装帽子头发物理引擎版本选择">
+          <button type="button" class="lab-phys-card" data-physics="native">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">P-0 · 原版自带物理</span>
+              <span class="engine-tag fallback">对照组</span>
+            </div>
+            <div class="lab-tpl-desc">头发与巫师帽前檐无物理，披风、领带与百褶裙仅微弱单摆。</div>
+          </button>
+
+          <button type="button" class="lab-phys-card" data-physics="silky">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">P-1 · 写实柔顺版</span>
+              <span class="engine-tag">丝绸垂坠</span>
+            </div>
+            <div class="lab-tpl-desc">高阻尼重力垂坠感：帽檐帽尖、长发与披风裙摆柔和跟随、沉稳收住。</div>
+          </button>
+
+          <button type="button" class="lab-phys-card" data-physics="airy">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">P-2 · 灵动空气版</span>
+              <span class="engine-tag">均衡传导</span>
+            </div>
+            <div class="lab-tpl-desc">多节波浪传导：帽尖滞后帽檐、双鬓弹性回摆、披风二段鞭梢与离心外扩。</div>
+          </button>
+
+          <button type="button" class="lab-phys-card active" data-physics="dramatic">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">P-3 · 红魔猎猎版</span>
+              <span class="memory-badge">⭐ 当前默认</span>
+            </div>
+            <div class="lab-tpl-desc">充沛魔力阵风与大幅甩动：转身或高燃台词时帽尖摇曳、红魔披风猎猎扬起。</div>
+          </button>
+        </div>
+
+        <div class="lab-phys-test-row">
+          <span class="lab-mini-lbl">⚡ 物理手感实测：</span>
+          <div class="preset-chips" id="labPhysicsDemoBar" style="margin-bottom:0;"></div>
+        </div>
+      </div>
+
+      <div class="lab-rehearsal-box">
+        <div class="lab-box-head">
+          <span class="lab-box-title">🎬 一键预演示例（免调大模型即刻对比）</span>
+          <label class="chat-toggle" title="使用本机预置惠惠真实语音切片同步驱动 wLipSync 口型；取消勾选则以静音合成口型预演">
+            <input type="checkbox" id="chkLabVoice" checked />
+            <span>🔊 预演配音</span>
+          </label>
+        </div>
+
+        <div class="lab-scenario-btns">
+          <button type="button" class="btn gold full-row" id="btnLabScene3" style="padding:8px 11px;">
+            🍃 预演 3：待机微动作 + 帽子头发披风裙摆动态观察
+          </button>
+          <button type="button" class="btn-crimson" id="btnLabScene1" style="padding:7px 8px;">
+            😤 预演 1：生气收尾切回
+          </button>
+          <button type="button" class="btn" id="btnLabScene2" style="padding:7px 8px;">
+            🎭 预演 2：四情绪连切
+          </button>
+        </div>
+
+        <div class="lab-ab-bar" id="labIdleAbBar">
+          <button type="button" class="btn gold" id="btnLabAbFlip" style="flex:1;">⚡ A/B 瞬切：当前方案 ⇄ 原版对照</button>
+          <button type="button" class="btn" id="btnLabFrameFull" title="全身构图观察百褶裙、披风下摆与皮靴">全身</button>
+          <button type="button" class="btn" id="btnLabFrameHalf" title="半身构图同时观察巫师帽、长发、领结缎带、披风与裙摆">半身</button>
+          <button type="button" class="btn" id="btnLabFrameClose" title="近景特写观察帽檐、刘海双鬓与眼神">特写</button>
+          <button type="button" class="btn danger" id="btnLabStopRehearsal">⏹ 停止</button>
+        </div>
+
+        <div class="lab-timeline-status" id="labTimelineText">
+          💡 点选上方 P-0 ~ P-3 物理版本，再点「💨 阵风拂动」「🔄 转身甩披风」或「🍃 预演 3」，直观对比帽子、头发与披风裙摆的物理真实感！
+        </div>
+        <div class="stream-bar" id="labProgressBar"><div class="stream-bar-fill" id="labProgressFill"></div></div>
+      </div>
+
+      <div class="lab-section-divider">
+        <div class="lab-box-head" style="margin-bottom:6px;">
+          <span class="lab-box-title">🎭 待机微动作与句末切回模板</span>
+        </div>
+
+        <div class="lab-template-list" id="labTemplateList" role="radiogroup" aria-label="动作与过渡模板选择">
+          <button type="button" class="lab-tpl-card" data-template="baseline">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">0 · 原版对照 (Baseline)</span>
+              <span class="engine-tag fallback">对照组</span>
+            </div>
+            <div class="lab-tpl-desc">仅眨眼，待机 6.5s 后完全静止；讲完瞬间 0ms 硬切回初始动作。</div>
+          </button>
+
+          <button type="button" class="lab-tpl-card" data-template="preset_a">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">模板 A · 静谧微风 + 余韵慢切</span>
+              <span class="engine-tag">安静陪伴</span>
+            </div>
+            <div class="lab-tpl-desc">持续轻柔呼吸 + 帽发披风微风飘动；讲完保留余韵后慢速柔化归位。</div>
+          </button>
+
+          <button type="button" class="lab-tpl-card active" data-template="preset_b">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">模板 B · 灵动呼吸 + 两段式叹气退潮</span>
+              <span class="memory-badge">⭐ 推荐</span>
+            </div>
+            <div class="lab-tpl-desc">自然呼吸重心微移 + 微视线；句末先留神态余温，再轻呼气松肩眨眼软着陆。</div>
+          </button>
+
+          <button type="button" class="lab-tpl-card" data-template="preset_c">
+            <div class="lab-tpl-head">
+              <span class="lab-tpl-title">模板 C · 红魔鲜活小动作 + 全链路弹簧</span>
+              <span class="engine-tag">高鲜活桌宠</span>
+            </div>
+            <div class="lab-tpl-desc">含 4 种惠惠日常偶发小动作；思考吸气预备 + 句间与句末双级临界阻尼弹簧丝滑流转。</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="lab-section-divider">
+        <div class="lab-box-head" style="margin-bottom:6px;">
+          <span class="lab-box-title">✨ 惠惠待机微动作单点试看（模板 C 自动偶发）</span>
+        </div>
+        <div class="preset-chips" id="labMicroActionBar" style="margin-bottom:8px;"></div>
+      </div>
+
+      <div class="lab-section-divider">
+        <div class="lab-director-box" id="labDirectorBox">
+          <div class="lab-box-head">
+            <span class="lab-box-title crimson">🎬 演出导演与反差混搭试演</span>
+            <span class="engine-tag" id="labDirectorSeedBadge">随机抽签</span>
+          </div>
+
+          <div class="lab-director-note">
+            免调大模型与 TTS，一键试演反差跨维组合、多段锁身换脸与分级红瞳（驱动左侧真实舞台与左上遥测胶囊）。
+          </div>
+
+          <div class="lab-director-chips" id="labDirectorPresetBar" role="group" aria-label="一键反差混搭试演预设"></div>
+
+          <div class="lab-director-selectors">
+            <div class="field">
+              <label for="labDirectorEmotionSelect">主情绪 (8)</label>
+              <select id="labDirectorEmotionSelect">
+                <option value="neutral">neutral · 平静</option>
+                <option value="happy">happy · 开心</option>
+                <option value="proud" selected>proud · 得意</option>
+                <option value="angry">angry · 生气</option>
+                <option value="sad">sad · 难过</option>
+                <option value="shy">shy · 害羞</option>
+                <option value="surprised">surprised · 惊讶</option>
+                <option value="excited">excited · 爆裂</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="labDirectorIntensitySelect">强度 (3)</label>
+              <select id="labDirectorIntensitySelect">
+                <option value="low">low · 轻度</option>
+                <option value="mid" selected>mid · 常规</option>
+                <option value="high">high · 高燃</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="labDirectorFlavorSelect">风味 (13)</label>
+              <select id="labDirectorFlavorSelect">
+                <option value="default">default · 默认</option>
+                <option value="gentle">gentle · 温柔</option>
+                <option value="smug">smug · 得意摆谱</option>
+                <option value="serious">serious · 认真严肃</option>
+                <option value="doubt">doubt · 怀疑审视</option>
+                <option value="puzzle">puzzle · 困惑歪头</option>
+                <option value="wry">wry · 无奈苦笑</option>
+                <option value="bluff" selected>bluff · 嘴硬死撑</option>
+                <option value="sulk">sulk · 含泪气鼓鼓</option>
+                <option value="fierce">fierce · 极寒威慑</option>
+                <option value="flustered">flustered · 慌张动摇</option>
+                <option value="chant">chant · 爆炎咏唱</option>
+                <option value="exhausted">exhausted · 爆裂虚脱</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="lab-director-actions">
+            <button type="button" class="btn-crimson" id="btnLabDirectorRoll">🎲 抽签试演一段</button>
+            <button type="button" class="btn gold" id="btnLabDirectorHoldNext" title="以当前三联选择作为同一轮的下一段，直观验证锁身换脸与高燃释放">🔗 模拟下一段续接（验锁身换脸）</button>
+          </div>
+
+          <div class="lab-director-seed-row">
+            <label class="chat-toggle" title="勾选后启用 Mulberry32 确定性种子，确保同种子 100% 复现抽签结果">
+              <input type="checkbox" id="chkLabDirectorSeed" />
+              <span>锁定种子</span>
+            </label>
+            <input type="text" class="lab-director-seed-input" id="labDirectorSeedInput" value="7" inputmode="numeric" aria-label="导演确定性种子" title="输入整数或字符串种子（如 7 或 42）" />
+            <label class="chat-toggle" title="与对话工具栏「仅切表情」联动：锁死 00_Wait_01 躯干，仅叠加导演选出的面部表情与权重">
+              <input type="checkbox" id="chkLabDirectorExprOnly" />
+              <span>仅切表情</span>
+            </label>
+          </div>
+
+          <div class="lab-director-readout" id="labDirectorReadout" aria-live="polite">导演待命 · 点击上方反差芯片或「🎲 抽签试演一段」实时预览解耦编排</div>
+        </div>
+      </div>
+
+      <div class="lab-section-divider">
+        <div class="lab-box-head" style="margin-bottom:8px;">
+          <span class="lab-box-title">🎛️ 自由混搭与物理/过渡微调</span>
+          <button type="button" class="btn" id="btnLabResetPreset" style="padding:2px 7px;font-size:11px;">↺ 恢复默认推荐</button>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="labPhysicsPresetSelect">帽发服饰物理引擎</label>
+            <select id="labPhysicsPresetSelect">
+              <option value="native">原版自带物理 (P-0)</option>
+              <option value="silky">写实柔顺垂坠 (P-1)</option>
+              <option value="airy">灵动空气传导 (P-2)</option>
+              <option value="dramatic" selected>红魔猎猎魔风 (P-3 默认)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="labPhysicsGainSlider"><span>物理惯性与弹性</span><span class="val" id="labPhysicsGainVal">1.15</span></label>
+            <input type="range" id="labPhysicsGainSlider" min="0.0" max="1.8" step="0.05" value="1.15" />
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="labIdleStyleSelect">待机微动作档位</label>
+            <select id="labIdleStyleSelect">
+              <option value="none">关闭 (仅眨眼)</option>
+              <option value="breeze">静谧微风呼吸 (I-1)</option>
+              <option value="lively" selected>灵动重心+微视线 (I-2)</option>
+              <option value="crimson">红魔偶发小动作池 (I-3)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="labSettleStyleSelect">切回与过渡方式</label>
+            <select id="labSettleStyleSelect">
+              <option value="instant">瞬时硬切 (0ms 原版)</option>
+              <option value="afterglow_crossfade">余韵驻留+慢速淡出 (T-1)</option>
+              <option value="two_stage_sigh" selected>两段式叹气软着陆 (T-2)</option>
+              <option value="spring_inertia">全链路惯性弹簧 (T-3)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="labMicroAmpSlider"><span>呼吸与微动幅度</span><span class="val" id="labMicroAmpVal">1.00</span></label>
+            <input type="range" id="labMicroAmpSlider" min="0.0" max="1.8" step="0.05" value="1.0" />
+          </div>
+          <div class="field">
+            <label for="labBreezeAmpSlider"><span>帽发披风微风感</span><span class="val" id="labBreezeAmpVal">1.00</span></label>
+            <input type="range" id="labBreezeAmpSlider" min="0.0" max="1.8" step="0.05" value="1.0" />
+          </div>
+        </div>
+
+        <div class="field-grid" style="margin-bottom:4px;">
+          <div class="field">
+            <label for="labAfterglowMsSlider"><span>讲完余韵停留</span><span class="val" id="labAfterglowMsVal">800ms</span></label>
+            <input type="range" id="labAfterglowMsSlider" min="0" max="1800" step="50" value="800" />
+          </div>
+          <div class="field">
+            <label for="labTransitionMsSlider"><span>切回柔化时长</span><span class="val" id="labTransitionMsVal">1450ms</span></label>
+            <input type="range" id="labTransitionMsSlider" min="0" max="2400" step="50" value="1450" />
+          </div>
+        </div>
+
+        <div class="lab-foot-actions">
+          <span class="hint-line">选好的物理与动作方案会自动保存</span>
+          <button type="button" class="btn-stream" id="btnLabApplyBackChat" style="padding:6px 12px;font-size:12px;">💬 去对话实测</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Shared Qwen3-TTS Tuned Controls Card -->
+    <section class="card accent-emerald">
+      <div class="card-head">
+        <div class="card-title emerald">⚡ Qwen3-TTS 极速吐字与模型参数</div>
+        <span class="engine-tag" id="qwenBackendTag">MLX 8-bit · 24 kHz</span>
+      </div>
+
+      <div class="field-grid">
+        <div class="field full">
+          <label for="qwenPrec">量化精度（0.6秒热切）</label>
+          <select id="qwenPrec">
+            <option value="8bit" selected>8-bit 无损极速 (推荐 · 2.9G)</option>
+            <option value="6bit">6-bit 极限提速 (2.5G)</option>
+            <option value="bf16">BF16 原版精度 (4.3G)</option>
+          </select>
+        </div>
+
+        <div class="field full">
+          <label for="streamInterval">流式吐字块长（极速吐字控制）</label>
+          <select id="streamInterval">
+            <option value="0.32" selected>⚡ 超低延迟 0.32s (~0.20s 开麦 · 推荐)</option>
+            <option value="0.5">✨ 均衡流畅 0.50s (~0.35s 开麦)</option>
+            <option value="0.8">🎵 稳健长块 0.80s (~0.50s 开麦)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field-grid-3">
+        <div class="field">
+          <label for="qTemp">Temperature</label>
+          <input type="number" id="qTemp" value="0.7" step="0.05" min="0.1" max="1.2" />
+        </div>
+        <div class="field">
+          <label for="qTopP">Top-P</label>
+          <input type="number" id="qTopP" value="0.85" step="0.05" min="0.1" max="1.0" />
+        </div>
+        <div class="field">
+          <label for="seedInput">Seed</label>
+          <input type="number" id="seedInput" value="42" step="1" />
+        </div>
+      </div>
+
+      <div class="audio-dynamics-bar" id="audioDynamicsBar">
+        <div class="audio-dynamics-head">
+          <label class="chat-toggle" title="开启后自动执行句间有声 RMS 均衡、双向情绪音量偏移、WSOLA 保调语速调节与采样微调（仅作用于 AI 对话模式；直接配音模式保留手动滑杆）">
+            <input type="checkbox" id="chkDynamicAudio" checked />
+            <span>动态情绪音量/语速</span>
+          </label>
+          <span class="engine-tag" id="audioDynamicsBadge">均衡 · 保调</span>
+        </div>
+        <div class="field audio-vol-field">
+          <label for="masterVolume">
+            <span>🔊 总音量倍率</span>
+            <span class="val" id="masterVolumeVal">100%</span>
+          </label>
+          <input type="range" id="masterVolume" min="0" max="1.5" step="0.05" value="1.0" title="0%..150% 总音量倍率（经 -1.0 dBFS Soft-Knee 软限幅防破音，且不影响口型张合）" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Shared Lip-Sync Settings Card -->
+    <section class="card">
+      <div class="card-head">
+        <div class="card-title gold">👄 口型同步设置 (Lip-Sync)</div>
+        <span class="engine-tag" id="lipEngineStatusBadge">待音频启动</span>
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="lipModeSelect">口型分析引擎</label>
+          <select id="lipModeSelect">
+            <option value="wlipsync" selected>wLipSync MFCC (推荐)</option>
+            <option value="fft">FFT 频谱兜底</option>
+            <option value="rms">RMS 音量开合</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="rapidModeSelect">吐字节奏响应</label>
+          <select id="rapidModeSelect">
+            <option value="auto" selected>自动 (随块长)</option>
+            <option value="rapid">急速吐字 (防粘连)</option>
+            <option value="standard">标准平滑</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="gainSlider"><span>口型张合灵敏度</span><span class="val" id="gainVal">1.15</span></label>
+          <input type="range" id="gainSlider" min="0.5" max="2.2" step="0.05" value="1.15" />
+        </div>
+        <div class="field">
+          <label for="vowelSlider"><span>元音嘴形变化强度</span><span class="val" id="vowelVal">1.00</span></label>
+          <input type="range" id="vowelSlider" min="0.0" max="1.6" step="0.05" value="1.0" />
+        </div>
+      </div>
+
+      <div class="field-grid" style="margin-bottom:0;">
+        <div class="field full">
+          <label for="syncOffsetSlider">
+            <span>音画同步补偿（自动匹配蓝牙延迟）</span>
+            <span class="val" id="syncOffsetVal">自动补偿</span>
+          </label>
+          <input type="range" id="syncOffsetSlider" min="-150" max="400" step="10" value="0" title="若口型/动作仍略早于声音请向右加大正值；若略晚于声音请向左减小" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Shared Replay & Metrics Card -->
+    <section class="card">
+      <div class="card-head">
+        <div class="card-title">📊 回放与耗时指标</div>
+        <a class="dl-link" id="qDl" href="#" download="megumin_qwen3_ep4.wav" style="display:none;">⬇ 下载 WAV</a>
+      </div>
+
+      <div class="metrics-strip">
+        <div class="metric-box"><div class="k">首字延迟 TTFA</div><div class="v fast" id="mTtfa">--</div></div>
+        <div class="metric-box"><div class="k">整句耗时</div><div class="v" id="mTime">--</div></div>
+        <div class="metric-box"><div class="k">音频时长</div><div class="v" id="mDur">--</div></div>
+        <div class="metric-box"><div class="k">实时率 RTF</div><div class="v" id="mRtf">--</div></div>
+      </div>
+
+      <audio id="replayAudio" controls preload="none"></audio>
+      <div class="replay-foot">
+        <span id="replayNote">回放进度条同样走统一音频总线，重播时惠惠也会同步张嘴</span>
+      </div>
+
+      <details class="history-details" id="historyDetails" style="display:none;">
+        <summary>🕒 本次会话历史记录 (<span id="historyCount">0</span>)</summary>
+        <div class="history-list" id="historyList"></div>
+      </details>
+    </section>
+  </aside>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// Deterministic sequential loader for Live2D Cubism 4 runtime:
+// Prefers local /vendor/* assets and automatically falls back to CDN if any vendor file is unavailable.
+window.__LIVE2D_RUNTIME_READY__ = (function loadLive2DRuntime() {
+  function loadScriptWithFallback(primaryUrl, fallbackUrl) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = primaryUrl;
+      s.onload = () => resolve(primaryUrl);
+      s.onerror = () => {
+        if (!fallbackUrl) {
+          reject(new Error('Failed to load ' + primaryUrl));
+          return;
+        }
+        const f = document.createElement('script');
+        f.src = fallbackUrl;
+        f.onload = () => resolve(fallbackUrl);
+        f.onerror = () => reject(new Error('Failed to load ' + primaryUrl + ' and fallback ' + fallbackUrl));
+        document.head.appendChild(f);
+      };
+      document.head.appendChild(s);
+    });
+  }
+
+  return loadScriptWithFallback(
+    '/vendor/live2dcubismcore.min.js',
+    'https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js'
+  )
+    .then(() =>
+      loadScriptWithFallback(
+        '/vendor/pixi.min.js',
+        'https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js'
+      )
+    )
+    .then(() => {
+      if (typeof PIXI !== 'undefined') window.PIXI = PIXI;
+      return loadScriptWithFallback(
+        '/vendor/cubism4.min.js',
+        'https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js'
+      );
+    });
+})();
+</script>
+
+<script type="module">
+import { MeguminLipSyncEngine, VOWEL_POSE_PRESETS } from './js/lipsync-engine.js';
+import { MeguminLive2DStage, DEFAULT_EMOTION_MAP } from './js/live2d-stage.js';
+import {
+  MeguminTTSAudioBus,
+  PRESETS,
+  decodePcmWavFallback,
+  extractPcmMonoFromWav,
+  encodeWavFromInt16,
+  estimateWaveformLipSyncFrame,
+} from './js/tts-audio-bus.js';
+import { DialogueController, resolveSegmentSpeech } from './js/dialogue-controller.js';
+import { MOTION_TEMPLATES, IDLE_MICRO_ACTIONS } from './js/motion-choreography.js';
+import { PHYSICS_PRESETS, PHYSICS_DEMO_ACTIONS } from './js/physics-engine.js';
+
+const $ = (id) => document.getElementById(id);
+
+const CHAT_QUICK_PROMPTS = [
+  { label: '👋 打招呼', text: '你好，惠惠！今天过得怎么样？' },
+  { label: '💥 爆裂魔法', text: '今天一起去释放爆裂魔法吧！' },
+  { label: '😤 傲娇吐槽', text: '笨蛋惠惠，今天不会又放完一发就倒下了吧？' },
+  { label: '🇨🇳 中文聊天', text: '惠惠，接下来请用中文陪我聊天吧！' },
+];
+
+const uiState = {
+  mode: 'chat', // 'chat' | 'tts' | 'lab'
+  prevNonLabMode: 'chat',
+  lang: 'zh',
+  voiceLangMode: 'auto', // 'auto' | 'ja' | 'zh'
+  busy: false,
+  historyCount: 0,
+  desiredLipMode: 'wlipsync',
+  activeLipEngine: 'wlipsync',
+  wlipsyncReady: false,
+  wlipsyncError: null,
+  showJa: true,
+  maxHistoryTurns: 10,
+  llmConfig: null,
+  hasLiveChatActivity: false,
+  profileReqSeq: 0,
+  memoryProfile: null,
+};
+
+const DIRECTOR_LAB_PRESETS = [
+  { id: 'bluff', label: '😤 嘴硬死撑 (bluff)', emotion: 'proud', intensity: 'mid', flavor: 'bluff' },
+  { id: 'wry', label: '😅 无奈苦笑 (wry)', emotion: 'sad', intensity: 'low', flavor: 'wry' },
+  { id: 'fierce', label: '🔥 极寒威慑 (angry+fierce)', emotion: 'angry', intensity: 'high', flavor: 'fierce' },
+  { id: 'sulk', label: '🥺 含泪气鼓鼓 (sulk)', emotion: 'angry', intensity: 'mid', flavor: 'sulk' },
+  { id: 'chant', label: '✨ 爆炎咏唱 (chant)', emotion: 'excited', intensity: 'high', flavor: 'chant' },
+  { id: 'low_gentle', label: '🌙 轻度锁身陪伴 (low+gentle)', emotion: 'happy', intensity: 'low', flavor: 'gentle' },
+  { id: 'exhausted', label: '💥➡️😴 爆裂虚脱 (exhausted)', emotion: 'shy', intensity: 'low', flavor: 'exhausted' },
+];
+
+const DIRECTOR_MOTION_LABELS = {
+  '00_Wait_01': '待机呼吸',
+  '00_Happy_01': '开心 01',
+  '00_Happy_02': '开心 02',
+  '00_Excite_01': '兴奋激动',
+  '00_Pride_01': '骄傲得意',
+  '00_Appeal_01': '展示自我',
+  '00_Skill_01': '爆炎咏唱 01',
+  '00_Skill_02': '爆裂虚脱',
+  '00_Anger_01': '生气 01',
+  '00_Anger_02': '气鼓鼓 02',
+  '00_Anger_03': '爆发怒气 03',
+  '00_Cry_01': '委屈哭泣',
+  '00_Sad_01': '难过失落',
+  '00_Shame_01': '害羞脸红',
+  '00_Surprise_01': '惊讶吓一跳',
+  '00_Doubt_01': '怀疑审视',
+  '00_Puzzle_01': '困惑歪头',
+  '00_Serious_01': '认真严肃',
+  '00_Upset_01': '慌张动摇',
+};
+
+const DIRECTOR_EXPRESSION_LABELS = {
+  '20_Expression_Smile_01': '微笑',
+  '20_Expression_Shame_01': '害羞',
+  '20_Expression_Serious_01': '认真',
+  '20_Expression_Anger_01': '生气',
+  '20_Expression_Sad_01': '难过',
+  '20_Expression_Puzzle_01': '困惑 A',
+  '20_Expression_Puzzle_02': '困惑 B',
+  '20_Expression_Upset_01': '慌张冷汗',
+  '20_Expression_Eye_01': '红瞳发光',
+};
+
+const MOTION_LAB_STORAGE_KEY = 'megumin_motion_lab_v2';
+const LEGACY_MOTION_LAB_STORAGE_KEY = 'megumin_motion_lab_v1';
+const labState = {
+  rehearsalSeq: 0,
+  activeScene: null,
+  abortCtrl: null,
+  activeSource: null,
+  rafId: null,
+  subtitleClearTimer: null,
+  demoBuffer: null,
+  demoLoadPromise: null,
+  lastNonBaselineTemplate: 'preset_b',
+  lastNonNativePhysics: 'dramatic',
+  directorSegIndex: 0,
+  labPreviewSeq: 0,
+  lastDirectorSpec: null,
+  lastDirectorPlan: null,
+  lastStageOverlays: [],
+};
+
+let dialogueController = null;
+let thinkingBubbleEl = null;
+
+function showToast(msg) {
+  const el = $('toast');
+  el.textContent = String(msg ?? '');
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function showError(msg) {
+  const el = $('errBanner');
+  if (!msg) {
+    el.textContent = '';
+    el.classList.remove('show');
+  } else {
+    el.textContent = String(msg);
+    el.classList.add('show');
+  }
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function setBusy(flag, statusMsg) {
+  uiState.busy = flag;
+  $('btnStream').disabled = flag;
+  $('btnFull').disabled = flag;
+  $('btnDemo').disabled = flag;
+  if (typeof statusMsg === 'string') {
+    $('runStatus').textContent = statusMsg;
+  }
+}
+
+function resolveRapidMode() {
+  const sel = $('rapidModeSelect').value;
+  if (sel === 'rapid') return true;
+  if (sel === 'standard') return false;
+  const interval = parseFloat($('streamInterval').value || '0.32');
+  return interval <= 0.35;
+}
+
+function formatEngineLabel(eng) {
+  if (eng === 'wlipsync') return 'wLipSync MFCC';
+  if (eng === 'fft') return 'FFT 频谱';
+  if (eng === 'rms') return 'RMS 音量';
+  return String(eng || 'FFT');
+}
+
+function getActiveEmotionMap() {
+  if (stage && typeof stage.getEmotionMap === 'function') {
+    return stage.getEmotionMap();
+  }
+  return DEFAULT_EMOTION_MAP;
+}
+
+function normalizeEmotionKey(emotionKey) {
+  const k = typeof emotionKey === 'string' ? emotionKey.trim().toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(DEFAULT_EMOTION_MAP, k) ? k : 'neutral';
+}
+
+function formatEmotionBadge(emotionKey, { flavor = null, bodyHeld = false } = {}) {
+  const key = normalizeEmotionKey(emotionKey);
+  const map = getActiveEmotionMap();
+  const label = map?.[key]?.label || DEFAULT_EMOTION_MAP?.[key]?.label || '平静待机';
+  const parts = [key, label];
+  const normFlavor = typeof flavor === 'string' ? flavor.trim().toLowerCase() : '';
+  if (normFlavor && normFlavor !== 'default') {
+    parts.push(normFlavor);
+  }
+  if (bodyHeld) {
+    parts.push('锁身');
+  }
+  return { key, text: parts.join(' · ') };
+}
+
+function getMotionDisplayLabel(motionId) {
+  const key = typeof motionId === 'string' ? motionId.trim() : '';
+  if (!key) return '待机呼吸';
+  const found = (stage?.modelMeta?.motions || []).find((m) => m.name === key);
+  return found?.label || DIRECTOR_MOTION_LABELS[key] || key;
+}
+
+function getExpressionDisplayLabel(exprId, fallbackLabel = '') {
+  const key = typeof exprId === 'string' ? exprId.trim() : '';
+  if (!key) return fallbackLabel || '';
+  const found = (stage?.modelMeta?.expressions || []).find((e) => e.name === key);
+  return found?.label || DIRECTOR_EXPRESSION_LABELS[key] || fallbackLabel || key;
+}
+
+function resolveOverlayDisplayWeight(item, fallbackWeight = 1.0) {
+  const tw = Number(item?.targetWeight);
+  if (Number.isFinite(tw) && tw > 0) return tw;
+  const cw = Number(item?.weight);
+  if (Number.isFinite(cw) && cw > 0) return cw;
+  const fb = Number(fallbackWeight);
+  if (Number.isFinite(fb) && fb > 0) return fb;
+  return 1.0;
+}
+
+function formatWeightPct(weight) {
+  const w = Number(weight);
+  if (!Number.isFinite(w) || w <= 0) return '0%';
+  return `${Math.round(Math.max(0, Math.min(1, w)) * 100)}%`;
+}
+
+function isNeutralIdlePlan(plan) {
+  if (!plan || typeof plan !== 'object') return true;
+  if (plan.recipeId === 'settle:neutral') return true;
+  const emo = typeof plan.emotion === 'string' ? plan.emotion.trim().toLowerCase() : 'neutral';
+  const flv = typeof plan.flavor === 'string' ? plan.flavor.trim().toLowerCase() : 'default';
+  const mot = typeof plan.motion === 'string' ? plan.motion.trim() : '00_Wait_01';
+  const hasExpr = Boolean(plan.expression) && Number(plan.exprWeight) > 0;
+  const hasEye = Boolean(plan.eyeGlow) && Number(plan.eyeGlowWeight) > 0;
+  return emo === 'neutral' && flv === 'default' && mot === '00_Wait_01' && !hasExpr && !hasEye && !plan.bodyHeld;
+}
+
+function renderOverlayPill(overlaysInput = null, explicitPlan = null, { forceClear = false } = {}) {
+  const pill = $('overlayPill');
+  const txtEl = $('overlayPillText');
+  if (!pill || !txtEl) return;
+
+  const overlays = Array.isArray(overlaysInput)
+    ? overlaysInput
+    : (Array.isArray(labState.lastStageOverlays) ? labState.lastStageOverlays : []);
+
+  const activeNames = new Set(overlays.map((o) => o?.name).filter(Boolean));
+  document.querySelectorAll('#expressionGrid .mini-action-btn').forEach((btn) => {
+    btn.classList.toggle('overlay-on', activeNames.has(btn.dataset.expr));
+  });
+
+  if (forceClear) {
+    txtEl.textContent = '';
+    pill.classList.remove('has-red-eye', 'is-body-held');
+    pill.style.display = 'none';
+    return;
+  }
+
+  const stageTel = typeof stage?.getOverlayTelemetry === 'function' ? stage.getOverlayTelemetry() : null;
+  const stageHasDirectorSlot = Boolean(
+    stageTel && Object.prototype.hasOwnProperty.call(stageTel, 'directorPlan'),
+  );
+  const stageOverlaysAuthoritative = Boolean(
+    stage?.model || stage?.modelMeta?.expressions?.length,
+  );
+  const dirState =
+    dialogueController && typeof dialogueController.getDirectorState === 'function'
+      ? dialogueController.getDirectorState()
+      : null;
+
+  const plan = explicitPlan
+    ? explicitPlan
+    : (stageHasDirectorSlot
+      ? (stageTel.directorPlan || null)
+      : (dirState?.appliedPlan || labState.lastDirectorPlan || null));
+
+  const facialOverlays = overlays.filter((o) => o && o.name !== '20_Expression_Eye_01');
+  const eyeOverlay = overlays.find((o) => o && o.name === '20_Expression_Eye_01') || null;
+
+  const hasPlan = Boolean(plan && !isNeutralIdlePlan(plan));
+  const stageMotion = stage?.playingMotion?.name || stageTel?.playingMotion || '';
+  const hasActiveStageMotion = Boolean(stageMotion && stageMotion !== '00_Wait_01');
+
+  if (!hasPlan && overlays.length === 0 && !hasActiveStageMotion) {
+    txtEl.textContent = '';
+    pill.classList.remove('has-red-eye', 'is-body-held');
+    pill.style.display = 'none';
+    return;
+  }
+
+  const motionId = stageMotion || (hasPlan ? plan.motion : '') || '00_Wait_01';
+  const motionLabel = getMotionDisplayLabel(motionId);
+  const bodyHeld = Boolean(hasPlan && plan.bodyHeld);
+
+  const facialParts = [];
+  if (facialOverlays.length > 0) {
+    for (const ov of facialOverlays) {
+      const lbl = getExpressionDisplayLabel(ov.name, ov.label);
+      const w = resolveOverlayDisplayWeight(
+        ov,
+        plan && plan.expression === ov.name ? plan.exprWeight : 1.0,
+      );
+      facialParts.push(`${lbl} (${formatWeightPct(w)})`);
+    }
+  } else if (
+    !stageOverlaysAuthoritative &&
+    hasPlan &&
+    plan.expression &&
+    Number(plan.exprWeight) > 0
+  ) {
+    const lbl = getExpressionDisplayLabel(plan.expression);
+    facialParts.push(`${lbl} (${formatWeightPct(plan.exprWeight)})`);
+  }
+
+  let eyeWeight = 0;
+  if (eyeOverlay) {
+    eyeWeight = resolveOverlayDisplayWeight(eyeOverlay, hasPlan ? plan.eyeGlowWeight : 1.0);
+  } else if (
+    !stageOverlaysAuthoritative &&
+    hasPlan &&
+    plan.eyeGlow &&
+    Number(plan.eyeGlowWeight) > 0
+  ) {
+    eyeWeight = Number(plan.eyeGlowWeight);
+  }
+
+  const faceLabelText = facialParts.length > 0 ? facialParts.join(' + ') : '原生神态';
+  const eyeSuffix = eyeWeight > 0 ? ` + 红瞳发光 (${formatWeightPct(eyeWeight)})` : '';
+  const bodyTag = bodyHeld ? ' [锁身]' : '';
+
+  txtEl.textContent = `动作: ${motionLabel}${bodyTag} · 表情: ${faceLabelText}${eyeSuffix}`;
+  pill.classList.toggle('has-red-eye', eyeWeight > 0);
+  pill.classList.toggle('is-body-held', bodyHeld);
+  pill.style.display = 'inline-flex';
+}
+
+function refreshOverlayPillFromStage(explicitPlan = null, opts = {}) {
+  const stageTel = typeof stage?.getOverlayTelemetry === 'function' ? stage.getOverlayTelemetry() : null;
+  const overlays = Array.isArray(stageTel?.activeOverlays)
+    ? stageTel.activeOverlays
+    : (stage?.activeOverlays ? Array.from(stage.activeOverlays.values()) : labState.lastStageOverlays);
+  labState.lastStageOverlays = Array.isArray(overlays) ? overlays : [];
+  renderOverlayPill(labState.lastStageOverlays, explicitPlan, opts);
+}
+
+function refreshDirectorReadout(planOverride = null) {
+  const el = $('labDirectorReadout');
+  if (!el) return;
+  const stageTel = typeof stage?.getOverlayTelemetry === 'function' ? stage.getOverlayTelemetry() : null;
+  const stageClearedDirector = Boolean(
+    stageTel &&
+    Object.prototype.hasOwnProperty.call(stageTel, 'directorPlan') &&
+    stageTel.directorPlan === null,
+  );
+  const dirState =
+    dialogueController && typeof dialogueController.getDirectorState === 'function'
+      ? dialogueController.getDirectorState()
+      : null;
+  const plan =
+    planOverride ||
+    dirState?.appliedPlan ||
+    (stageClearedDirector ? null : labState.lastDirectorPlan) ||
+    null;
+  const recent = Array.isArray(dirState?.recentMotions) ? dirState.recentMotions : [];
+  const winSize = Number(dirState?.antiRepeatWindow) || 3;
+  const recentText = recent.length > 0 ? recent.join(' → ') : '(空)';
+
+  const badge = $('labDirectorSeedBadge');
+  if (badge && dirState) {
+    const seeded = dirState.seedMode === 'seeded';
+    badge.textContent = seeded ? `种子: ${String(dirState.seed)}` : '随机抽签';
+    badge.classList.toggle('fallback', seeded);
+  }
+
+  if (!plan) {
+    const idleMotion = dirState?.activeBodyMotion || '00_Wait_01';
+    el.textContent = [
+      '导演待命 · 点击上方反差芯片或「🎲 抽签试演一段」实时预览解耦编排',
+      `motion: ${idleMotion} (${getMotionDisplayLabel(idleMotion)}) · bodyHeld: ${Boolean(dirState?.bodyHeld)}`,
+      `expression: (无) · exprWeight: 0.00 · eyeGlowWeight: 0.00`,
+      `recentMotions[${winSize}]: ${recentText}`,
+    ].join('\n');
+    el.classList.remove('is-red-eye', 'is-body-held');
+    return;
+  }
+
+  const motId = plan.motion || '00_Wait_01';
+  const motLabel = getMotionDisplayLabel(motId);
+  const exprId = plan.expression || null;
+  const exprStr = exprId ? `${exprId} (${getExpressionDisplayLabel(exprId)})` : 'null (原生神态)';
+  const exprW = Number(plan.exprWeight) || 0;
+  const eyeW = Number(plan.eyeGlowWeight) || 0;
+  const held = Boolean(plan.bodyHeld);
+  const segLabel = Number.isFinite(Number(plan.segmentIndex)) && Number(plan.segmentIndex) >= 0
+    ? `段 ${Number(plan.segmentIndex)}`
+    : '归位';
+  const recipeLabel = plan.recipeId || `${plan.emotion || 'neutral'}:${plan.intensity || 'low'}`;
+  const eyeDesc = eyeW > 0 ? `${eyeW.toFixed(2)} (${formatWeightPct(eyeW)})` : '0.00 (关闭)';
+
+  el.textContent = [
+    `[${segLabel} · ${recipeLabel}] ${plan.emotion || 'neutral'} / ${plan.intensity || 'low'} / ${plan.flavor || 'default'}${plan.exprOnly ? ' · 仅切表情' : ''}`,
+    `motion: ${motId} (${motLabel}) · bodyHeld: ${held}`,
+    `expression: ${exprStr} · exprWeight: ${exprW.toFixed(2)} (${formatWeightPct(exprW)})`,
+    `eyeGlowWeight: ${eyeDesc} · recentMotions[${winSize}]: ${recentText}`,
+  ].join('\n');
+  el.classList.toggle('is-red-eye', eyeW > 0);
+  el.classList.toggle('is-body-held', held);
+}
+
+function formatTimeShort(ts) {
+  if (!ts) return new Date().toLocaleTimeString();
+  const ms = Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts);
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? new Date().toLocaleTimeString() : d.toLocaleTimeString();
+}
+
+function syncSpeechPill(audioSt) {
+  const st = audioSt || audioBus.getAudioState();
+  const pill = $('speechPill');
+  const dot = $('speechDot');
+  const txt = $('speechPillText');
+  const chatSt = dialogueController ? dialogueController.state : 'idle';
+
+  if (st.isSpeaking) {
+    pill.classList.add('speaking');
+    dot.className = 'status-dot speaking';
+    txt.textContent = `正在说话 · ${formatEngineLabel(uiState.activeLipEngine)}`;
+  } else if (st.busy) {
+    pill.classList.remove('speaking');
+    dot.className = 'status-dot loading';
+    txt.textContent = '正在合成语音...';
+  } else if (chatSt === 'thinking') {
+    pill.classList.remove('speaking');
+    dot.className = 'status-dot loading';
+    txt.textContent = '惠惠正在思考回复...';
+  } else {
+    pill.classList.remove('speaking');
+    dot.className = 'status-dot';
+    txt.textContent = '待机中 · 等待播报';
+  }
+}
+
+// 1. Instantiate Lip-Sync Engine, Audio Bus, Live2D Stage, and Dialogue Controller
+const lipSyncEngine = new MeguminLipSyncEngine({
+  profileUrl: '/vendor/profile.json',
+  wlipsyncUrl: '/vendor/wlipsync-single.js',
+});
+
+function formatSyncOffsetLabel() {
+  const manualMs = parseInt($('syncOffsetSlider')?.value || '0', 10) || 0;
+  const lat = lipSyncEngine.getLatencyInfo ? lipSyncEngine.getLatencyInfo() : { hardwareMs: 0, offsetMs: manualMs, totalMs: Math.max(0, manualMs) };
+  const sign = manualMs > 0 ? `+${manualMs}` : `${manualMs}`;
+  if (audioBus && audioBus.audioCtx) {
+    return manualMs === 0
+      ? `自动 ${lat.hardwareMs}ms`
+      : `自动 ${lat.hardwareMs}ms ${sign}ms = ${lat.totalMs}ms`;
+  }
+  return manualMs === 0 ? '自动补偿' : `微调 ${sign}ms`;
+}
+
+function syncLipSyncTuning() {
+  const gain = parseFloat($('gainSlider').value || '1.15');
+  const vowelIntensity = parseFloat($('vowelSlider').value || '1.0');
+  const syncOffsetMs = parseInt($('syncOffsetSlider')?.value || '0', 10) || 0;
+  const rapidMode = resolveRapidMode();
+  $('gainVal').textContent = gain.toFixed(2);
+  $('vowelVal').textContent = vowelIntensity.toFixed(2);
+  lipSyncEngine.setTuning({ gain, vowelIntensity, rapidMode, syncOffsetMs });
+  if ($('syncOffsetVal')) {
+    $('syncOffsetVal').textContent = formatSyncOffsetLabel();
+  }
+}
+
+function updateEngineBadges() {
+  const audioReady = Boolean(audioBus.lipSyncInit);
+  const telTag = $('telemetryEngineTag');
+  const badge = $('lipEngineStatusBadge');
+
+  if (!audioReady) {
+    telTag.textContent = formatEngineLabel(uiState.desiredLipMode);
+    telTag.classList.remove('fallback');
+    badge.textContent = '待音频启动';
+    badge.classList.remove('fallback');
+    badge.title = '';
+    return;
+  }
+
+  const eng = uiState.activeLipEngine;
+  const tagText = formatEngineLabel(eng);
+  const isFallback = uiState.desiredLipMode === 'wlipsync' && eng !== 'wlipsync';
+
+  telTag.textContent = tagText;
+  telTag.classList.toggle('fallback', isFallback);
+
+  if (isFallback) {
+    badge.textContent = `自动回退: ${tagText}`;
+    badge.classList.add('fallback');
+    if (uiState.wlipsyncError) badge.title = uiState.wlipsyncError;
+  } else {
+    badge.textContent = `${tagText} 就绪`;
+    badge.classList.remove('fallback');
+    badge.title = '';
+  }
+}
+
+const AUDIO_DRIVER_STORAGE_KEY = 'megumin_audio_driver_v2';
+const DYNAMIC_AUDIO_STORAGE_KEY = 'megumin_dynamic_audio_v1';
+const MASTER_VOLUME_STORAGE_KEY = 'megumin_master_volume_v1';
+
+function loadInitialAudioDriver() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(AUDIO_DRIVER_STORAGE_KEY);
+      if (v === 'auto' || v === 'html5') return v;
+    }
+  } catch {}
+  return 'auto';
+}
+
+function loadInitialDynamicAudioEnabled() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(DYNAMIC_AUDIO_STORAGE_KEY);
+      if (raw === '0' || raw === 'false') return false;
+      if (raw === '1' || raw === 'true') return true;
+    }
+  } catch {}
+  return true;
+}
+
+function loadInitialMasterVolume() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(MASTER_VOLUME_STORAGE_KEY);
+      if (raw !== null && raw !== '') {
+        const v = Number(raw);
+        if (Number.isFinite(v)) {
+          return Math.max(0.0, Math.min(1.5, Number(v.toFixed(3))));
+        }
+      }
+    }
+  } catch {}
+  return 1.0;
+}
+
+const initialDynamicAudioEnabled = loadInitialDynamicAudioEnabled();
+const initialMasterVolume = loadInitialMasterVolume();
+
+function setAudioRecoverBannerVisible(visible) {
+  const show = Boolean(visible);
+  $('btnAudioRecover').classList.toggle('hidden', !show);
+  $('chatAudioUnlockBtn').classList.toggle('hidden', !show);
+}
+
+function syncAudioDriverButton(driver) {
+  const isHtml5 = driver === 'html5';
+  const btn = $('btnAudioDriver');
+  btn.textContent = isHtml5 ? '🔊 通道: 原生稳定' : '⚡ 通道: 极速流式';
+  btn.classList.toggle('gold', isHtml5);
+}
+
+const audioBus = new MeguminTTSAudioBus({
+  replayAudioEl: $('replayAudio'),
+  lipSyncEngine,
+  initialOutputDriver: loadInitialAudioDriver(),
+  dynamicAudioEnabled: initialDynamicAudioEnabled,
+  masterVolume: initialMasterVolume,
+  onLipSyncReady: (initRes) => {
+    uiState.wlipsyncReady = Boolean(initRes && initRes.wlipsyncReady);
+    uiState.wlipsyncError = initRes?.error || null;
+    uiState.activeLipEngine = lipSyncEngine.setMode(uiState.desiredLipMode);
+    syncLipSyncTuning();
+    updateEngineBadges();
+  },
+  onAutoplayBlocked: () => {
+    setAudioRecoverBannerVisible(true);
+  },
+  onAudioStateChange: (st) => {
+    syncSpeechPill(st);
+    syncAudioDriverButton(st.outputDriver);
+    if (!st.hasPendingBlockedAudio && st.isSpeaking) {
+      setAudioRecoverBannerVisible(false);
+    }
+    if ($('syncOffsetVal')) {
+      $('syncOffsetVal').textContent = formatSyncOffsetLabel();
+    }
+    if (st.lastWavUrl) {
+      const dl = $('qDl');
+      dl.href = st.lastWavUrl;
+      dl.style.display = 'inline';
+    }
+  },
+  onStreamProgress: ({ chunkIndex, firstChunkClientS }) => {
+    const fill = $('streamBarFill');
+    fill.style.width = `${Math.min(95, 12 + chunkIndex * 8)}%`;
+    if (firstChunkClientS !== null) {
+      $('mTtfa').textContent = `${firstChunkClientS.toFixed(2)}s`;
+      $('replayNote').textContent = `🔊 已在 ${Math.round(firstChunkClientS * 1000)}ms 开麦，边生成边同步口型...`;
+    }
+  },
+});
+
+const VOWEL_ORDER = ['A', 'I', 'U', 'E', 'O'];
+const vowelCols = [
+  document.querySelector('.v-col[data-vowel="A"]'),
+  document.querySelector('.v-col[data-vowel="I"]'),
+  document.querySelector('.v-col[data-vowel="U"]'),
+  document.querySelector('.v-col[data-vowel="E"]'),
+  document.querySelector('.v-col[data-vowel="O"]'),
+];
+const vowelFills = [
+  $('vFillA'),
+  $('vFillI'),
+  $('vFillU'),
+  $('vFillE'),
+  $('vFillO'),
+];
+const telemetryCardEl = $('telemetryCard');
+const domVowelBadgeEl = $('domVowelBadge');
+const mouthReadoutEls = [$('mOpenY'), $('mForm'), $('mScaleX'), $('mScaleY')];
+
+const HUD_THROTTLE_MS = 33;
+const HUD_DELTA_THRESHOLD = 0.01;
+const hudTelemetryState = {
+  lastRenderMs: -Infinity,
+  lastSpeaking: null,
+  lastDomText: null,
+  lastVowels: new Float32Array(5).fill(-1),
+  lastDomFlags: new Uint8Array(5),
+  lastMouth: new Float32Array(4).fill(NaN),
+  mouthScratch: new Float32Array(4),
+};
+
+function shouldUpdateHudTelemetry(opts) {
+  const o = opts || {};
+  if (o.collapsed || o.hidden) return false;
+  const speakingChanged = Boolean(o.speakingChanged);
+  const nowMs = Number(o.nowMs) || 0;
+  const lastMs = o.lastMs === undefined ? -Infinity : Number(o.lastMs);
+  if (!speakingChanged && nowMs - lastMs < 33) return false;
+  const delta = o.delta === undefined ? Infinity : Number(o.delta);
+  if (!speakingChanged && Number.isFinite(delta) && Math.abs(delta) < 0.01) return false;
+  return true;
+}
+
+function renderLipSyncHudThrottled(res, appliedMouth, speakingNow, nowMs = performance.now()) {
+  if (audioBus.lipSyncInit && res && res.engine && res.engine !== uiState.activeLipEngine) {
+    uiState.activeLipEngine = res.engine;
+    updateEngineBadges();
+  }
+  const collapsed = Boolean(!telemetryCardEl || telemetryCardEl.classList.contains('collapsed'));
+  const hidden = Boolean(!telemetryCardEl || telemetryCardEl.hidden || document.hidden);
+  const speakingBool = Boolean(speakingNow);
+  const speakingChanged = hudTelemetryState.lastSpeaking !== speakingBool;
+  if (
+    !shouldUpdateHudTelemetry({
+      collapsed,
+      hidden,
+      nowMs,
+      lastMs: hudTelemetryState.lastRenderMs,
+      delta: Infinity,
+      speakingChanged,
+    })
+  ) {
+    return false;
+  }
+  hudTelemetryState.lastRenderMs = nowMs;
+  hudTelemetryState.lastSpeaking = speakingBool;
+
+  const vowels = res && res.vowels ? res.vowels : null;
+  const dom = (res && res.dominantVowel) || '-';
+  let wrote = false;
+
+  for (let i = 0; i < 5; i += 1) {
+    const key = VOWEL_ORDER[i];
+    const rawV = vowels ? Number(vowels[key]) || 0 : 0;
+    const v = rawV < 0 ? 0 : (rawV > 1 ? 1 : rawV);
+    const prevV = hudTelemetryState.lastVowels[i];
+    if (prevV < 0 || Math.abs(v - prevV) >= HUD_DELTA_THRESHOLD) {
+      const snappedV = Math.round(v * 100) * 0.01;
+      hudTelemetryState.lastVowels[i] = snappedV;
+      if (vowelFills[i]) {
+        vowelFills[i].style.height = `${Math.round(snappedV * 100)}%`;
+        wrote = true;
+      }
+    }
+    const domFlag = speakingBool && dom === key ? 1 : 0;
+    if (hudTelemetryState.lastDomFlags[i] !== domFlag) {
+      hudTelemetryState.lastDomFlags[i] = domFlag;
+      if (vowelCols[i]) {
+        vowelCols[i].classList.toggle('dominant', domFlag === 1);
+        wrote = true;
+      }
+    }
+  }
+
+  const domText = speakingBool ? dom : '-';
+  if (hudTelemetryState.lastDomText !== domText) {
+    hudTelemetryState.lastDomText = domText;
+    if (domVowelBadgeEl) {
+      domVowelBadgeEl.textContent = domText;
+      wrote = true;
+    }
+  }
+
+  const m0 = appliedMouth ? Number(appliedMouth.PARAM_MOUTH_OPEN_Y) || 0 : 0;
+  const m1 = appliedMouth ? Number(appliedMouth.PARAM_MOUTH_FORM_01) || 0 : 0;
+  const m2 = appliedMouth ? Number(appliedMouth.PARAM_MOUTH_SCALE) || 0 : 0;
+  const m3 = appliedMouth ? Number(appliedMouth.PARAM_MOUTH_SCALE_Y) || 0 : 0;
+  const mouthBuf = hudTelemetryState.mouthScratch;
+  mouthBuf[0] = m0;
+  mouthBuf[1] = m1;
+  mouthBuf[2] = m2;
+  mouthBuf[3] = m3;
+  for (let i = 0; i < 4; i += 1) {
+    const cur = mouthBuf[i];
+    const prev = hudTelemetryState.lastMouth[i];
+    if (Number.isNaN(prev) || Math.abs(cur - prev) >= HUD_DELTA_THRESHOLD) {
+      const snapped = Math.round(cur * 100) * 0.01;
+      hudTelemetryState.lastMouth[i] = snapped;
+      if (mouthReadoutEls[i]) {
+        mouthReadoutEls[i].textContent = snapped.toFixed(2);
+        wrote = true;
+      }
+    }
+  }
+  return wrote;
+}
+
+const stage = new MeguminLive2DStage({
+  canvas: $('stage-canvas'),
+  stageArea: $('stage-area'),
+  lipSyncEngine,
+  isSpeakingFn: () => audioBus.isSpeaking(),
+  onStatus: (msg) => {
+    const el = $('stageLoading');
+    if (msg) {
+      $('stageLoadingText').textContent = msg;
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  },
+  onModelLoaded: (info, meta) => {
+    $('modelBadgeText').textContent = info.name || '惠惠 · 红魔校服（爆炎皮靴版）';
+    renderActionDrawer(meta);
+  },
+  onMotionChange: (motionItem) => {
+    document.querySelectorAll('#motionGrid .mini-action-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.motion === motionItem.name);
+    });
+    refreshOverlayPillFromStage();
+  },
+  onOverlayChange: (overlaysOrPayload, extraMeta = null) => {
+    const overlays = Array.isArray(overlaysOrPayload)
+      ? overlaysOrPayload
+      : (Array.isArray(overlaysOrPayload?.activeOverlays) ? overlaysOrPayload.activeOverlays : []);
+    const extraPlan =
+      extraMeta?.directorPlan ||
+      (!Array.isArray(overlaysOrPayload) ? overlaysOrPayload?.directorPlan : null) ||
+      null;
+    labState.lastStageOverlays = overlays;
+    renderOverlayPill(overlays, extraPlan);
+  },
+  onLipSyncFrame: (res, appliedMouth, speakingNow) => {
+    renderLipSyncHudThrottled(res, appliedMouth, speakingNow);
+  },
+  onChoreographyChange: (choreo) => {
+    syncMotionLabControls(choreo);
+    persistMotionLabState(choreo);
+  },
+});
+
+// Strict XSS-safe Stage Subtitle HUD renderer (textContent ONLY)
+function renderSubtitle(sub) {
+  const bar = $('stageSubtitleBar');
+  const badge = $('subtitleEmotionBadge');
+  const tag = $('subtitleModeTag');
+  const zhEl = $('subtitleZh');
+  const jaEl = $('subtitleJa');
+
+  if (!sub || !sub.visible) {
+    bar.classList.remove('visible', 'is-fallback', 'is-error');
+    zhEl.textContent = '';
+    jaEl.textContent = '';
+    jaEl.hidden = true;
+    jaEl.classList.add('hidden');
+    tag.textContent = '';
+    tag.classList.add('hidden');
+    return;
+  }
+
+  const emo = formatEmotionBadge(sub.emotion, {
+    flavor: sub.flavor,
+    bodyHeld: Boolean(sub.bodyHeld),
+  });
+  badge.dataset.emotion = emo.key;
+  badge.textContent = emo.text;
+
+  bar.classList.toggle('is-fallback', Boolean(sub.fallback));
+  bar.classList.toggle('is-error', Boolean(sub.isError));
+
+  if (sub.isError) {
+    tag.textContent = '魔力通信异常';
+    tag.classList.remove('hidden');
+  } else if (sub.fallback) {
+    tag.textContent = '降级纯文本';
+    tag.classList.remove('hidden');
+  } else if (sub.spokenLang === 'zh') {
+    tag.textContent = '🇨🇳 中文配音';
+    tag.classList.remove('hidden');
+  } else {
+    tag.textContent = '';
+    tag.classList.add('hidden');
+  }
+
+  zhEl.textContent = String(sub.zh ?? '');
+
+  const jaText = String(sub.ja ?? '').trim();
+  const allowJa = typeof sub.showJaSubtitle === 'boolean'
+    ? sub.showJaSubtitle
+    : Boolean(sub.spokenLang !== 'zh' && jaText);
+  if (allowJa && jaText && uiState.showJa) {
+    jaEl.textContent = jaText;
+    jaEl.hidden = false;
+    jaEl.classList.remove('hidden');
+  } else {
+    jaEl.textContent = '';
+    jaEl.hidden = true;
+    jaEl.classList.add('hidden');
+  }
+
+  bar.classList.add('visible');
+}
+
+// Strict XSS-safe Chat Bubble renderers (createElement + textContent ONLY)
+function scrollChatToBottom() {
+  const box = $('chatMessages');
+  box.scrollTop = box.scrollHeight;
+}
+
+function hideChatEmptyHint() {
+  $('chatEmptyHint').classList.add('hidden');
+}
+
+function removeThinkingBubble() {
+  if (thinkingBubbleEl && thinkingBubbleEl.parentNode) {
+    thinkingBubbleEl.parentNode.removeChild(thinkingBubbleEl);
+  }
+  thinkingBubbleEl = null;
+}
+
+function showThinkingBubble() {
+  removeThinkingBubble();
+  hideChatEmptyHint();
+  const bubble = document.createElement('div');
+  bubble.className = 'chat-bubble thinking';
+  bubble.textContent = '✨ 惠惠正在凝聚魔力思考回复...';
+  $('chatMessages').appendChild(bubble);
+  thinkingBubbleEl = bubble;
+  scrollChatToBottom();
+}
+
+function appendUserBubble({ user, timestamp }) {
+  hideChatEmptyHint();
+  const bubble = document.createElement('div');
+  bubble.className = 'chat-bubble user';
+
+  const head = document.createElement('div');
+  head.className = 'chat-bubble-head';
+  const roleSpan = document.createElement('span');
+  roleSpan.textContent = '你';
+  const timeSpan = document.createElement('span');
+  timeSpan.textContent = formatTimeShort(timestamp);
+  head.appendChild(roleSpan);
+  head.appendChild(timeSpan);
+
+  const body = document.createElement('div');
+  body.className = 'chat-user-text';
+  body.textContent = String(user ?? '');
+
+  bubble.appendChild(head);
+  bubble.appendChild(body);
+  $('chatMessages').appendChild(bubble);
+  scrollChatToBottom();
+}
+
+function appendAssistantBubble({
+  segments,
+  fallback,
+  retried,
+  model,
+  latencyMs,
+  timestamp,
+  voiceLangMode = null,
+}) {
+  removeThinkingBubble();
+  hideChatEmptyHint();
+
+  const bubble = document.createElement('div');
+  bubble.className = fallback ? 'chat-bubble assistant fallback' : 'chat-bubble assistant';
+
+  const head = document.createElement('div');
+  head.className = 'chat-bubble-head';
+  const titleSpan = document.createElement('span');
+  titleSpan.textContent = fallback ? '💥 惠惠 · 降级纯文本' : '💥 惠惠';
+  const metaSpan = document.createElement('span');
+  const metaParts = [];
+  if (retried) metaParts.push('已自动修正');
+  if (model) metaParts.push(String(model));
+  if (typeof latencyMs === 'number' && Number.isFinite(latencyMs)) {
+    metaParts.push(`${Math.round(latencyMs)}ms`);
+  }
+  metaParts.push(formatTimeShort(timestamp));
+  metaSpan.textContent = metaParts.join(' · ');
+  head.appendChild(titleSpan);
+  head.appendChild(metaSpan);
+  bubble.appendChild(head);
+
+  const segList = document.createElement('div');
+  segList.className = 'chat-seg-list';
+
+  const safeSegments = Array.isArray(segments) ? segments : [];
+  const currentVoiceMode = typeof voiceLangMode === 'string' && voiceLangMode
+    ? voiceLangMode
+    : (dialogueController ? dialogueController.getVoiceLangMode() : uiState.voiceLangMode);
+  for (const seg of safeSegments) {
+    const item = document.createElement('div');
+    item.className = 'chat-seg-item';
+
+    const effectiveSpeech = resolveSegmentSpeech(seg, currentVoiceMode);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'chat-seg-meta';
+    const emo = formatEmotionBadge(seg?.emotion, { flavor: seg?.flavor });
+    const emoBadge = document.createElement('span');
+    emoBadge.className = 'emo-badge';
+    emoBadge.dataset.emotion = emo.key;
+    emoBadge.textContent = emo.text;
+    metaRow.appendChild(emoBadge);
+
+    if (!fallback) {
+      const langPill = document.createElement('span');
+      langPill.className = 'seg-lang-pill';
+      langPill.textContent = effectiveSpeech.spokenLang === 'zh' ? '中文' : '日本語';
+      metaRow.appendChild(langPill);
+    }
+    item.appendChild(metaRow);
+
+    const zhDiv = document.createElement('div');
+    zhDiv.className = 'chat-seg-zh';
+    zhDiv.textContent = String(seg?.zh ?? '');
+    item.appendChild(zhDiv);
+
+    const jaText = String(seg?.ja ?? '').trim();
+    if (!fallback && effectiveSpeech.showJaSubtitle && jaText) {
+      const jaDiv = document.createElement('div');
+      jaDiv.className = 'chat-seg-ja';
+      jaDiv.textContent = jaText;
+      item.appendChild(jaDiv);
+    }
+
+    segList.appendChild(item);
+  }
+
+  bubble.appendChild(segList);
+  $('chatMessages').appendChild(bubble);
+  scrollChatToBottom();
+}
+
+function appendErrorBubble({ errorCode, error, timestamp }) {
+  removeThinkingBubble();
+  hideChatEmptyHint();
+
+  const bubble = document.createElement('div');
+  bubble.className = 'chat-bubble error';
+
+  const head = document.createElement('div');
+  head.className = 'chat-bubble-head';
+  const titleSpan = document.createElement('span');
+  titleSpan.textContent = errorCode ? `⚠️ 魔力通信异常 (${String(errorCode)})` : '⚠️ 魔力通信异常';
+  const timeSpan = document.createElement('span');
+  timeSpan.textContent = formatTimeShort(timestamp);
+  head.appendChild(titleSpan);
+  head.appendChild(timeSpan);
+
+  const body = document.createElement('div');
+  body.className = 'chat-error-text';
+  body.textContent = String(error || '魔力通信暂时中断，请稍后再试！');
+
+  bubble.appendChild(head);
+  bubble.appendChild(body);
+  $('chatMessages').appendChild(bubble);
+  scrollChatToBottom();
+}
+
+function clearChatMessagesUI() {
+  removeThinkingBubble();
+  const list = $('chatMessages');
+  const emptyHint = $('chatEmptyHint');
+  list.replaceChildren(emptyHint);
+  emptyHint.classList.remove('hidden');
+}
+
+function renderHydratedHistory(turns) {
+  clearChatMessagesUI();
+  if (!Array.isArray(turns) || turns.length === 0) {
+    updateTurnBadge(0);
+    return;
+  }
+  for (const t of turns) {
+    appendUserBubble({ user: t.user, timestamp: t.timestamp });
+    appendAssistantBubble({
+      segments: t.segments,
+      fallback: Boolean(t.fallback),
+      timestamp: t.timestamp,
+      voiceLangMode: 'auto',
+    });
+  }
+  updateTurnBadge(turns.length);
+}
+
+function updateTurnBadge(count) {
+  const n = Math.max(0, Number(count) || 0);
+  $('chatTurnBadge').textContent = `${n}/${uiState.maxHistoryTurns} 轮`;
+}
+
+// Strict XSS-safe L1 Memory Profile renderer (createElement + textContent ONLY)
+function formatFactCategoryLabel(category) {
+  const map = {
+    address_name: '称呼',
+    voice_lang: '语音偏好',
+    preference: '偏好',
+    schedule: '作息',
+    milestone: '事项',
+  };
+  const key = typeof category === 'string' ? category.trim() : '';
+  return map[key] || key || '画像';
+}
+
+function formatMemoryBackendLabel(backend, degraded) {
+  if (backend === 'sqlite') {
+    return degraded ? 'SQLite (降级内存)' : 'SQLite WAL';
+  }
+  if (backend === 'sqlite_degraded_memory') {
+    return 'SQLite 降级内存';
+  }
+  if (backend === 'memory') {
+    return '纯内存';
+  }
+  return String(backend || 'unknown');
+}
+
+function renderMemoryProfile(profile) {
+  const badgeEl = $('memoryProfileBadge');
+  const metaEl = $('memoryProfileMeta');
+  const factsEl = $('memoryFactsList');
+  const scoresEl = $('memoryScoresList');
+
+  if (!profile || profile.ok === false) {
+    renderMemoryProfileError(profile?.error || '长期记忆未就绪');
+    return;
+  }
+
+  const facts = Array.isArray(profile.facts) ? profile.facts : [];
+  const scores = Array.isArray(profile.explosion_scores) ? profile.explosion_scores : [];
+  const tokEst = Math.max(0, Number(profile.l1_token_estimate) || 0);
+  const voicePref = profile.default_voice_lang === 'zh' ? '中文 (zh)' : '日语 (ja)';
+  const backendLabel = formatMemoryBackendLabel(profile.backend, Boolean(profile.degraded));
+
+  badgeEl.textContent = `${facts.length} 画像 · ${scores.length} 打分 · ${tokEst} tok`;
+  metaEl.textContent = `后端: ${backendLabel} · 默认语音: ${voicePref} · L1 估算: ${tokEst}/350 tok`;
+
+  factsEl.replaceChildren();
+  if (facts.length === 0) {
+    const emptyDiv = document.createElement('div');
+    emptyDiv.className = 'mem-empty';
+    emptyDiv.textContent = '暂无持久化的用户长期画像';
+    factsEl.appendChild(emptyDiv);
+  } else {
+    for (const f of facts) {
+      const row = document.createElement('div');
+      row.className = 'mem-item';
+
+      const catPill = document.createElement('span');
+      catPill.className = 'mem-cat-pill';
+      catPill.textContent = formatFactCategoryLabel(f?.category);
+
+      const valSpan = document.createElement('span');
+      valSpan.className = 'mem-val';
+      const rawVal = f?.fact_value ?? f?.value ?? '';
+      valSpan.textContent = String(rawVal);
+      if (f?.fact_key) {
+        valSpan.title = String(f.fact_key);
+      }
+
+      row.appendChild(catPill);
+      row.appendChild(valSpan);
+      factsEl.appendChild(row);
+    }
+  }
+
+  scoresEl.replaceChildren();
+  if (scores.length === 0) {
+    const emptyDiv = document.createElement('div');
+    emptyDiv.className = 'mem-empty';
+    emptyDiv.textContent = '暂无爆裂魔法打分记录';
+    scoresEl.appendChild(emptyDiv);
+  } else {
+    for (const s of scores) {
+      const row = document.createElement('div');
+      row.className = 'mem-score-item';
+
+      const scoreBadge = document.createElement('span');
+      scoreBadge.className = 'mem-score-val';
+      scoreBadge.textContent = `${Number(s?.score ?? 0)} 分`;
+
+      const noteSpan = document.createElement('span');
+      noteSpan.className = 'mem-score-note';
+      const noteText = typeof s?.note === 'string' && s.note.trim()
+        ? s.note
+        : (typeof s?.source_user_text === 'string' ? s.source_user_text : '');
+      noteSpan.textContent = String(noteText);
+
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'mem-score-time';
+      timeSpan.textContent = s?.created_at ? formatTimeShort(s.created_at) : '';
+
+      row.appendChild(scoreBadge);
+      row.appendChild(noteSpan);
+      if (timeSpan.textContent) {
+        row.appendChild(timeSpan);
+      }
+      scoresEl.appendChild(row);
+    }
+  }
+}
+
+function renderMemoryProfileError(errMsg) {
+  $('memoryProfileBadge').textContent = '未连接';
+  $('memoryProfileMeta').textContent = `记忆接口异常: ${String(errMsg || '未知错误')}`;
+}
+
+function updateChatStatusLine(chatSt) {
+  const line = $('chatStatusLine');
+  if (!chatSt) return;
+  if (chatSt.state === 'thinking') {
+    line.textContent = '✨ 惠惠正在思考回复中...（可随时点击打断或发送新消息）';
+  } else if (chatSt.state === 'speaking') {
+    const segTotal = Math.max(1, chatSt.segmentCount || 1);
+    const audioActive = Boolean(
+      audioBus && typeof audioBus.isSpeaking === 'function' && audioBus.isSpeaking(),
+    );
+    if (!audioActive || chatSt.segmentIndex < 0) {
+      const nextSegNum = Math.min(segTotal, Math.max(1, (chatSt.segmentIndex ?? -1) + 1));
+      line.textContent = segTotal > 1
+        ? `⚡ 正在凝聚第 ${nextSegNum}/${segTotal} 段语音中…`
+        : '⚡ 正在凝聚语音中…';
+    } else {
+      const emo = formatEmotionBadge(chatSt.currentEmotion);
+      const segNum = Math.max(1, (chatSt.segmentIndex || 0) + 1);
+      line.textContent = `🔊 正在播报第 ${segNum}/${segTotal} 段（${emo.text}）...`;
+    }
+  } else if (chatSt.state === 'error') {
+    line.textContent = `⚠️ ${chatSt.lastError || '魔力通信异常'}`;
+  } else if (chatSt.fallback) {
+    line.textContent = '💬 已以纯文本降级显示回复（跳过语音合成）';
+  } else {
+    line.textContent = '待机中 · Enter 发送，Shift+Enter 换行';
+  }
+}
+
+function updateLlmStatusPill(cfg, errMsg) {
+  const pill = $('llmStatusPill');
+  const dot = $('llmStatusDot');
+  const txt = $('llmStatusText');
+
+  pill.classList.remove('ready', 'mock', 'warn');
+
+  if (!cfg) {
+    dot.className = 'status-dot err';
+    pill.classList.add('warn');
+    txt.textContent = 'LLM 未连接';
+    pill.title = String(errMsg || '无法获取 /api/llm/config');
+    return;
+  }
+
+  const provider = String(cfg.provider || 'openai_compatible');
+  const model = String(cfg.model || 'deepseek-chat');
+
+  if (provider === 'mock') {
+    dot.className = 'status-dot on';
+    pill.classList.add('mock');
+    txt.textContent = 'Mock 离线模式';
+    pill.title = `provider=mock · persona=${cfg.persona_file || 'prompts/persona.txt'}`;
+  } else if (cfg.api_key_configured) {
+    dot.className = 'status-dot on';
+    pill.classList.add('ready');
+    txt.textContent = `${model} · 已就绪`;
+    pill.title = `${provider} · ${cfg.base_url || ''} · Key 已配置`;
+  } else {
+    dot.className = 'status-dot err';
+    pill.classList.add('warn');
+    txt.textContent = `${model} · 未配置 Key`;
+    pill.title = '未检测到有效 DEEPSEEK_API_KEY，请配置环境变量或 Megumin_Live2D_Studio/.env';
+  }
+}
+
+dialogueController = new DialogueController({
+  stage,
+  audioBus,
+  dynamicAudioEnabled: initialDynamicAudioEnabled,
+  masterVolume: initialMasterVolume,
+  getTtsOptions: () => ({
+    precision: $('qwenPrec').value,
+    streaming_interval: parseFloat($('streamInterval').value || '0.32'),
+    temperature: parseFloat($('qTemp').value || '0.7'),
+    top_p: parseFloat($('qTopP').value || '0.85'),
+    seed: parseInt($('seedInput').value || '42', 10),
+    dynamicAudioEnabled: Boolean($('chkDynamicAudio')?.checked ?? true),
+    masterVolume: parseFloat($('masterVolume')?.value ?? '1.0'),
+  }),
+  onStateChange: (chatSt) => {
+    if (chatSt.state !== 'thinking') {
+      removeThinkingBubble();
+    }
+    updateChatStatusLine(chatSt);
+    syncSpeechPill();
+    if (chatSt.state === 'idle') {
+      refreshOverlayPillFromStage();
+      refreshDirectorReadout();
+    }
+  },
+  onSubtitleChange: (sub) => {
+    renderSubtitle(sub);
+  },
+  onTurnStart: (info) => {
+    uiState.hasLiveChatActivity = true;
+    labState.labPreviewSeq += 1;
+    labState.lastDirectorPlan = null;
+    labState.lastDirectorSpec = null;
+    appendUserBubble(info);
+    showThinkingBubble();
+  },
+  onTurnReply: (info) => {
+    uiState.hasLiveChatActivity = true;
+    appendAssistantBubble(info);
+    if (!info.fallback && $('memoryProfileDetails').open) {
+      getMemoryProfileUI();
+    }
+  },
+  onTurnError: (info) => {
+    uiState.hasLiveChatActivity = true;
+    appendErrorBubble(info);
+  },
+  onHistoryChange: (turns) => {
+    updateTurnBadge(Array.isArray(turns) ? turns.length : 0);
+  },
+  onSegmentStart: ({ segmentIndex, segmentCount, segment, speech, plan }) => {
+    const emo = formatEmotionBadge(segment?.emotion, {
+      flavor: plan?.flavor ?? segment?.flavor,
+      bodyHeld: Boolean(plan?.bodyHeld),
+    });
+    const langTag = speech?.spokenLang === 'zh' ? '中文' : '日语';
+    $('chatStatusLine').textContent = `🔊 正在播报第 ${segmentIndex + 1}/${Math.max(1, segmentCount)} 段（${emo.text} · ${langTag}）...`;
+    refreshOverlayPillFromStage(plan || null);
+    refreshDirectorReadout(plan || null);
+  },
+  onWarning: (msg) => {
+    if (msg) {
+      $('chatStatusLine').textContent = String(msg);
+      showToast(String(msg));
+    }
+  },
+});
+
+function interruptDialogueIfActive() {
+  if (dialogueController && dialogueController.state !== 'idle') {
+    dialogueController.interrupt();
+  }
+}
+
+function setStudioMode(mode) {
+  if (mode !== 'chat' && mode !== 'tts' && mode !== 'lab') {
+    return uiState.mode;
+  }
+  if (uiState.mode === 'lab' && mode !== 'lab') {
+    stopMotionRehearsalUI({ silent: true });
+    clearManualDirectorOverride({ clearSpec: true });
+  }
+  if (mode === 'tts' || mode === 'lab') {
+    interruptDialogueIfActive();
+  }
+  if (mode !== 'lab') {
+    uiState.prevNonLabMode = mode;
+  }
+  uiState.mode = mode;
+
+  const isChat = mode === 'chat';
+  const isTts = mode === 'tts';
+  const isLab = mode === 'lab';
+
+  $('btnModeChat').classList.toggle('active', isChat);
+  $('btnModeChat').setAttribute('aria-selected', String(isChat));
+  $('btnModeTts').classList.toggle('active', isTts);
+  $('btnModeTts').setAttribute('aria-selected', String(isTts));
+  $('btnModeLab').classList.toggle('active', isLab);
+  $('btnModeLab').setAttribute('aria-selected', String(isLab));
+  $('btnMotionLab').classList.toggle('active', isLab);
+
+  $('chatModePanel').classList.toggle('hidden', !isChat);
+  $('ttsModePanel').classList.toggle('hidden', !isTts);
+  $('labModePanel').classList.toggle('hidden', !isLab);
+
+  if (isLab) {
+    $('actionDrawer').classList.add('hidden');
+    $('btnDrawer').classList.remove('active');
+    const panelEl = document.querySelector('.studio-panel');
+    if (panelEl) panelEl.scrollTop = 0;
+  }
+  return uiState.mode;
+}
+
+function sendChatMessageUI(rawText) {
+  setStudioMode('chat');
+  syncLipSyncTuning();
+  uiState.hasLiveChatActivity = true;
+  return dialogueController.sendMessage(rawText);
+}
+
+function syncVoiceLangButtons(mode) {
+  const activeMode = dialogueController ? dialogueController.getVoiceLangMode() : mode;
+  uiState.voiceLangMode = activeMode;
+  document.querySelectorAll('#voiceLangSeg [data-voice-lang]').forEach((btn) => {
+    const isActive = btn.dataset.voiceLang === activeMode;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+  });
+}
+
+function setVoiceLangModeUI(mode) {
+  const actual = dialogueController.setVoiceLangMode(mode);
+  syncVoiceLangButtons(actual);
+  return actual;
+}
+
+async function getMemoryProfileUI() {
+  const reqSeq = ++uiState.profileReqSeq;
+  const res = await dialogueController.fetchMemoryProfile();
+  if (reqSeq !== uiState.profileReqSeq) {
+    return res;
+  }
+  if (res && res.ok) {
+    uiState.memoryProfile = res;
+    renderMemoryProfile(res);
+  } else {
+    renderMemoryProfileError(res?.error || '长期记忆读取失败');
+  }
+  return res;
+}
+
+async function clearDialogueHistoryUI(scope = 'session') {
+  const targetScope = typeof scope === 'string' && scope.trim() ? scope.trim() : 'session';
+  uiState.hasLiveChatActivity = true;
+  uiState.profileReqSeq += 1;
+
+  const res = await dialogueController.clearHistory(targetScope);
+  if (!res || !res.ok) {
+    return res;
+  }
+  clearChatMessagesUI();
+  updateTurnBadge(0);
+  if (targetScope === 'all') {
+    uiState.memoryProfile = null;
+    renderMemoryProfile({
+      ok: true,
+      backend: uiState.llmConfig?.memory_backend || 'sqlite',
+      degraded: false,
+      turn_count: 0,
+      max_turns: uiState.maxHistoryTurns,
+      default_voice_lang: 'ja',
+      facts: [],
+      explosion_scores: [],
+      l1_token_estimate: 0,
+    });
+  }
+  return res;
+}
+
+function stopAudioUnified() {
+  stopMotionRehearsalUI({ silent: true });
+  if (dialogueController && dialogueController.state !== 'idle') {
+    dialogueController.interrupt();
+  } else {
+    audioBus.stop({ resetEngine: true });
+  }
+}
+
+// --- Motion & Transition Preview Lab Controller ---
+
+function formatTemplateShortLabel(choreo) {
+  if (!choreo) return '模板 B';
+  if (choreo.isCustom) return '自定义动作';
+  const map = {
+    baseline: '0·原版动作',
+    preset_a: '模板 A',
+    preset_b: '模板 B',
+    preset_c: '模板 C',
+  };
+  return map[choreo.templateId] || choreo.templateId;
+}
+
+function formatPhysicsShortLabel(choreo) {
+  const pid = choreo?.physicsPreset || 'dramatic';
+  return PHYSICS_PRESETS[pid]?.shortLabel || pid;
+}
+
+function describeSettlePhase(choreo) {
+  const style = choreo?.settleStyle || 'two_stage_sigh';
+  const hold = choreo?.afterglowMs ?? 800;
+  const trans = choreo?.transitionMs ?? 1450;
+  if (style === 'instant' || (hold <= 0 && trans <= 0)) {
+    return '⚡ [原版对照] 语音结束 0ms 瞬切回待机（注意肩膀/手臂生硬跳变，且 6.5s 后将完全静止）';
+  }
+  if (style === 'afterglow_crossfade') {
+    return `✨ [余韵慢切] 先保留句末神态余韵 ${hold}ms，再以 ${trans}ms 五次 S 曲线柔化融回循环呼吸待机...`;
+  }
+  if (style === 'two_stage_sigh') {
+    return `✨ [两段式退潮] 阶段1 留存约 ${hold}ms 神态余温 → 阶段2 轻呼气松肩 + 自然眨眼遮罩（${trans}ms 软着陆）...`;
+  }
+  return `✨ [全链路弹簧] 阶段1 余温驻留 ${hold}ms → 阶段2 头颈先导、躯干二阶临界阻尼弹簧 + 轻呼气眨眼（${trans}ms）...`;
+}
+
+function syncMotionLabControls(choreoInput) {
+  const c = choreoInput || stage.getChoreographyState();
+  if (!c.isCustom && c.templateId && c.templateId !== 'baseline') {
+    labState.lastNonBaselineTemplate = c.templateId;
+  }
+  if (c.physicsPreset && c.physicsPreset !== 'native') {
+    labState.lastNonNativePhysics = c.physicsPreset;
+  }
+  $('labActiveTemplateBadge').textContent = `${formatTemplateShortLabel(c)} · ${formatPhysicsShortLabel(c)}`;
+
+  document.querySelectorAll('#labTemplateList [data-template]').forEach((card) => {
+    const active = !c.isCustom && card.dataset.template === c.templateId;
+    card.classList.toggle('active', active);
+  });
+
+  document.querySelectorAll('#labPhysicsList [data-physics]').forEach((card) => {
+    const active = card.dataset.physics === c.physicsPreset;
+    card.classList.toggle('active', active);
+  });
+
+  $('labPhysicsPresetSelect').value = c.physicsPreset || 'dramatic';
+  $('labPhysicsGainSlider').value = String(c.physicsGain ?? 1.15);
+  $('labPhysicsGainVal').textContent = Number(c.physicsGain ?? 1.15).toFixed(2);
+  $('labIdleStyleSelect').value = c.idleStyle;
+  $('labSettleStyleSelect').value = c.settleStyle;
+  $('labMicroAmpSlider').value = String(c.microAmp);
+  $('labMicroAmpVal').textContent = Number(c.microAmp).toFixed(2);
+  $('labBreezeAmpSlider').value = String(c.breezeAmp);
+  $('labBreezeAmpVal').textContent = Number(c.breezeAmp).toFixed(2);
+  $('labAfterglowMsSlider').value = String(c.afterglowMs);
+  $('labAfterglowMsVal').textContent = `${c.afterglowMs}ms`;
+  $('labTransitionMsSlider').value = String(c.transitionMs);
+  $('labTransitionMsVal').textContent = `${c.transitionMs}ms`;
+}
+
+function persistMotionLabState(choreo) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(MOTION_LAB_STORAGE_KEY, JSON.stringify(choreo));
+    }
+  } catch {}
+}
+
+function hydrateMotionLabState() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const rawV2 = localStorage.getItem(MOTION_LAB_STORAGE_KEY);
+    if (!rawV2) {
+      // One-time migration from v1: preserve non-baseline motion template while locking user-selected P-3 (`dramatic`)
+      const rawV1 = localStorage.getItem(LEGACY_MOTION_LAB_STORAGE_KEY);
+      if (rawV1) {
+        const legacy = JSON.parse(rawV1);
+        if (legacy && typeof legacy === 'object') {
+          if (legacy.templateId && legacy.templateId !== 'baseline' && MOTION_TEMPLATES[legacy.templateId]) {
+            stage.setMotionTemplate(legacy.templateId);
+          }
+          if (legacy.isCustom && legacy.idleStyle !== 'none') {
+            const { physicsPreset: _p, physicsGain: _g, ...motionOnly } = legacy;
+            stage.setChoreographyTuning(motionOnly);
+          }
+        }
+      }
+      stage.setPhysicsPreset('dramatic');
+      persistMotionLabState(stage.getChoreographyState());
+      syncMotionLabControls(stage.getChoreographyState());
+      return;
+    }
+    const saved = JSON.parse(rawV2);
+    if (saved && typeof saved === 'object') {
+      if (!saved.isCustom && saved.templateId && MOTION_TEMPLATES[saved.templateId]) {
+        stage.setMotionTemplate(saved.templateId);
+      } else if (saved.templateId && MOTION_TEMPLATES[saved.templateId]) {
+        stage.setMotionTemplate(saved.templateId);
+      }
+      if (saved.physicsPreset && PHYSICS_PRESETS[saved.physicsPreset]) {
+        stage.setPhysicsPreset(saved.physicsPreset);
+      }
+      stage.setChoreographyTuning(saved);
+    }
+  } catch {
+    syncMotionLabControls(stage.getChoreographyState());
+  }
+}
+
+function renderLabPhysicsDemoChips() {
+  const bar = $('labPhysicsDemoBar');
+  bar.replaceChildren();
+  for (const item of PHYSICS_DEMO_ACTIONS) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'preset-chip';
+    chip.textContent = item.label;
+    chip.title = item.desc;
+    chip.addEventListener('click', () => {
+      triggerPhysicsDemoUI(item.id);
+    });
+    bar.appendChild(chip);
+  }
+}
+
+function renderLabMicroActionChips() {
+  const bar = $('labMicroActionBar');
+  bar.replaceChildren();
+  for (const item of IDLE_MICRO_ACTIONS) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'preset-chip';
+    chip.textContent = item.label;
+    chip.title = item.desc;
+    chip.addEventListener('click', () => {
+      triggerIdleMicroActionUI(item.id);
+    });
+    bar.appendChild(chip);
+  }
+}
+
+function setDirectorSeedUI(seed) {
+  const res = dialogueController.setDirectorSeed(seed);
+  const seeded = res?.seedMode === 'seeded';
+  const chk = $('chkLabDirectorSeed');
+  const inp = $('labDirectorSeedInput');
+  const badge = $('labDirectorSeedBadge');
+  if (chk) chk.checked = seeded;
+  if (inp && seeded && res?.seed !== null && res?.seed !== undefined) {
+    inp.value = String(res.seed);
+  }
+  if (badge) {
+    badge.textContent = seeded ? `种子: ${String(res.seed)}` : '随机抽签';
+    badge.classList.toggle('fallback', seeded);
+  }
+  refreshDirectorReadout();
+  return { seedMode: res?.seedMode || 'random', seed: res?.seed ?? null };
+}
+
+function clearManualDirectorOverride({ clearSpec = false } = {}) {
+  labState.labPreviewSeq += 1;
+  labState.lastDirectorPlan = null;
+  if (clearSpec) {
+    labState.lastDirectorSpec = null;
+  }
+  if (dialogueController && typeof dialogueController.clearAppliedDirectorPlan === 'function') {
+    dialogueController.clearAppliedDirectorPlan();
+  }
+}
+
+async function previewDirectorPlanUI(spec = {}, opts = {}) {
+  const safeSpec = spec && typeof spec === 'object' ? spec : {};
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const shouldApply = safeOpts.apply !== false;
+  let mySeq = null;
+  if (shouldApply) {
+    if (Number.isFinite(safeOpts._expectedSeq)) {
+      if (safeOpts._expectedSeq !== labState.labPreviewSeq) {
+        return { ok: true, applied: false, stale: true, plan: null };
+      }
+      mySeq = safeOpts._expectedSeq;
+    } else {
+      mySeq = ++labState.labPreviewSeq;
+    }
+  }
+  const ctrlOpts = { apply: shouldApply, commit: Boolean(safeOpts.commit) };
+  const res = await dialogueController.previewDirectorPlan(safeSpec, ctrlOpts);
+  const plan = res?.plan || null;
+  const applied = Boolean(res?.applied);
+  if (shouldApply && plan) {
+    if (mySeq !== labState.labPreviewSeq) {
+      return { ok: true, applied: false, stale: true, plan };
+    }
+    labState.lastDirectorSpec = { ...safeSpec };
+    labState.lastDirectorPlan = { ...plan };
+    refreshOverlayPillFromStage(plan);
+    refreshDirectorReadout(plan);
+  }
+  return { ok: true, applied, plan };
+}
+
+function parseLabDirectorSeedInput() {
+  const raw = ($('labDirectorSeedInput')?.value ?? '').trim();
+  if (!raw) return 7;
+  const asNum = Number(raw);
+  return Number.isFinite(asNum) && /^-?\d+$/.test(raw) ? Math.trunc(asNum) : raw;
+}
+
+function syncLabDirectorSelectsFromSpec(spec) {
+  if (!spec) return;
+  if (spec.emotion && $('labDirectorEmotionSelect')) {
+    $('labDirectorEmotionSelect').value = spec.emotion;
+  }
+  if (spec.intensity && $('labDirectorIntensitySelect')) {
+    $('labDirectorIntensitySelect').value = spec.intensity;
+  }
+  if (spec.flavor && $('labDirectorFlavorSelect')) {
+    $('labDirectorFlavorSelect').value = spec.flavor;
+  }
+}
+
+function setActiveDirectorPresetChip(presetId) {
+  document.querySelectorAll('#labDirectorPresetBar .lab-director-chip').forEach((btn) => {
+    btn.classList.toggle('active', Boolean(presetId) && btn.dataset.preset === presetId);
+  });
+}
+
+async function runLabDirectorInteractivePreview({ spec, isNextSegment = false, presetId = null }) {
+  stopMotionRehearsalUI({ silent: true });
+  interruptDialogueIfActive();
+  if (presetId !== null) {
+    setActiveDirectorPresetChip(presetId);
+  }
+  let segIdx = 0;
+  if (isNextSegment) {
+    segIdx = Math.max(1, (labState.directorSegIndex || 0) + 1);
+    labState.directorSegIndex = segIdx;
+  } else {
+    labState.directorSegIndex = 0;
+    if (dialogueController?.director && typeof dialogueController.director.resetTurnState === 'function') {
+      dialogueController.director.resetTurnState({ keepCooldown: true });
+    }
+  }
+  const fullSpec = {
+    emotion: spec.emotion || 'neutral',
+    intensity: spec.intensity || 'mid',
+    flavor: spec.flavor || 'default',
+    segmentIndex: segIdx,
+  };
+  const res = await previewDirectorPlanUI(fullSpec, { apply: true, commit: true });
+  const plan = res?.plan;
+  if (plan) {
+    const motLabel = getMotionDisplayLabel(plan.motion);
+    const heldTag = plan.bodyHeld ? ' [锁身换脸]' : '';
+    const eyeTag = plan.eyeGlowWeight > 0 ? ` · 红瞳 ${formatWeightPct(plan.eyeGlowWeight)}` : '';
+    showToast(`🎬 ${motLabel}${heldTag}${eyeTag}`);
+  }
+  return res;
+}
+
+function renderLabDirectorPresetChips() {
+  const bar = $('labDirectorPresetBar');
+  if (!bar) return;
+  bar.replaceChildren();
+  for (const item of DIRECTOR_LAB_PRESETS) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'lab-director-chip';
+    chip.dataset.preset = item.id;
+    chip.textContent = item.label;
+    chip.title = `${item.emotion} / ${item.intensity} / ${item.flavor}`;
+    chip.addEventListener('click', () => {
+      syncLabDirectorSelectsFromSpec(item);
+      runLabDirectorInteractivePreview({
+        spec: item,
+        isNextSegment: false,
+        presetId: item.id,
+      }).catch((err) => {
+        showToast(`导演试演失败: ${err?.message || String(err)}`);
+      });
+    });
+    bar.appendChild(chip);
+  }
+}
+
+function handleExprOnlyToggle(enabled) {
+  const next = Boolean(enabled);
+  if ($('chkExprOnly') && $('chkExprOnly').checked !== next) {
+    $('chkExprOnly').checked = next;
+  }
+  if ($('chkLabDirectorExprOnly') && $('chkLabDirectorExprOnly').checked !== next) {
+    $('chkLabDirectorExprOnly').checked = next;
+  }
+  dialogueController.setExprOnlyMode(next);
+  if (labState.lastDirectorPlan) {
+    const livePlan = dialogueController.getDirectorState()?.appliedPlan || null;
+    if (livePlan) labState.lastDirectorPlan = { ...livePlan };
+  }
+  refreshOverlayPillFromStage();
+  refreshDirectorReadout();
+  showToast(next ? '已开启仅切表情快照模式（锁定待机动作）' : '已恢复全身动作 + 解耦演出模式');
+}
+
+function setMotionTemplateUI(templateId) {
+  const next = stage.setMotionTemplate(templateId);
+  showToast(`已切换动作模板：${formatTemplateShortLabel(next)}`);
+  return next;
+}
+
+function setPhysicsPresetUI(presetId) {
+  if (!stage.physicsEnabled) {
+    stage.setPhysics(true);
+    $('btnPhysics').classList.add('active');
+  }
+  const next = stage.setPhysicsPreset(presetId);
+  const pSpec = PHYSICS_PRESETS[next.physicsPreset] || PHYSICS_PRESETS.dramatic;
+  $('labTimelineText').textContent = `🎩 已切换至「${pSpec.title}」：${pSpec.summary}（可点上方阵风/转身/轻跳或移动拖拽鼠标实测）`;
+  showToast(`物理引擎：${pSpec.shortLabel}`);
+  return next;
+}
+
+function triggerPhysicsDemoUI(demoId) {
+  if (!stage.physicsEnabled) {
+    stage.setPhysics(true);
+    $('btnPhysics').classList.add('active');
+  }
+  const spec = stage.triggerPhysicsDemo(demoId);
+  if (spec) {
+    const choreo = stage.getChoreographyState();
+    $('labTimelineText').textContent = `⚡ [${formatPhysicsShortLabel(choreo)}] ${spec.label}：${spec.desc}`;
+    showToast(`${spec.label} (${formatPhysicsShortLabel(choreo)})`);
+  }
+  return spec;
+}
+
+function setMotionLabTuningUI(partial) {
+  return stage.setChoreographyTuning(partial);
+}
+
+function getMotionLabStateUI() {
+  return {
+    studioMode: uiState.mode,
+    activeRehearsalScene: labState.activeScene,
+    voiceEnabled: Boolean($('chkLabVoice').checked),
+    ...stage.getChoreographyState(),
+  };
+}
+
+function triggerIdleMicroActionUI(actionId) {
+  stopMotionRehearsalUI({ silent: true });
+  interruptDialogueIfActive();
+  const activeDirPlan =
+    labState.lastDirectorPlan ||
+    dialogueController?.getDirectorState?.()?.appliedPlan ||
+    stage?.getOverlayTelemetry?.()?.directorPlan ||
+    null;
+  const hasActiveDirectorPlan = Boolean(activeDirPlan && !isNeutralIdlePlan(activeDirPlan));
+  if ((stage.playingMotion && stage.playingMotion.name !== '00_Wait_01') || hasActiveDirectorPlan) {
+    clearManualDirectorOverride();
+    stage.applyEmotion('neutral', { immediate: true }).catch(() => {});
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+  }
+  const spec = stage.triggerIdleMicroAction(actionId);
+  if (spec) {
+    $('labTimelineText').textContent = `✨ 正在试看待机微动作「${spec.label}」：${spec.desc}`;
+    showToast(`触发微动作：${spec.label}`);
+  }
+  return spec;
+}
+
+async function ensureLabDemoAudioBuffer() {
+  if (labState.demoPcmInfo) return labState;
+  if (labState.demoLoadPromise) return labState.demoLoadPromise;
+
+  labState.demoLoadPromise = (async () => {
+    await audioBus.ensureAudioReady().catch(() => {});
+    const resp = await fetch('/api/demo_sample', { cache: 'force-cache' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const arr = await resp.arrayBuffer();
+    const pcmInfo = extractPcmMonoFromWav(arr);
+    let decoded = null;
+    const ctx = audioBus.audioCtx;
+    if (ctx) {
+      try {
+        decoded = await ctx.decodeAudioData(arr.slice(0));
+      } catch {
+        try {
+          decoded = decodePcmWavFallback(arr, ctx);
+        } catch {
+          decoded = null;
+        }
+      }
+    }
+    labState.demoBuffer = decoded;
+    labState.demoPcmInfo = pcmInfo;
+    return labState;
+  })();
+
+  try {
+    return await labState.demoLoadPromise;
+  } catch (err) {
+    labState.demoLoadPromise = null;
+    throw err;
+  }
+}
+
+function buildSyntheticSpeechFrame(elapsedSec) {
+  const cycle = ['A', 'E', 'O', 'U', 'I', 'A', 'O', 'E'];
+  const syllableRate = 6.2;
+  const pos = elapsedSec * syllableRate;
+  const idx = Math.floor(pos) % cycle.length;
+  const nextIdx = (idx + 1) % cycle.length;
+  const frac = pos - Math.floor(pos);
+  const env = 0.55 + 0.45 * Math.sin(Math.PI * frac);
+  const dom = cycle[idx];
+  const p0 = VOWEL_POSE_PRESETS[dom];
+  const p1 = VOWEL_POSE_PRESETS[cycle[nextIdx]];
+  const vowels = { A: 0.05, I: 0.05, U: 0.05, E: 0.05, O: 0.05 };
+  vowels[dom] = Number((0.78 * env).toFixed(3));
+  vowels[cycle[nextIdx]] = Number((0.28 * frac).toFixed(3));
+  const mix = (a, b) => a + (b - a) * (frac * 0.35);
+  return {
+    engine: 'rehearsal-synth',
+    volume: 0.65 * env,
+    blendWeight: 0.92 * env,
+    dominantVowel: dom,
+    vowels,
+    params: {
+      PARAM_MOUTH_OPEN_Y: mix(p0.openY, p1.openY) * env,
+      PARAM_MOUTH_FORM_01: mix(p0.form, p1.form),
+      PARAM_MOUTH_SCALE: mix(p0.scale, p1.scale) * env,
+      PARAM_MOUTH_SCALE_Y: mix(p0.scaleY, p1.scaleY) * env,
+      PARAM_MOUTH_POS_Y: mix(p0.posY, p1.posY) * env,
+    },
+  };
+}
+
+function stopActiveRehearsalAudioOnly() {
+  if (labState.rafId !== null) {
+    cancelAnimationFrame(labState.rafId);
+    labState.rafId = null;
+  }
+  if (labState.activeSource) {
+    try {
+      labState.activeSource.stop();
+    } catch {}
+    try {
+      labState.activeSource.disconnect();
+    } catch {}
+    labState.activeSource = null;
+  }
+  if (labState.activeHtmlAudio) {
+    try {
+      labState.activeHtmlAudio.pause();
+    } catch {}
+    if (labState.activeHtmlUrl) {
+      try {
+        URL.revokeObjectURL(labState.activeHtmlUrl);
+      } catch {}
+      labState.activeHtmlUrl = null;
+    }
+    labState.activeHtmlAudio = null;
+  }
+  if (typeof lipSyncEngine.setExternalFrame === 'function') {
+    lipSyncEngine.setExternalFrame(null);
+  }
+  stage.setRehearsalSpeechState({ speaking: false, mouthOverride: null });
+}
+
+function stopMotionRehearsalUI({ silent = false } = {}) {
+  labState.rehearsalSeq += 1;
+  labState.activeScene = null;
+  if (labState.abortCtrl) {
+    try {
+      labState.abortCtrl.abort();
+    } catch {}
+    labState.abortCtrl = null;
+  }
+  if (labState.subtitleClearTimer !== null) {
+    clearTimeout(labState.subtitleClearTimer);
+    labState.subtitleClearTimer = null;
+  }
+  stopActiveRehearsalAudioOnly();
+  $('labProgressBar').style.display = 'none';
+  $('labProgressFill').style.width = '0%';
+  syncSpeechPill();
+  if (!silent) {
+    clearManualDirectorOverride({ clearSpec: true });
+    renderSubtitle({ visible: false });
+    stage.applyEmotion('neutral', { immediate: true }).catch(() => {});
+    refreshOverlayPillFromStage(null, { forceClear: true });
+    refreshDirectorReadout(null);
+    $('labTimelineText').textContent = '⏹ 已停止预演并归位待机。可重新点选任意模板或预演示例。';
+  }
+}
+
+function waitRehearsalMs(ms, signal) {
+  const dur = Math.max(0, Number(ms) || 0);
+  if (signal?.aborted) return Promise.resolve(false);
+  if (dur === 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const tid = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, dur);
+    const onAbort = () => {
+      clearTimeout(tid);
+      resolve(false);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function playRehearsalSpeechSlice({
+  emotion,
+  zh,
+  ja,
+  tagText,
+  statusPrefix,
+  durationSec,
+  sliceOffsetSec,
+  progressStartPct,
+  progressEndPct,
+  signal,
+}) {
+  if (signal.aborted) return false;
+  await stage.applyEmotion(emotion);
+  if (signal.aborted) return false;
+
+  renderSubtitle({
+    visible: true,
+    zh,
+    ja,
+    emotion,
+    lang: 'zh',
+    spokenLang: 'zh',
+    showJaSubtitle: Boolean(ja && uiState.showJa),
+    fallback: false,
+    isError: false,
+  });
+  const modeTag = $('subtitleModeTag');
+  modeTag.textContent = tagText;
+  modeTag.classList.remove('hidden');
+
+  let usedRealVoice = false;
+  let rehearsalSlicePcm = null;
+  if ($('chkLabVoice').checked) {
+    try {
+      await ensureLabDemoAudioBuffer();
+      if (signal.aborted) return false;
+      const pcmInfo = labState.demoPcmInfo;
+      const abuf = labState.demoBuffer;
+      const ctx = audioBus.audioCtx;
+      const useHtml5 =
+        audioBus.getOutputDriver() === 'html5' || !ctx || ctx.state !== 'running' || !abuf;
+
+      if (!useHtml5) {
+        const tap = lipSyncEngine.getInputNode() || ctx.destination;
+        const src = ctx.createBufferSource();
+        src.buffer = abuf;
+        const gain = ctx.createGain();
+        const now = ctx.currentTime;
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.95, now + 0.03);
+        gain.gain.setValueAtTime(0.95, now + Math.max(0.05, durationSec - 0.05));
+        gain.gain.linearRampToValueAtTime(0.0001, now + durationSec);
+        src.connect(gain);
+        gain.connect(tap);
+
+        const safeOffset = Math.min(
+          Math.max(0, sliceOffsetSec),
+          Math.max(0, abuf.duration - durationSec - 0.05),
+        );
+        labState.activeSource = src;
+        stage.setRehearsalSpeechState({ speaking: true, mouthOverride: null });
+        src.start(now, safeOffset, durationSec);
+        usedRealVoice = true;
+      } else if (pcmInfo && pcmInfo.samples) {
+        const sr = pcmInfo.sampleRate || 24000;
+        const safeOffset = Math.min(
+          Math.max(0, sliceOffsetSec),
+          Math.max(0, pcmInfo.duration - durationSec - 0.05),
+        );
+        const i0 = Math.max(0, Math.floor(safeOffset * sr));
+        const len = Math.max(1, Math.min(pcmInfo.samples.length - i0, Math.floor(durationSec * sr)));
+        const sliceF32 = pcmInfo.samples.subarray(i0, i0 + len);
+        const sliceI16 = new Int16Array(len);
+        const fadeSamples = Math.min(Math.floor(sr * 0.03), Math.floor(len * 0.2));
+        for (let i = 0; i < len; i++) {
+          let env = 1.0;
+          if (fadeSamples > 0 && i < fadeSamples) env = i / fadeSamples;
+          else if (fadeSamples > 0 && i > len - fadeSamples) env = (len - i) / fadeSamples;
+          sliceI16[i] = Math.max(-32767, Math.min(32767, Math.round(sliceF32[i] * env * 32767)));
+        }
+        const wavBlob = encodeWavFromInt16([sliceI16], sr);
+        const url = URL.createObjectURL(wavBlob);
+        const el = new Audio(url);
+        el.volume = 1.0;
+        el.muted = false;
+        labState.activeHtmlAudio = el;
+        labState.activeHtmlUrl = url;
+        rehearsalSlicePcm = { samples: sliceF32, sampleRate: sr };
+        await el.play();
+        stage.setRehearsalSpeechState({ speaking: true, mouthOverride: null });
+        usedRealVoice = true;
+      }
+    } catch {
+      usedRealVoice = false;
+    }
+  }
+
+  const t0 = performance.now();
+  const durMs = durationSec * 1000;
+  $('labProgressBar').style.display = 'block';
+  $('speechPill').classList.add('speaking');
+  $('speechDot').className = 'status-dot speaking';
+  $('speechPillText').textContent = usedRealVoice
+    ? `预演播报中 · ${formatEngineLabel(uiState.activeLipEngine)}`
+    : '预演播报中 · 合成静音口型';
+
+  return new Promise((resolve) => {
+    const step = () => {
+      if (signal.aborted) {
+        stopActiveRehearsalAudioOnly();
+        resolve(false);
+        return;
+      }
+      const elapsedMs = performance.now() - t0;
+      const u = Math.min(1, Math.max(0, elapsedMs / durMs));
+      const pct = progressStartPct + (progressEndPct - progressStartPct) * u;
+      $('labProgressFill').style.width = `${pct.toFixed(1)}%`;
+      $('labTimelineText').textContent = `${statusPrefix}（${(elapsedMs / 1000).toFixed(1)}s / ${durationSec.toFixed(1)}s）`;
+
+      if (!usedRealVoice) {
+        stage.setRehearsalSpeechState({
+          speaking: true,
+          mouthOverride: buildSyntheticSpeechFrame(elapsedMs / 1000),
+        });
+      } else if (rehearsalSlicePcm && labState.activeHtmlAudio) {
+        const frame = estimateWaveformLipSyncFrame(
+          rehearsalSlicePcm.samples,
+          rehearsalSlicePcm.sampleRate,
+          Number(labState.activeHtmlAudio.currentTime) || elapsedMs / 1000,
+        );
+        lipSyncEngine.setExternalFrame(frame);
+      }
+
+      if (elapsedMs >= durMs) {
+        stopActiveRehearsalAudioOnly();
+        syncSpeechPill();
+        resolve(true);
+        return;
+      }
+      labState.rafId = requestAnimationFrame(step);
+    };
+    labState.rafId = requestAnimationFrame(step);
+  });
+}
+
+async function runMotionRehearsalUI(sceneId = 'angry_settle') {
+  if (uiState.mode !== 'lab') {
+    setStudioMode('lab');
+  }
+  stopMotionRehearsalUI({ silent: true });
+  clearManualDirectorOverride();
+  interruptDialogueIfActive();
+  audioBus.stop({ resetEngine: true });
+
+  const mySeq = ++labState.rehearsalSeq;
+  const ctrl = new AbortController();
+  labState.abortCtrl = ctrl;
+  labState.activeScene = sceneId;
+  const { signal } = ctrl;
+  const isStale = () => mySeq !== labState.rehearsalSeq || signal.aborted;
+
+  if (stage.framing === 'full') {
+    setFramingUI('halfbody');
+  }
+
+  if (sceneId === 'idle_observe') {
+    $('labIdleAbBar').classList.remove('hidden');
+    renderSubtitle({ visible: false });
+    await stage.applyEmotion('neutral', { immediate: true });
+    if (isStale()) return { ok: false, aborted: true };
+    const c = stage.getChoreographyState();
+    $('labTimelineText').textContent =
+      c.idleStyle === 'none' && c.physicsPreset === 'native'
+        ? '🍃 当前为「原版对照 (0 + P-0)」：6.5s 后身体、巫师帽、头发与披风将完全冻结。点「⚡ A/B 瞬切」或上方 P-1~P-3 立即唤醒！'
+        : `🍃 正在预演 3 观察（${formatTemplateShortLabel(c)} · ${formatPhysicsShortLabel(c)}）：留意巫师帽檐与帽尖、刘海双鬓、领结缎带、红魔披风与百褶裙的自然微风与呼吸律动；也可滑动鼠标、左键拖拽惠惠或点上方「阵风/转身/轻跳」对比各版物理！`;
+    labState.activeScene = null;
+    return { ok: true, scene: sceneId };
+  }
+
+  $('labIdleAbBar').classList.remove('hidden');
+
+  if (sceneId === 'angry_settle') {
+    const ok = await playRehearsalSpeechSlice({
+      emotion: 'angry',
+      zh: '喂！谁是放完一发魔法就倒下的小鬼啊！？再敢笑话我，现在就把你炸飞哦！',
+      ja: 'ちょっと！誰が一発撃って倒れるちびっ子ですか！？これ以上笑ったら吹き飛ばしますからね！',
+      tagText: '🧪 预演 1 · 生气说话期',
+      statusPrefix: '😤 [说话期] 生气炸毛动作 + 实时口型同步中',
+      durationSec: 3.0,
+      sliceOffsetSec: 0.18,
+      progressStartPct: 5,
+      progressEndPct: 62,
+      signal,
+    });
+    if (!ok || isStale()) return { ok: false, aborted: true };
+
+    const choreo = stage.getChoreographyState();
+    const modeTag = $('subtitleModeTag');
+    modeTag.textContent = '🧪 语音结束 → 观察切回过渡';
+    modeTag.classList.remove('hidden');
+    $('labTimelineText').textContent = describeSettlePhase(choreo);
+    $('labProgressFill').style.width = '85%';
+
+    await stage.applyEmotion('neutral', { prevEmotion: 'angry' });
+    if (isStale()) return { ok: false, aborted: true };
+
+    const totalSettleWait = Math.max(600, (choreo.afterglowMs || 0) + (choreo.transitionMs || 0) + 250);
+    const settled = await waitRehearsalMs(totalSettleWait, signal);
+    if (!settled || isStale()) return { ok: false, aborted: true };
+
+    $('labProgressFill').style.width = '100%';
+    $('labTimelineText').textContent =
+      choreo.idleStyle === 'none'
+        ? '✅ 收尾完成（原版对照：6.5s 后将进入仅眨眼静止态）。试着点选「模板 B」再点一次预演 1 对比！'
+        : `✅ 软着陆完成！已丝滑汇入「${formatTemplateShortLabel(choreo)}」持续呼吸微风待机态。`;
+    labState.subtitleClearTimer = setTimeout(() => {
+      if (mySeq === labState.rehearsalSeq) {
+        renderSubtitle({ visible: false });
+        $('labProgressBar').style.display = 'none';
+      }
+    }, 1800);
+    labState.activeScene = null;
+    return { ok: true, scene: sceneId };
+  }
+
+  // sceneId === 'multi_emotion': proud -> excited -> angry -> shy -> neutral
+  const chain = [
+    {
+      emotion: 'proud',
+      zh: '哼哼，既然你诚心请教，本大魔法师就指点你一下吧！',
+      ja: 'ふふん、そこまで言うならこの大魔法使いが教えてあげましょう！',
+      label: '段1/4 得意自豪',
+      offset: 0.2,
+    },
+    {
+      emotion: 'excited',
+      zh: '比黑色更黑、比暗夜更暗的漆黑啊——见证吾之爆裂吧！',
+      ja: '黒より黒く闇より暗き漆黒に——我が爆裂を見よ！',
+      label: '段2/4 中二红瞳',
+      offset: 2.1,
+    },
+    {
+      emotion: 'angry',
+      zh: '才、才不是大号烟花呢！这可是究极的魔法艺术！',
+      ja: 'で、でっかい花火じゃありません！究極の魔法芸術です！',
+      label: '段3/4 生气炸毛',
+      offset: 4.1,
+    },
+    {
+      emotion: 'shy',
+      zh: '那、那个……魔力用光了，稍微背我回去一下啦……',
+      ja: 'あ、あの……魔力が切れたので、少し背負って帰ってください……',
+      label: '段4/4 害羞脸红',
+      offset: 6.1,
+    },
+  ];
+
+  for (let i = 0; i < chain.length; i++) {
+    const seg = chain[i];
+    const ok = await playRehearsalSpeechSlice({
+      emotion: seg.emotion,
+      zh: seg.zh,
+      ja: seg.ja,
+      tagText: `🧪 预演 2 · ${seg.label}`,
+      statusPrefix: `🎭 [${seg.label}] 观察句间情绪平滑切换`,
+      durationSec: 1.65,
+      sliceOffsetSec: seg.offset,
+      progressStartPct: i * 18 + 4,
+      progressEndPct: (i + 1) * 18 + 4,
+      signal,
+    });
+    if (!ok || isStale()) return { ok: false, aborted: true };
+  }
+
+  const choreo = stage.getChoreographyState();
+  $('subtitleModeTag').textContent = '🧪 末段结束 → 余韵退潮归位';
+  $('labTimelineText').textContent = describeSettlePhase(choreo);
+  $('labProgressFill').style.width = '90%';
+
+  await stage.applyEmotion('neutral', { prevEmotion: 'shy' });
+  if (isStale()) return { ok: false, aborted: true };
+
+  const totalSettleWait = Math.max(600, (choreo.afterglowMs || 0) + (choreo.transitionMs || 0) + 250);
+  const settled = await waitRehearsalMs(totalSettleWait, signal);
+  if (!settled || isStale()) return { ok: false, aborted: true };
+
+  $('labProgressFill').style.width = '100%';
+  $('labTimelineText').textContent = `✅ 四情绪连切与收尾完成！当前生效：${formatTemplateShortLabel(choreo)}。`;
+  labState.subtitleClearTimer = setTimeout(() => {
+    if (mySeq === labState.rehearsalSeq) {
+      renderSubtitle({ visible: false });
+      $('labProgressBar').style.display = 'none';
+    }
+  }, 1800);
+  labState.activeScene = null;
+  return { ok: true, scene: sceneId };
+}
+
+// 2. Render Action & Expression Drawer
+function renderActionDrawer(meta) {
+  const exprGrid = $('expressionGrid');
+  const motionGrid = $('motionGrid');
+  exprGrid.replaceChildren();
+  motionGrid.replaceChildren();
+
+  for (const expr of meta.expressions || []) {
+    const btn = document.createElement('button');
+    btn.className = 'mini-action-btn';
+    btn.dataset.expr = expr.name;
+    btn.textContent = expr.label || expr.name;
+    btn.title = expr.name;
+    btn.addEventListener('click', () => {
+      clearManualDirectorOverride();
+      const on = stage.toggleExpressionOverlay(expr);
+      refreshOverlayPillFromStage();
+      refreshDirectorReadout();
+      showToast(on ? `已叠加：${expr.label || expr.name}` : `已取消：${expr.label || expr.name}`);
+    });
+    exprGrid.appendChild(btn);
+  }
+
+  for (const m of meta.motions || []) {
+    const btn = document.createElement('button');
+    btn.className = 'mini-action-btn';
+    btn.dataset.motion = m.name;
+    btn.textContent = m.label || m.name;
+    btn.title = `${m.name} (${m.duration || 0}s)`;
+    if (stage.playingMotion && stage.playingMotion.name === m.name) {
+      btn.classList.add('active');
+    }
+    btn.addEventListener('click', () => {
+      clearManualDirectorOverride();
+      stage.playMotion(m);
+      refreshOverlayPillFromStage();
+      refreshDirectorReadout();
+    });
+    motionGrid.appendChild(btn);
+  }
+}
+
+// 3. Render Quick Chat Prompts & Direct TTS Language Presets
+function renderChatQuickPrompts() {
+  const bar = $('chatQuickBar');
+  bar.replaceChildren();
+  for (const item of CHAT_QUICK_PROMPTS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'preset-chip';
+    b.textContent = item.label;
+    b.addEventListener('click', () => {
+      const input = $('chatInput');
+      input.value = item.text;
+      input.focus();
+    });
+    bar.appendChild(b);
+  }
+}
+
+function renderPresets() {
+  const bar = $('presetBar');
+  bar.replaceChildren();
+  for (const p of PRESETS[uiState.lang]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'preset-chip';
+    b.textContent = p.label;
+    b.addEventListener('click', () => {
+      $('textInput').value = p.text;
+    });
+    bar.appendChild(b);
+  }
+}
+
+function setLang(lang) {
+  uiState.lang = lang;
+  $('langZh').classList.toggle('active', lang === 'zh');
+  $('langJa').classList.toggle('active', lang === 'ja');
+  renderPresets();
+}
+
+function buildPayload(textOverride) {
+  const text = (typeof textOverride === 'string' ? textOverride : $('textInput').value).trim();
+  return {
+    text,
+    lang: uiState.lang,
+    precision: $('qwenPrec').value,
+    streaming_interval: parseFloat($('streamInterval').value || '0.32'),
+    temperature: parseFloat($('qTemp').value || '0.7'),
+    top_p: parseFloat($('qTopP').value || '0.85'),
+    seed: parseInt($('seedInput').value || '42', 10),
+  };
+}
+
+function updateMetrics({ ttfa_s, gen_time_s, duration_s, rtf }) {
+  $('mTtfa').textContent = ttfa_s != null ? `${Number(ttfa_s).toFixed(2)}s` : '--';
+  $('mTime').textContent = gen_time_s != null ? `${Number(gen_time_s).toFixed(2)}s` : '--';
+  $('mDur').textContent = duration_s != null ? `${Number(duration_s).toFixed(2)}s` : '--';
+  const rtfEl = $('mRtf');
+  if (rtf != null && Number.isFinite(Number(rtf))) {
+    const r = Number(rtf);
+    rtfEl.textContent = `${r.toFixed(2)}x`;
+    rtfEl.className = 'v ' + (r < 1.0 ? 'fast' : 'slow');
+  } else {
+    rtfEl.textContent = '--';
+    rtfEl.className = 'v';
+  }
+}
+
+function addHistoryItem(text, payload, res) {
+  if (!res || !res.url) return;
+  uiState.historyCount += 1;
+  $('historyCount').textContent = String(uiState.historyCount);
+  $('historyDetails').style.display = 'block';
+
+  const row = document.createElement('div');
+  row.className = 'hist-row';
+  const timeStr = new Date().toLocaleTimeString();
+  const rtfStr = res.rtf != null ? `RTF ${Number(res.rtf).toFixed(2)}x` : '';
+  const ttfaStr = res.ttfa_s != null ? `开麦 ${Number(res.ttfa_s).toFixed(2)}s` : '';
+
+  const topDiv = document.createElement('div');
+  topDiv.className = 'hist-top';
+
+  const textSpan = document.createElement('span');
+  textSpan.className = 'hist-text';
+  textSpan.title = String(text ?? '');
+  const langBold = document.createElement('b');
+  langBold.textContent = `[${String(payload.lang || 'zh').toUpperCase()}] `;
+  textSpan.appendChild(langBold);
+  textSpan.appendChild(document.createTextNode(String(text ?? '')));
+
+  const replayBtn = document.createElement('button');
+  replayBtn.className = 'btn';
+  replayBtn.type = 'button';
+  replayBtn.style.padding = '2px 8px';
+  replayBtn.style.fontSize = '11px';
+  replayBtn.textContent = '▶ 同步重播';
+  replayBtn.addEventListener('click', () => {
+    interruptDialogueIfActive();
+    audioBus.playAudioUrl(res.url).catch((e) => showError('重播失败: ' + e.message));
+  });
+
+  topDiv.appendChild(textSpan);
+  topDiv.appendChild(replayBtn);
+
+  const metaDiv = document.createElement('div');
+  metaDiv.className = 'hist-meta';
+  const infoSpan = document.createElement('span');
+  infoSpan.textContent = `Qwen3 (${payload.precision})${ttfaStr ? ' · ' + ttfaStr : ''}${rtfStr ? ' · ' + rtfStr : ''}`;
+  const timeSpan = document.createElement('span');
+  timeSpan.textContent = timeStr;
+  metaDiv.appendChild(infoSpan);
+  metaDiv.appendChild(timeSpan);
+
+  row.appendChild(topDiv);
+  row.appendChild(metaDiv);
+  $('historyList').prepend(row);
+}
+
+// 4. Qwen3 & LLM Status Polling & Controls
+async function loadLlmConfig() {
+  try {
+    const resp = await fetch('/api/llm/config', { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const cfg = await resp.json();
+    uiState.llmConfig = cfg;
+    if (typeof cfg.max_history_turns === 'number' && cfg.max_history_turns > 0) {
+      uiState.maxHistoryTurns = cfg.max_history_turns;
+    }
+    const directorCfg = cfg.director_config || cfg.emotions;
+    if (directorCfg && typeof stage.setEmotionMap === 'function') {
+      stage.setEmotionMap(directorCfg);
+    }
+    dialogueController.setConfig(cfg);
+    updateLlmStatusPill(cfg);
+    updateTurnBadge(dialogueController.getHistory().length);
+    refreshDirectorReadout();
+  } catch (err) {
+    updateLlmStatusPill(null, err?.message || '配置读取失败');
+  }
+}
+
+async function hydrateChatHistory() {
+  try {
+    const resp = await fetch('/api/chat/history', { cache: 'no-store' });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (typeof data.max_history_turns === 'number' && data.max_history_turns > 0) {
+      uiState.maxHistoryTurns = data.max_history_turns;
+    } else if (typeof data.max_turns === 'number' && data.max_turns > 0) {
+      uiState.maxHistoryTurns = data.max_turns;
+    }
+    if (dialogueController.turnId > 0 || uiState.hasLiveChatActivity) {
+      return;
+    }
+    dialogueController.hydrateHistory(data);
+    renderHydratedHistory(dialogueController.getHistory());
+  } catch {
+    // Non-fatal if history endpoint is temporarily unreachable
+  }
+}
+
+async function pollStatus() {
+  try {
+    const d = await audioBus.fetchStatus();
+    if (d.hardware) {
+      $('hwBadge').textContent = `${d.hardware.cpu} · ${d.hardware.mem_gb} GB · 离线`;
+    }
+    const info = d.qwen;
+    const dot = $('dotQwen');
+    const txt = $('qwenStatusText');
+    const rss = $('qwenRssText');
+
+    if (!info || !info.reachable) {
+      dot.className = 'status-dot err';
+      txt.textContent = 'Qwen3 Worker 未就绪';
+      rss.textContent = '';
+      return;
+    }
+
+    if (info.loading) {
+      dot.className = 'status-dot loading';
+      txt.textContent = `加载预热中 (${info.precision || ''})`;
+      rss.textContent = info.rss_mb ? `${(info.rss_mb / 1024).toFixed(2)}G` : '';
+    } else if (info.loaded) {
+      dot.className = 'status-dot on';
+      txt.textContent = `Qwen3 已就绪 (${info.precision || '8bit'})`;
+      rss.textContent = info.rss_mb ? `· ${(info.rss_mb / 1024).toFixed(2)} GB` : '';
+    } else {
+      dot.className = 'status-dot';
+      txt.textContent = `Qwen3 休眠待命 (${info.precision || '8bit'})`;
+      rss.textContent = info.rss_mb ? `· ${Math.round(info.rss_mb)} MB` : '';
+    }
+
+    if (info.backend) {
+      $('qwenBackendTag').textContent = `${info.backend} · ${(info.sr || 24000) / 1000} kHz`;
+    }
+    if (info.precision && !uiState.busy) {
+      const sel = $('qwenPrec');
+      if (sel.value !== info.precision) sel.value = info.precision;
+    }
+  } catch {
+    $('dotQwen').className = 'status-dot err';
+    $('qwenStatusText').textContent = '后端未连接';
+    $('qwenRssText').textContent = '';
+  }
+}
+
+async function triggerSynthStream(textOverride) {
+  interruptDialogueIfActive();
+  if (uiState.busy) return null;
+  const payload = buildPayload(textOverride);
+  if (!payload.text) {
+    showToast('请先输入一句台词');
+    return null;
+  }
+  showError('');
+  syncLipSyncTuning();
+  setBusy(true, '⚡ 流式极速生成中，马上开麦...');
+  $('mTtfa').textContent = '...';
+  $('mTime').textContent = '...';
+  const bar = $('streamBar');
+  const fill = $('streamBarFill');
+  bar.style.display = 'block';
+  fill.style.width = '8%';
+
+  try {
+    const res = await audioBus.speakStream(payload, { mode: 'direct' });
+    if (res.aborted) {
+      setBusy(false, '⏹ 已停止流式播报');
+      return res;
+    }
+    fill.style.width = '100%';
+    updateMetrics(res);
+    if (res.url) {
+      const dl = $('qDl');
+      dl.href = res.url;
+      dl.style.display = 'inline';
+    }
+    if (res.rtf) {
+      $('replayNote').textContent = `⚡ 流式完成！首字 ${Math.round((res.ttfa_s || 0) * 1000)}ms 开麦，比实时快 ${(1 / res.rtf).toFixed(1)} 倍`;
+    } else {
+      $('replayNote').textContent = '⚡ 流式播报完成，可点击播放器再次同步重播';
+    }
+    addHistoryItem(payload.text, payload, res);
+    setBusy(false, '✅ 流式同步完成，可继续输入下一句');
+    pollStatus();
+    return res;
+  } catch (err) {
+    showError(`流式生成失败: ${err.message}`);
+    setBusy(false, '生成出错');
+    return { error: err.message };
+  } finally {
+    setTimeout(() => { bar.style.display = 'none'; }, 1000);
+  }
+}
+
+async function triggerSynthFull(textOverride) {
+  interruptDialogueIfActive();
+  if (uiState.busy) return null;
+  const payload = buildPayload(textOverride);
+  if (!payload.text) {
+    showToast('请先输入一句台词');
+    return null;
+  }
+  showError('');
+  syncLipSyncTuning();
+  setBusy(true, `🎵 正在使用 Qwen3 (${payload.precision}) 整句合成并同步播报...`);
+  try {
+    const res = await audioBus.speakFull(payload, { mode: 'direct' });
+    if (res.aborted) {
+      setBusy(false, '⏹ 已取消合成');
+      return res;
+    }
+    updateMetrics(res);
+    if (res.url) {
+      const dl = $('qDl');
+      dl.href = res.url;
+      dl.style.display = 'inline';
+    }
+    if (res.autoplayBlocked) {
+      $('replayNote').textContent = '🎵 整句合成完成（浏览器限制自动播放，请点击下方播放键同步口型）';
+      addHistoryItem(payload.text, payload, res);
+      setBusy(false, '✅ 整句合成完成，请点击播放键');
+    } else {
+      $('replayNote').textContent = res.rtf && res.rtf < 1
+        ? `🎵 整句合成完成（比实时快 ${(1 / res.rtf).toFixed(1)} 倍），正在同步口型播放`
+        : '🎵 整句合成完成，正在同步口型播放';
+      addHistoryItem(payload.text, payload, res);
+      setBusy(false, '✅ 整句播报已启动');
+    }
+    pollStatus();
+    return res;
+  } catch (err) {
+    showError(`整句合成失败: ${err.message}`);
+    setBusy(false, '合成出错');
+    return { error: err.message };
+  }
+}
+
+async function playDemoSample() {
+  interruptDialogueIfActive();
+  showError('');
+  syncLipSyncTuning();
+  setBusy(true, '🔊 正在加载本机惠惠示例语音并同步口型...');
+  try {
+    const res = await audioBus.playDemoSample();
+    if (!res.aborted) {
+      if (res.url) {
+        const dl = $('qDl');
+        dl.href = res.url;
+        dl.download = res.sampleName || 'megumin_demo.wav';
+        dl.style.display = 'inline';
+      }
+      $('replayNote').textContent = `🔊 正在播放示例样本: ${res.sampleName}`;
+      setBusy(false, `🔊 正在同步试音（${res.sampleName}）`);
+    } else {
+      setBusy(false, '⏹ 已停止试音');
+    }
+    return res;
+  } catch (err) {
+    showError(`示例试音失败: ${err.message}`);
+    setBusy(false, '示例试音不可用');
+    return { error: err.message };
+  }
+}
+
+function setFramingUI(preset) {
+  stage.setFraming(preset);
+  document.querySelectorAll('[data-framing]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.framing === preset);
+  });
+}
+
+function setLipSyncModeUI(mode) {
+  uiState.desiredLipMode = mode;
+  const sel = $('lipModeSelect');
+  if (sel.value !== mode) sel.value = mode;
+  const actual = lipSyncEngine.setMode(mode);
+  uiState.activeLipEngine = audioBus.getAudioState().ready ? actual : mode;
+  updateEngineBadges();
+  return uiState.activeLipEngine;
+}
+
+function submitChatInput() {
+  const input = $('chatInput');
+  const text = input.value.trim();
+  if (!text) {
+    showToast('请先输入想对惠惠说的话');
+    return;
+  }
+  input.value = '';
+  sendChatMessageUI(text);
+}
+
+// 5. Wire UI Events
+$('btnModeChat').addEventListener('click', () => setStudioMode('chat'));
+$('btnModeTts').addEventListener('click', () => setStudioMode('tts'));
+$('btnModeLab').addEventListener('click', () => setStudioMode('lab'));
+$('btnMotionLab').addEventListener('click', () => {
+  if (uiState.mode === 'lab') {
+    setStudioMode(uiState.prevNonLabMode || 'chat');
+  } else {
+    setStudioMode('lab');
+  }
+});
+
+document.querySelectorAll('#labTemplateList [data-template]').forEach((card) => {
+  card.addEventListener('click', () => {
+    setMotionTemplateUI(card.dataset.template);
+  });
+});
+
+document.querySelectorAll('#labPhysicsList [data-physics]').forEach((card) => {
+  card.addEventListener('click', () => {
+    setPhysicsPresetUI(card.dataset.physics);
+  });
+});
+
+$('btnLabScene1').addEventListener('click', () => runMotionRehearsalUI('angry_settle'));
+$('btnLabScene2').addEventListener('click', () => runMotionRehearsalUI('multi_emotion'));
+$('btnLabScene3').addEventListener('click', () => runMotionRehearsalUI('idle_observe'));
+$('btnLabStopRehearsal').addEventListener('click', () => stopMotionRehearsalUI({ silent: false }));
+
+$('btnLabAbFlip').addEventListener('click', () => {
+  const cur = stage.getChoreographyState();
+  const isFullBaseline = !cur.isCustom && cur.templateId === 'baseline' && cur.physicsPreset === 'native';
+  if (isFullBaseline) {
+    stage.setMotionTemplate(labState.lastNonBaselineTemplate || 'preset_b');
+    stage.setPhysicsPreset(labState.lastNonNativePhysics || 'dramatic');
+    const next = stage.getChoreographyState();
+    showToast(`已切回：${formatTemplateShortLabel(next)} · ${formatPhysicsShortLabel(next)}`);
+    $('labTimelineText').textContent = `⚡ 已切回「${formatTemplateShortLabel(next)} · ${formatPhysicsShortLabel(next)}」：呼吸、巫师帽前后双摆、四轴长发与披风裙摆物理已全面唤醒！`;
+  } else {
+    if (!cur.isCustom && cur.templateId && cur.templateId !== 'baseline') {
+      labState.lastNonBaselineTemplate = cur.templateId;
+    }
+    if (cur.physicsPreset && cur.physicsPreset !== 'native') {
+      labState.lastNonNativePhysics = cur.physicsPreset;
+    }
+    stage.setMotionTemplate('baseline');
+    stage.setPhysicsPreset('native');
+    showToast('已切至：原版对照 (0 + P-0)');
+    $('labTimelineText').textContent = '⚡ 已切至「原版对照 (0·原版动作 + P-0·原版物理)」：头发与帽前檐无物理，待机仅剩自动眨眼。再次点击立即切回！';
+  }
+});
+
+$('btnLabFrameFull').addEventListener('click', () => setFramingUI('full'));
+$('btnLabFrameHalf').addEventListener('click', () => setFramingUI('halfbody'));
+$('btnLabFrameClose').addEventListener('click', () => setFramingUI('closeup'));
+
+$('labPhysicsPresetSelect').addEventListener('change', (e) => {
+  setPhysicsPresetUI(e.target.value);
+});
+$('labPhysicsGainSlider').addEventListener('input', (e) => {
+  setMotionLabTuningUI({ physicsGain: parseFloat(e.target.value) });
+});
+$('labIdleStyleSelect').addEventListener('change', (e) => {
+  setMotionLabTuningUI({ idleStyle: e.target.value });
+});
+$('labSettleStyleSelect').addEventListener('change', (e) => {
+  setMotionLabTuningUI({ settleStyle: e.target.value });
+});
+$('labMicroAmpSlider').addEventListener('input', (e) => {
+  setMotionLabTuningUI({ microAmp: parseFloat(e.target.value) });
+});
+$('labBreezeAmpSlider').addEventListener('input', (e) => {
+  setMotionLabTuningUI({ breezeAmp: parseFloat(e.target.value) });
+});
+$('labAfterglowMsSlider').addEventListener('input', (e) => {
+  setMotionLabTuningUI({ afterglowMs: parseInt(e.target.value, 10) });
+});
+$('labTransitionMsSlider').addEventListener('input', (e) => {
+  setMotionLabTuningUI({ transitionMs: parseInt(e.target.value, 10) });
+});
+
+$('btnLabDirectorRoll').addEventListener('click', () => {
+  const spec = {
+    emotion: $('labDirectorEmotionSelect').value,
+    intensity: $('labDirectorIntensitySelect').value,
+    flavor: $('labDirectorFlavorSelect').value,
+  };
+  runLabDirectorInteractivePreview({ spec, isNextSegment: false, presetId: '' }).catch((err) => {
+    showToast(`导演试演失败: ${err?.message || String(err)}`);
+  });
+});
+
+$('btnLabDirectorHoldNext').addEventListener('click', () => {
+  const spec = {
+    emotion: $('labDirectorEmotionSelect').value,
+    intensity: $('labDirectorIntensitySelect').value,
+    flavor: $('labDirectorFlavorSelect').value,
+  };
+  runLabDirectorInteractivePreview({ spec, isNextSegment: true, presetId: null }).catch((err) => {
+    showToast(`续接试演失败: ${err?.message || String(err)}`);
+  });
+});
+
+$('chkLabDirectorSeed').addEventListener('change', (e) => {
+  const locked = Boolean(e.currentTarget.checked);
+  if (locked) {
+    const seedVal = parseLabDirectorSeedInput();
+    const res = setDirectorSeedUI(seedVal);
+    showToast(`已锁定导演种子: ${String(res.seed)}`);
+  } else {
+    setDirectorSeedUI(null);
+    showToast('已恢复运行期随机抽签');
+  }
+});
+
+$('labDirectorSeedInput').addEventListener('change', () => {
+  if ($('chkLabDirectorSeed').checked) {
+    const seedVal = parseLabDirectorSeedInput();
+    const res = setDirectorSeedUI(seedVal);
+    showToast(`已更新导演种子: ${String(res.seed)}`);
+  }
+});
+
+$('chkLabDirectorExprOnly').addEventListener('change', (e) => {
+  handleExprOnlyToggle(Boolean(e.currentTarget.checked));
+});
+
+$('labDirectorEmotionSelect').addEventListener('change', () => setActiveDirectorPresetChip(''));
+$('labDirectorIntensitySelect').addEventListener('change', () => setActiveDirectorPresetChip(''));
+$('labDirectorFlavorSelect').addEventListener('change', () => setActiveDirectorPresetChip(''));
+
+$('btnLabResetPreset').addEventListener('click', () => {
+  stage.setMotionTemplate('preset_b');
+  stage.setPhysicsPreset('dramatic');
+  showToast(`已恢复默认：${formatTemplateShortLabel(stage.getChoreographyState())} · ${formatPhysicsShortLabel(stage.getChoreographyState())}`);
+});
+
+$('btnLabApplyBackChat').addEventListener('click', () => {
+  const cur = stage.getChoreographyState();
+  const label = `${formatTemplateShortLabel(cur)} · ${formatPhysicsShortLabel(cur)}`;
+  setStudioMode('chat');
+  showToast(`已应用「${label}」，开始和惠惠对话吧！`);
+  $('chatInput').focus();
+});
+
+$('btnChatSend').addEventListener('click', () => submitChatInput());
+$('chatInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    submitChatInput();
+  }
+});
+
+$('btnChatInterrupt').addEventListener('click', () => {
+  labState.labPreviewSeq += 1;
+  labState.lastDirectorPlan = null;
+  labState.lastDirectorSpec = null;
+  dialogueController.interrupt();
+  removeThinkingBubble();
+  refreshOverlayPillFromStage(null, { forceClear: true });
+  refreshDirectorReadout(null);
+  $('chatStatusLine').textContent = '⏹ 已打断当前对话与语音';
+  showToast('已打断当前对话与语音');
+});
+
+$('btnClearChat').addEventListener('click', async () => {
+  try {
+    const res = await clearDialogueHistoryUI('session');
+    if (!res || !res.ok) {
+      showToast('清空历史失败: ' + (res?.error || '未知错误'));
+      return;
+    }
+    $('chatStatusLine').textContent = '🗑 已清空短期对话历史（长期记忆已保留）';
+    showToast('已清空短期对话历史（长期记忆已保留）');
+  } catch (err) {
+    showToast('清空历史失败: ' + (err?.message || String(err)));
+  }
+});
+
+document.querySelectorAll('#voiceLangSeg [data-voice-lang]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const actual = setVoiceLangModeUI(btn.dataset.voiceLang);
+    const labelMap = { auto: '自动(跟随惠惠)', ja: '强制日语', zh: '强制中文' };
+    showToast(`配音档位: ${labelMap[actual] || actual}`);
+  });
+});
+
+$('memoryProfileDetails').addEventListener('toggle', (e) => {
+  if (e.currentTarget.open) {
+    getMemoryProfileUI();
+  }
+});
+
+$('btnRefreshMemory').addEventListener('click', async () => {
+  const res = await getMemoryProfileUI();
+  if (res && res.ok) {
+    showToast('已刷新长期记忆画像');
+  } else {
+    showToast('刷新记忆失败: ' + (res?.error || '未知错误'));
+  }
+});
+
+$('btnClearSessionMem').addEventListener('click', async () => {
+  try {
+    const res = await clearDialogueHistoryUI('session');
+    if (!res || !res.ok) {
+      showToast('清空短期会话失败: ' + (res?.error || '未知错误'));
+      return;
+    }
+    $('chatStatusLine').textContent = '🗑 已清空短期对话滑窗（长期记忆已保留）';
+    showToast('已清空短期对话滑窗');
+  } catch (err) {
+    showToast('清空短期会话失败: ' + (err?.message || String(err)));
+  }
+});
+
+$('btnClearAllMem').addEventListener('click', async () => {
+  try {
+    const res = await clearDialogueHistoryUI('all');
+    if (!res || !res.ok) {
+      showToast('清空全部记忆失败: ' + (res?.error || '未知错误'));
+      return;
+    }
+    $('chatStatusLine').textContent = '💣 已清空全部短期会话与长期记忆';
+    showToast('已清空全部短期会话与长期记忆');
+  } catch (err) {
+    showToast('清空全部记忆失败: ' + (err?.message || String(err)));
+  }
+});
+
+$('chkShowJa').addEventListener('change', (e) => {
+  uiState.showJa = Boolean(e.currentTarget.checked);
+  $('chatMessages').classList.toggle('hide-ja', !uiState.showJa);
+  renderSubtitle(dialogueController.getCurrentSubtitle());
+});
+
+$('chkExprOnly').addEventListener('change', (e) => {
+  handleExprOnlyToggle(Boolean(e.currentTarget.checked));
+});
+
+$('langZh').addEventListener('click', () => setLang('zh'));
+$('langJa').addEventListener('click', () => setLang('ja'));
+$('btnStream').addEventListener('click', () => triggerSynthStream());
+$('btnFull').addEventListener('click', () => triggerSynthFull());
+$('btnDemo').addEventListener('click', () => playDemoSample());
+$('btnStop').addEventListener('click', () => {
+  interruptDialogueIfActive();
+  audioBus.stop({ resetEngine: true });
+  setBusy(false, '⏹ 已停止播放与口型');
+});
+
+$('textInput').addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    triggerSynthStream();
+  }
+});
+
+$('qwenPrec').addEventListener('change', async () => {
+  const prec = $('qwenPrec').value;
+  showError('');
+  setBusy(true, `正在热切 Qwen3-TTS 到 ${prec} 精度...`);
+  try {
+    const d = await audioBus.switchPrecision(prec);
+    await pollStatus();
+    setBusy(false, `✅ 已切换至 ${d.backend || prec}（加载 ${d.load_time_s || '?'}s）`);
+  } catch (err) {
+    showError(`切换精度失败: ${err.message}`);
+    setBusy(false, '精度切换失败');
+  }
+});
+
+$('btnEngineLoad').addEventListener('click', async () => {
+  showError('');
+  setBusy(true, '正在预热加载 Qwen3-TTS...');
+  try {
+    await audioBus.engineControl('load');
+    await pollStatus();
+    setBusy(false, '✅ Qwen3-TTS 预热完成');
+  } catch (err) {
+    showError(`预热失败: ${err.message}`);
+    setBusy(false, '预热失败');
+  }
+});
+
+$('btnEngineUnload').addEventListener('click', async () => {
+  showError('');
+  setBusy(true, '正在释放 Qwen3-TTS 内存...');
+  try {
+    await audioBus.engineControl('unload');
+    await pollStatus();
+    setBusy(false, '✅ 已释放内存');
+  } catch (err) {
+    showError(`释放内存失败: ${err.message}`);
+    setBusy(false, '释放失败');
+  }
+});
+
+async function handleRecoverBlockedAudio() {
+  try {
+    await audioBus.retryBlockedAudio();
+    setAudioRecoverBannerVisible(false);
+    showToast('🔊 音频已恢复并开始播报');
+  } catch (err) {
+    showToast(`⚠️ 请再点击一次恢复音频: ${err?.message || String(err)}`);
+  }
+}
+
+function setAudioOutputDriverUI(nextDriver) {
+  const actual = audioBus.setOutputDriver(nextDriver);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AUDIO_DRIVER_STORAGE_KEY, actual);
+    }
+  } catch {}
+  syncAudioDriverButton(actual);
+  return actual;
+}
+
+$('btnAudioRecover').addEventListener('click', handleRecoverBlockedAudio);
+$('chatAudioUnlockBtn').addEventListener('click', handleRecoverBlockedAudio);
+
+$('btnAudioDriver').addEventListener('click', async () => {
+  const next = audioBus.getOutputDriver() === 'html5' ? 'auto' : 'html5';
+  const actual = setAudioOutputDriverUI(next);
+  try {
+    await audioBus.playTestTone();
+    showToast(
+      actual === 'html5'
+        ? '🔊 已切至「原生稳定通道」(系统媒体直出 + 同步口型)'
+        : '⚡ 已切至「极速流式通道」(WebAudio 分块流式 + 自动回退)',
+    );
+  } catch {
+    showToast(
+      actual === 'html5' ? '🔊 已切至「原生稳定通道」' : '⚡ 已切至「极速流式通道」',
+    );
+  }
+});
+
+$('btnAudioTest').addEventListener('click', async () => {
+  try {
+    const info = await audioBus.playTestTone();
+    setAudioRecoverBannerVisible(false);
+    syncLipSyncTuning();
+    const chLabel = info.driver === 'html5' ? '原生稳定通道' : `WebAudio ${info.sampleRate}Hz`;
+    showToast(`🔊 测试音已播 (${chLabel} · 补偿 ${info.analysisDelayMs}ms)`);
+  } catch (err) {
+    showToast(`⚠️ 音频输出受阻: ${err?.message || String(err)}`);
+  }
+});
+
+// Trusted user-activation unlock for Safari/WebKit, Chrome & Bluetooth CoreAudio devices:
+// Use `click` / `pointerup` / `touchend` / non-IME `keydown` to create & unlock AudioContext + HTML5 Media Session;
+// on `pointerdown`, only resume an already-created context so WebKit never creates a muted pre-activation instance.
+const unlockAudioOnTrustedGesture = () => {
+  if (!audioBus._mediaSessionUnlocked || !audioBus.audioCtx || audioBus.audioCtx.state !== 'running') {
+    audioBus.unlockAudio({ allowCreate: true });
+  }
+  if (audioBus.audioCtx && !audioBus._initPromise) {
+    audioBus.ensureAudioReady().catch(() => {});
+  }
+};
+const resumeExistingAudioOnPointerDown = () => {
+  if (audioBus.audioCtx && audioBus.audioCtx.state !== 'running') {
+    audioBus.unlockAudio({ allowCreate: false });
+  }
+};
+const IGNORED_UNLOCK_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab']);
+const unlockAudioOnKeydown = (e) => {
+  if (e.isComposing || e.keyCode === 229 || IGNORED_UNLOCK_KEYS.has(e.key)) return;
+  unlockAudioOnTrustedGesture();
+};
+window.addEventListener('pointerdown', resumeExistingAudioOnPointerDown, { capture: true, passive: true });
+window.addEventListener('pointerup', unlockAudioOnTrustedGesture, { capture: true, passive: true });
+window.addEventListener('click', unlockAudioOnTrustedGesture, { capture: true, passive: true });
+window.addEventListener('touchend', unlockAudioOnTrustedGesture, { capture: true, passive: true });
+window.addEventListener('keydown', unlockAudioOnKeydown, { capture: true, passive: true });
+
+$('lipModeSelect').addEventListener('change', (e) => {
+  const actual = setLipSyncModeUI(e.target.value);
+  showToast(`口型引擎: ${formatEngineLabel(actual)}`);
+});
+
+function getAudioDynamicsStateUI() {
+  if (dialogueController && typeof dialogueController.getAudioDynamicsState === 'function') {
+    return dialogueController.getAudioDynamicsState();
+  }
+  if (audioBus && typeof audioBus.getAudioDynamicsState === 'function') {
+    return audioBus.getAudioDynamicsState();
+  }
+  const rawVol = parseFloat($('masterVolume')?.value ?? '1.0');
+  const vol = Number.isFinite(rawVol) ? Math.max(0.0, Math.min(1.5, rawVol)) : 1.0;
+  return {
+    dynamicAudioEnabled: Boolean($('chkDynamicAudio')?.checked ?? true),
+    masterVolume: vol,
+    masterVolumePercent: Math.round(vol * 100),
+    targetVoicedRmsDbfs: -18.0,
+    voicedGateDbfs: -42.0,
+    limiterCeilingDbfs: -1.0,
+    limiterCeilingLinear: 0.8913,
+    lastSegment: null,
+  };
+}
+
+function syncAudioDynamicsControls(stateOverride = null) {
+  const st = stateOverride || getAudioDynamicsStateUI();
+  const dynOn = Boolean(st?.dynamicAudioEnabled);
+  const rawVol = Number(st?.masterVolume);
+  const vol = Number.isFinite(rawVol) ? Math.max(0.0, Math.min(1.5, rawVol)) : 1.0;
+  const pct = Math.round(vol * 100);
+  if ($('chkDynamicAudio') && $('chkDynamicAudio').checked !== dynOn) {
+    $('chkDynamicAudio').checked = dynOn;
+  }
+  if ($('masterVolume') && Math.abs(Number($('masterVolume').value) - vol) > 1e-4) {
+    $('masterVolume').value = String(vol);
+  }
+  if ($('masterVolumeVal')) {
+    $('masterVolumeVal').textContent = `${pct}%`;
+  }
+  if ($('audioDynamicsBadge')) {
+    const badge = $('audioDynamicsBadge');
+    badge.textContent = dynOn ? '均衡 · 保调' : '原声直通';
+    badge.classList.toggle('fallback', !dynOn);
+  }
+}
+
+function setDynamicAudioEnabledUI(enabled, { silent = false } = {}) {
+  const next = Boolean(enabled);
+  if (audioBus && typeof audioBus.setDynamicAudioEnabled === 'function') {
+    audioBus.setDynamicAudioEnabled(next);
+  }
+  if (dialogueController && typeof dialogueController.setDynamicAudioEnabled === 'function') {
+    dialogueController.setDynamicAudioEnabled(next);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DYNAMIC_AUDIO_STORAGE_KEY, next ? '1' : '0');
+    }
+  } catch {}
+  const snap = getAudioDynamicsStateUI();
+  syncAudioDynamicsControls(snap);
+  if (!silent) {
+    showToast(next ? '已开启：动态情绪音量/保调语速' : '已关闭：恢复原声语速与手动采样参数');
+  }
+  return snap;
+}
+
+function setMasterVolumeUI(multiplier) {
+  const raw =
+    multiplier === null || multiplier === undefined || multiplier === ''
+      ? NaN
+      : Number(multiplier);
+  if (Number.isFinite(raw)) {
+    const clamped = Math.max(0.0, Math.min(1.5, Number(raw.toFixed(3))));
+    if (audioBus && typeof audioBus.setMasterVolume === 'function') {
+      audioBus.setMasterVolume(clamped);
+    }
+    if (dialogueController && typeof dialogueController.setMasterVolume === 'function') {
+      dialogueController.setMasterVolume(clamped);
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(MASTER_VOLUME_STORAGE_KEY, String(clamped));
+      }
+    } catch {}
+  }
+  const snap = getAudioDynamicsStateUI();
+  syncAudioDynamicsControls(snap);
+  return snap;
+}
+
+$('chkDynamicAudio').addEventListener('change', (e) => {
+  setDynamicAudioEnabledUI(Boolean(e.currentTarget.checked));
+});
+$('masterVolume').addEventListener('input', (e) => {
+  setMasterVolumeUI(parseFloat(e.currentTarget.value));
+});
+
+$('rapidModeSelect').addEventListener('change', syncLipSyncTuning);
+$('streamInterval').addEventListener('change', syncLipSyncTuning);
+$('gainSlider').addEventListener('input', syncLipSyncTuning);
+$('vowelSlider').addEventListener('input', syncLipSyncTuning);
+$('syncOffsetSlider').addEventListener('input', syncLipSyncTuning);
+
+// Stage controls
+document.querySelectorAll('[data-framing]').forEach((btn) => {
+  btn.addEventListener('click', () => setFramingUI(btn.dataset.framing));
+});
+
+$('btnFollow').addEventListener('click', (e) => {
+  const next = !stage.followPointer;
+  stage.setFollowPointer(next);
+  e.currentTarget.classList.toggle('active', next);
+});
+
+$('btnBlink').addEventListener('click', (e) => {
+  const next = !stage.eyeBlinkEnabled;
+  stage.setEyeBlink(next);
+  e.currentTarget.classList.toggle('active', next);
+});
+
+$('btnPhysics').addEventListener('click', (e) => {
+  const next = !stage.physicsEnabled;
+  stage.setPhysics(next);
+  e.currentTarget.classList.toggle('active', next);
+});
+
+$('btnTalkMotion').addEventListener('click', (e) => {
+  const next = !stage.talkMotionEnabled;
+  stage.setTalkMotion(next);
+  e.currentTarget.classList.toggle('active', next);
+});
+
+$('btnBg').addEventListener('click', (e) => {
+  const bg = stage.cycleBackground();
+  e.currentTarget.textContent = bg.label;
+});
+
+$('btnDrawer').addEventListener('click', (e) => {
+  const drawer = $('actionDrawer');
+  const open = drawer.classList.toggle('hidden');
+  e.currentTarget.classList.toggle('active', !open);
+});
+
+$('btnCloseDrawer').addEventListener('click', () => {
+  $('actionDrawer').classList.add('hidden');
+  $('btnDrawer').classList.remove('active');
+});
+
+$('btnClearOverlays').addEventListener('click', () => {
+  clearManualDirectorOverride();
+  stage.clearOverlays();
+  refreshOverlayPillFromStage();
+  refreshDirectorReadout();
+  showToast('已清除全部表情叠加');
+});
+
+$('btnResetPose').addEventListener('click', async () => {
+  clearManualDirectorOverride({ clearSpec: true });
+  await stage.resetPose();
+  refreshOverlayPillFromStage(null, { forceClear: true });
+  refreshDirectorReadout(null);
+  showToast('已复位默认待机姿态');
+});
+
+$('btnToggleTelemetry').addEventListener('click', (e) => {
+  const collapsed = telemetryCardEl.classList.toggle('collapsed');
+  e.currentTarget.textContent = collapsed ? '展开' : '收起';
+  if (!collapsed) {
+    hudTelemetryState.lastRenderMs = -Infinity;
+    renderLipSyncHudThrottled(stage.getLastLipSync(), stage.getMouthParams(), audioBus.isSpeaking());
+  }
+});
+
+// 6. Expose Automation & Inspection Handle (29 Task 1-4 core hooks + 11 audio/lab hooks = 40)
+window.__MEGUMIN_STUDIO__ = {
+  getModelInfo: () => stage.getModelInfo(),
+  getLastLipSync: () => stage.getLastLipSync(),
+  getMouthParams: () => stage.getMouthParams(),
+  getAudioState: () => audioBus.getAudioState(),
+  setAudioOutputDriver: (driver) => setAudioOutputDriverUI(driver),
+  retryBlockedAudio: () => handleRecoverBlockedAudio(),
+  setLipSyncMode: (mode) => setLipSyncModeUI(mode),
+  setFraming: (preset) => setFramingUI(preset),
+  playDemoSample: () => playDemoSample(),
+  triggerSynthStream: (text) => triggerSynthStream(text),
+  triggerSynthFull: (text) => triggerSynthFull(text),
+  stopAudio: () => stopAudioUnified(),
+  playMotion: (name) => {
+    clearManualDirectorOverride();
+    const res = stage.playMotionByName(name);
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+    return res;
+  },
+  toggleExpression: (name) => {
+    const expr = (stage.modelMeta?.expressions || []).find((x) => x.name === name);
+    if (!expr) return false;
+    clearManualDirectorOverride();
+    const res = stage.toggleExpressionOverlay(expr);
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+    return res;
+  },
+  sendChatMessage: (text) => sendChatMessageUI(text),
+  interruptDialogue: () => {
+    labState.labPreviewSeq += 1;
+    labState.lastDirectorPlan = null;
+    labState.lastDirectorSpec = null;
+    const res = dialogueController.interrupt();
+    refreshOverlayPillFromStage(null, { forceClear: true });
+    refreshDirectorReadout(null);
+    return res;
+  },
+  getChatState: () => ({ mode: uiState.mode, ...dialogueController.getState() }),
+  getDialogueHistory: () => dialogueController.getHistory(),
+  getCurrentSubtitle: () => dialogueController.getCurrentSubtitle(),
+  setStudioMode: (mode) => setStudioMode(mode),
+  applyEmotion: (emotion, opts) => {
+    clearManualDirectorOverride();
+    const res = stage.applyEmotion(emotion, opts);
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+    return res;
+  },
+  setVoiceLangMode: (mode) => setVoiceLangModeUI(mode),
+  getVoiceLangMode: () => dialogueController.getVoiceLangMode(),
+  getMemoryProfile: () => getMemoryProfileUI(),
+  clearDialogueHistory: (scope = 'session') => clearDialogueHistoryUI(scope),
+  getMotionLabState: () => getMotionLabStateUI(),
+  setMotionTemplate: (id) => setMotionTemplateUI(id),
+  setPhysicsPreset: (id) => setPhysicsPresetUI(id),
+  setMotionLabTuning: (partial) => setMotionLabTuningUI(partial),
+  triggerIdleMicroAction: (id) => triggerIdleMicroActionUI(id),
+  triggerPhysicsDemo: (id) => triggerPhysicsDemoUI(id),
+  getPhysicsTelemetry: () => stage.getPhysicsTelemetry(),
+  runMotionRehearsal: (sceneId) => runMotionRehearsalUI(sceneId),
+  stopMotionRehearsal: () => stopMotionRehearsalUI({ silent: false }),
+  getDirectorState: () => dialogueController.getDirectorState(),
+  previewDirectorPlan: (spec = {}, opts = {}) => previewDirectorPlanUI(spec, opts),
+  setDirectorSeed: (seed) => setDirectorSeedUI(seed),
+  getAudioDynamicsState: () => getAudioDynamicsStateUI(),
+  setDynamicAudioEnabled: (enabled) => setDynamicAudioEnabledUI(enabled, { silent: true }),
+  setMasterVolume: (multiplier) => setMasterVolumeUI(multiplier),
+};
+
+// 7. Bootstrap
+renderChatQuickPrompts();
+renderPresets();
+renderLabPhysicsDemoChips();
+renderLabMicroActionChips();
+renderLabDirectorPresetChips();
+refreshDirectorReadout();
+hydrateMotionLabState();
+syncVoiceLangButtons('auto');
+syncAudioDriverButton(audioBus.getOutputDriver());
+syncAudioDynamicsControls();
+syncLipSyncTuning();
+updateEngineBadges();
+pollStatus();
+loadLlmConfig();
+hydrateChatHistory();
+getMemoryProfileUI();
+setInterval(pollStatus, 5000);
+
+window.__LIVE2D_RUNTIME_READY__
+  .then(() => stage.init())
+  .catch((err) => {
+    $('stageLoadingText').textContent = 'Live2D 初始化失败: ' + (err?.message || String(err));
+    console.error('[MeguminLive2DStage] init error:', err);
+  });
+</script>
+</body>
+</html>
