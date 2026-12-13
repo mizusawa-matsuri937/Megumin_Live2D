@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Task 6 · 惠惠 Live2D 补腿检视台</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161926'/%3E%3Ccircle cx='32' cy='32' r='18' fill='%23e54d42'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23ffd882'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg: #0c0e15;
+    --panel: #131722;
+    --panel-2: #1b2030;
+    --panel-3: #232a3e;
+    --border: #2a3248;
+    --text: #eef1f8;
+    --muted: #93a0bc;
+    --accent: #e54d42;
+    --accent-soft: rgba(229, 77, 66, 0.18);
+    --gold: #f0b64e;
+    --gold-soft: rgba(240, 182, 78, 0.16);
+    --emerald: #34c77b;
+    --emerald-soft: rgba(52, 199, 123, 0.16);
+    --sky: #55aef7;
+    --sky-soft: rgba(85, 174, 247, 0.16);
+    --radius: 9px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+    overflow: hidden;
+  }
+
+  .workbench {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    grid-template-columns: 1fr 340px;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* Top Header */
+  .topbar {
+    grid-column: 1 / 3;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    min-height: 54px;
+    gap: 7px 9px;
+    padding: 7px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    z-index: 20;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ff9d78, var(--accent));
+    box-shadow: 0 0 10px rgba(229, 77, 66, 0.7);
+  }
+
+  .ro-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--emerald-soft);
+    border: 1px solid rgba(52, 199, 123, 0.45);
+    color: #8af0b8;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+  }
+
+  .model-nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  select, button {
+    font-family: inherit;
+  }
+
+  .select-ctrl {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+    font-size: 12.5px;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .select-ctrl:focus {
+    border-color: var(--accent);
+  }
+
+  #modelSelect {
+    min-width: 210px;
+    max-width: 270px;
+  }
+
+  .seg {
+    display: inline-flex;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg button {
+    background: transparent;
+    color: var(--muted);
+    border: none;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+
+  .seg button:hover:not(:disabled) {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .seg button.active-after {
+    background: var(--emerald-soft);
+    color: #8af0b8;
+    box-shadow: inset 0 0 0 1px rgba(52, 199, 123, 0.55);
+  }
+
+  .seg button.active-before {
+    background: var(--gold-soft);
+    color: #ffe2a4;
+    box-shadow: inset 0 0 0 1px rgba(240, 182, 78, 0.6);
+  }
+
+  .seg button.active {
+    background: var(--accent-soft);
+    color: #ffb8b2;
+    box-shadow: inset 0 0 0 1px rgba(229, 77, 66, 0.6);
+  }
+
+  .seg button:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  .toolbar-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .btn {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: all 0.14s ease;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--panel-3);
+    border-color: #4b587d;
+  }
+
+  .btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: #ffbdb8;
+  }
+
+  .btn.active-gold {
+    background: var(--gold-soft);
+    border-color: var(--gold);
+    color: #ffe1a3;
+  }
+
+  .btn.active-emerald {
+    background: var(--emerald-soft);
+    border-color: var(--emerald);
+    color: #93f5be;
+  }
+
+  .btn.icon-btn {
+    padding: 5px 8px;
+  }
+
+  /* Stage */
+  .stage-wrap {
+    position: relative;
+    overflow: hidden;
+    user-select: none;
+    min-height: 0;
+  }
+
+  .stage-wrap.bg-dark {
+    background: radial-gradient(circle at 50% 45%, #1d2336 0%, #10131e 68%, #090b12 100%);
+  }
+
+  .stage-wrap.bg-slate {
+    background: linear-gradient(180deg, #2d3548 0%, #1d2332 100%);
+  }
+
+  .stage-wrap.bg-checker {
+    background-color: #202534;
+    background-image:
+      linear-gradient(45deg, #2c3347 25%, transparent 25%),
+      linear-gradient(-45deg, #2c3347 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2c3347 75%),
+      linear-gradient(-45deg, transparent 75%, #2c3347 75%);
+    background-size: 28px 28px;
+    background-position: 0 0, 0 14px, 14px -14px, -14px 0;
+  }
+
+  .stage-wrap.bg-light {
+    background: radial-gradient(circle at 50% 42%, #eef1f8 0%, #cfd7e7 100%);
+  }
+
+  #stageCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+  }
+
+  #stageCanvas:active {
+    cursor: grabbing;
+  }
+
+  #overlayCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  /* Stage HUD */
+  .hud-top-left {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+    z-index: 6;
+  }
+
+  .hud-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    background: rgba(12, 15, 24, 0.84);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 12px;
+    width: fit-content;
+  }
+
+  .hud-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--emerald);
+  }
+
+  .hud-dot.before { background: var(--gold); }
+  .hud-dot.native { background: var(--sky); }
+  .hud-dot.err { background: var(--accent); }
+
+  .hud-tag {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+  }
+
+  .hud-tag.after { background: var(--emerald-soft); color: #8af0b8; }
+  .hud-tag.before { background: var(--gold-soft); color: #ffe1a3; }
+  .hud-tag.native { background: var(--sky-soft); color: #a7d6ff; }
+  .hud-tag.err { background: var(--accent-soft); color: #ffb3ad; }
+
+  .hud-diag {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    background: rgba(12, 15, 24, 0.8);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    color: #cdd5e8;
+    width: fit-content;
+  }
+
+  .hud-diag b {
+    color: var(--text);
+  }
+
+  .hud-diag .ok { color: #79eba9; }
+  .hud-diag .warn { color: #ffd982; }
+  .hud-diag .bad { color: #ff8e85; }
+
+  .hud-bottom {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: none;
+    z-index: 6;
+  }
+
+  .hud-hint {
+    background: rgba(12, 15, 24, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .stage-loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(10, 12, 18, 0.72);
+    backdrop-filter: blur(4px);
+    z-index: 15;
+    font-size: 13px;
+  }
+
+  .stage-loading.hidden {
+    display: none;
+  }
+
+  .spinner {
+    width: 28px;
+    height: 28px;
+    border: 3px solid rgba(255, 255, 255, 0.14);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    min-height: 0;
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .sidebar::-webkit-scrollbar { width: 6px; }
+  .sidebar::-webkit-scrollbar-thumb { background: #2c344c; border-radius: 4px; }
+
+  .card {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 700;
+    color: #c8d2ea;
+    letter-spacing: 0.2px;
+  }
+
+  .quick-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+
+  .quick-btn {
+    background: #141826;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 8px;
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: all 0.13s ease;
+  }
+
+  .quick-btn:hover {
+    border-color: #4b587d;
+    background: #1f2538;
+  }
+
+  .quick-btn.playing {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .quick-btn .q-sub {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, monospace;
+  }
+
+  .row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .row .select-ctrl {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .metrics-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+
+  .metric-box {
+    background: #141826;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 7px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .metric-box.full {
+    grid-column: 1 / 3;
+  }
+
+  .metric-k {
+    font-size: 10px;
+    color: var(--muted);
+  }
+
+  .metric-v {
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 11.5px;
+    font-weight: 600;
+    word-break: break-all;
+  }
+
+  .roster-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 4px;
+    max-height: 280px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  .roster-grid::-webkit-scrollbar { width: 5px; }
+  .roster-grid::-webkit-scrollbar-thumb { background: #2c344c; border-radius: 4px; }
+
+  .roster-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: #141826;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    padding: 5px 8px;
+    color: var(--text);
+    font-size: 11.5px;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.12s ease;
+  }
+
+  .roster-item:hover {
+    border-color: #4b587d;
+    background: #1d2336;
+  }
+
+  .roster-item.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .roster-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .badge-mini {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .badge-mini.patched { background: var(--emerald-soft); color: #8af0b8; }
+  .badge-mini.bench { background: var(--gold-soft); color: #ffe1a3; }
+  .badge-mini.native { background: var(--sky-soft); color: #a7d6ff; }
+
+  /* Review Gallery Drawer */
+  .gallery-drawer {
+    position: fixed;
+    top: 54px;
+    right: 0;
+    bottom: 0;
+    width: min(760px, 82vw);
+    background: rgba(16, 20, 31, 0.98);
+    border-left: 1px solid var(--border);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    transform: translateX(100%);
+    transition: transform 0.2s ease;
+  }
+
+  .gallery-drawer.open {
+    transform: translateX(0);
+  }
+
+  .gallery-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+
+  .gallery-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .sheet-card {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+
+  .sheet-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .sheet-card img {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: #0d1018;
+    cursor: zoom-in;
+  }
+
+  .sheet-empty {
+    padding: 18px;
+    font-size: 12.5px;
+    color: var(--muted);
+    text-align: center;
+    border: 1px dashed var(--border);
+    border-radius: 9px;
+  }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    background: rgba(7, 9, 14, 0.92);
+    z-index: 60;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    cursor: zoom-out;
+  }
+
+  .lightbox.open {
+    display: flex;
+  }
+
+  .lightbox img {
+    max-width: 96vw;
+    max-height: 94vh;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%) translateY(14px);
+    background: rgba(19, 23, 35, 0.95);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.18s ease;
+    z-index: 70;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+</style>
+</head>
+<body>
+<div class="workbench">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>Task 6 · 惠惠补腿检视台</span>
+      <span class="ro-pill">READ-ONLY</span>
+    </div>
+
+    <div class="model-nav">
+      <button class="btn icon-btn" id="btnPrevModel" type="button" title="上一套模型">◀</button>
+      <select class="select-ctrl" id="modelSelect" aria-label="模型选择"></select>
+      <button class="btn icon-btn" id="btnNextModel" type="button" title="下一套模型">▶</button>
+    </div>
+
+    <div class="seg" role="group" aria-label="补腿前后对比">
+      <button type="button" id="btnModeBefore" title="查看 task6_baseline 原始缺腿模型">Before 补腿前</button>
+      <button type="button" id="btnModeAfter" class="active-after" title="查看当前补腿后模型">After 补腿后</button>
+    </div>
+
+    <div class="seg" role="group" aria-label="镜头预设">
+      <button type="button" id="btnFrameFull" class="active" title="全身构图含接地参考线">全身</button>
+      <button type="button" id="btnFrameUpper" title="聚焦上半身、肩部与和服袖口细节">上半身袖口</button>
+      <button type="button" id="btnFrameLower" title="聚焦下半身接缝、膝踝与鞋/脚细节">下半身特写</button>
+      <button type="button" id="btnFrameReset" title="重置缩放和平移">复位</button>
+    </div>
+
+    <div class="toolbar-right">
+      <button class="btn active-emerald" id="btnFloorOverlay" type="button" title="显示 y=-1798 接地线与 [-1813, -1783] 参考带">接地线</button>
+      <button class="btn" id="btnWireframe" type="button" title="叠加网格线框（高亮 PartFoot）">线框</button>
+      <button class="btn active" id="btnPhysics" type="button" title="开关模型自带物理模拟">物理</button>
+      <button class="btn" id="btnBg" type="button" title="切换舞台背景色">背景: 暗夜</button>
+      <button class="btn" id="btnGallery" type="button" title="查看离线审阅图集 (/review/*.png)">审阅图集</button>
+      <button class="btn" id="btnSnapshot" type="button" title="客户端导出当前画布 PNG（服务端零写入）">截图 PNG</button>
+    </div>
+  </header>
+
+  <main class="stage-wrap bg-dark" id="stageWrap">
+    <canvas id="stageCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+
+    <div class="stage-loading" id="stageLoading">
+      <div class="spinner"></div>
+      <div id="stageLoadingText">正在加载 Live2D Cubism 4 检视台...</div>
+    </div>
+
+    <div class="hud-top-left">
+      <div class="hud-pill">
+        <span class="hud-dot" id="hudDot"></span>
+        <span id="hudModelName">加载中...</span>
+        <span class="hud-tag after" id="hudModeTag">AFTER</span>
+      </div>
+      <div class="hud-diag" id="hudDiag">
+        <span>Motion: <b id="hudMotion">Default</b></span>
+        <span>Live minY: <b id="hudMinY">--</b></span>
+        <span>FPS: <b id="hudFps">--</b></span>
+        <span>Errors: <b id="hudErrors" class="ok">0</b></span>
+      </div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="hud-hint">滚轮缩放 · 左键拖拽平移 · 双击复位 · 快捷键 [1-5] 动作 / [B] 前后切换 / [W] 线框 / [F] 接地线</div>
+    </div>
+  </main>
+
+  <aside class="sidebar">
+    <section class="card">
+      <div class="card-head">
+        <span>⚡ 5 个代表动作快捷抽检</span>
+        <button class="btn" id="btnDefaultPose" type="button" style="padding:3px 8px;font-size:11px;">默认姿态</button>
+      </div>
+      <div class="quick-grid" id="quickMotionGrid"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span>🎬 全部动作 &amp; 表情叠加</span>
+      </div>
+      <div class="row">
+        <select class="select-ctrl" id="motionSelect" aria-label="全部动作"></select>
+        <button class="btn" id="btnPlayMotion" type="button">播放</button>
+      </div>
+      <div class="row">
+        <select class="select-ctrl" id="expressionSelect" aria-label="表情叠加"></select>
+        <button class="btn" id="btnApplyExpr" type="button">叠加</button>
+        <button class="btn" id="btnClearExpr" type="button">清除</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span>📐 模型实时遥测与指标</span>
+        <span class="badge-mini patched" id="metricStatusBadge">--</span>
+      </div>
+      <div class="metrics-list">
+        <div class="metric-box">
+          <span class="metric-k">实时脚底 minY</span>
+          <span class="metric-v" id="metricLiveMinY">--</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-k">报告默认 minY</span>
+          <span class="metric-v" id="metricReportMinY">--</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-k">接缝 ΔRGB_mean</span>
+          <span class="metric-v" id="metricDeltaRgb">--</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-k">总览平移 dy</span>
+          <span class="metric-v" id="metricFloorDy">--</span>
+        </div>
+        <div class="metric-box full">
+          <span class="metric-k">PartFoot 网格 / 贴图</span>
+          <span class="metric-v" id="metricPartFoot">--</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" style="flex:1;min-height:180px;">
+      <div class="card-head">
+        <span>👗 14 套同源模型快速切换</span>
+        <span id="rosterCount" style="color:var(--muted);font-weight:500;">0/14</span>
+      </div>
+      <div class="roster-grid" id="rosterGrid"></div>
+    </section>
+  </aside>
+</div>
+
+<section class="gallery-drawer" id="galleryDrawer" aria-label="审阅图集抽屉">
+  <div class="gallery-head">
+    <span>🖼️ Task 6 离线审阅图集 (/review/*.png)</span>
+    <div class="row">
+      <button class="btn" id="btnRefreshGallery" type="button">刷新</button>
+      <button class="btn" id="btnCloseGallery" type="button">关闭 ✕</button>
+    </div>
+  </div>
+  <div class="gallery-body" id="galleryBody"></div>
+</section>
+
+<div class="lightbox" id="lightbox">
+  <img id="lightboxImg" alt="审阅图放大预览" />
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/vendor/live2dcubismcore.min.js"></script>
+<script src="/vendor/pixi.min.js"></script>
+<script>
+  if (typeof PIXI !== 'undefined') {
+    window.PIXI = PIXI;
+  }
+</script>
+<script src="/vendor/cubism4.min.js"></script>
+<script type="module" src="/preview/workbench.mjs"></script>
+</body>
+</html>
