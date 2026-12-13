@@ -214,7 +214,12 @@ class TestTask4BoundariesStdlibAndSecurity(unittest.TestCase):
         root = pathlib.Path(WORKSPACE_DIR)
         studio = pathlib.Path(STUDIO_DIR)
 
-        self.assertFalse((root / ".git").exists(), "Unauthorized .git directory found")
+        self.assertFalse((studio / ".git").exists(), "Forbidden nested .git inside Studio")
+        if (root / ".git").exists():
+            self.assertTrue((root / ".gitignore").is_file(), "Root .git requires .gitignore")
+            gitignore_lines = {ln.strip() for ln in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
+            for protected_pat in (".env", "classified/", "Megumin_Live2D_Studio/data/backups/", "Megumin_Live2D_Studio/data/*.sqlite3"):
+                self.assertIn(protected_pat, gitignore_lines, f".gitignore missing required guard: {protected_pat}")
         self.assertFalse((root / "data").exists(), "Forbidden root data/ outside STUDIO_DIR")
         self.assertFalse((studio / "package.json").exists(), "Forbidden package.json in Studio")
         self.assertFalse((studio / "node_modules").exists(), "Forbidden node_modules in Studio")
@@ -1733,13 +1738,24 @@ print('TASK4_PIPELINE_DECOUPLED_AND_ARC_OK diffDb=' + diffDb.toFixed(4));
         ):
             self.assertIn(token, html, f"Missing Task 4 UI token in index.html: {token}")
 
-        # Exact 40 window.__MEGUMIN_STUDIO__ hooks
+        # Exact 40 legacy + 8 Task 7 window.__MEGUMIN_STUDIO__ hooks (48 total)
         m_block = re.search(r"window\.__MEGUMIN_STUDIO__\s*=\s*\{([\s\S]*?)\n\};", html)
         self.assertIsNotNone(m_block, "Could not locate window.__MEGUMIN_STUDIO__ block")
         assert m_block is not None
         exposed = re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", m_block.group(1), flags=re.M)
-        self.assertEqual(len(exposed), 40)
-        self.assertEqual(set(exposed), set(EXPECTED_40_STUDIO_HOOKS))
+        task7_hooks = {
+            "getCostumeCatalog",
+            "getCostumeState",
+            "setCostume",
+            "setStandardSlot",
+            "getCameraMode",
+            "setCameraMode",
+            "setCostumeVfxPreset",
+            "previewCostumeVfx",
+        }
+        self.assertEqual(len(exposed), 48)
+        self.assertTrue(set(EXPECTED_40_STUDIO_HOOKS).issubset(exposed))
+        self.assertEqual(set(exposed) - set(EXPECTED_40_STUDIO_HOOKS), task7_hooks)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,26 @@
+{
+  "draft_standard_optionA.png": {
+    "outfit_family": "standard_4_variants_option_a",
+    "sha256": "df10befb65853753b5b7313a699500172175ecd7a9939ea7e9930f62f28ac953",
+    "width": 832,
+    "height": 1248
+  },
+  "draft_winter_w2.png": {
+    "outfit_family": "winter_w2",
+    "sha256": "98fe702519492223848e60b0ceba55678cb60ed5674cc26d58cfbba4db2054a7",
+    "width": 832,
+    "height": 1248
+  },
+  "draft_barefoot_legs.png": {
+    "outfit_family": "swimsuit_and_bath_barefoot",
+    "sha256": "4587a1a0619d55a2defc5f0fe6f387ca9ece72a41ea972c457ca8cb4816d002d",
+    "width": 832,
+    "height": 1248
+  },
+  "draft_kimono_tabi_zori.png": {
+    "outfit_family": "new_year_kimono_tabi_zori",
+    "sha256": "4805dc2b3eaf76d400e422d4eec070764a6acb68c802b2a4dba8ad36bb55588e",
+    "width": 1024,
+    "height": 1024
+  }
+}

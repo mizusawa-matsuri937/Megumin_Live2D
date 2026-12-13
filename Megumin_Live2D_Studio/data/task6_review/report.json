@@ -1,0 +1,712 @@
+{
+  "task": "task6",
+  "generated_by": "tools/task6/render_sheets.py",
+  "floor_band": [
+    -1813,
+    -1783
+  ],
+  "floor_target_y": -1798.0,
+  "motion_5_stems": [
+    "00_Wait_01",
+    "00_Happy_02",
+    "00_Skill_01",
+    "00_Skill_02",
+    "00_Shame_01"
+  ],
+  "sheets_sha256": {
+    "before_after_8.png": "2173b297107ee69a1f0279c3c92e9c0b97fa8f567f3832f88bfbd52098beb5e2",
+    "overview_14.png": "303600d06fb4c136b5d2ab7ca6a2892aa3f54435314425b435eb592da746fc77",
+    "motion_8x5.png": "55077361e8bae0b429c9b616deafd58e1c565bc79a42c5f3bdce1b860f5b6cd8"
+  },
+  "ac08_summary": {
+    "source_tool": "tools/task6/cubism_validate.py",
+    "fps": 10.0,
+    "models_count": 14,
+    "all_passed": true,
+    "kimono_decision_gate_triggered": false,
+    "totals": {
+      "frames": 34773,
+      "nan": 0,
+      "flipped": 0,
+      "stretch_violations": 0,
+      "order_violations": 0,
+      "cross_arm_violations": 0,
+      "enforced_unsorted_motions": 0,
+      "enforced_arm_order_0_motions": 0,
+      "native_r03_raw_unsorted_motions": 101,
+      "native_r03_raw_arm_order_0_motions": 25
+    }
+  },
+  "models": [
+    {
+      "id": "Megumin_Standard",
+      "rel_dir": "01_Standard_Variants/Megumin_Standard",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1797.62,
+      "min_y_before": -934.08,
+      "floor_align_dy": -0.38,
+      "delta_rgb_mean": 0.715,
+      "seam_mae": 11.216,
+      "palette_checks": {
+        "bandage": true,
+        "stocking": true,
+        "asymmetry": true,
+        "boot_shaft": true,
+        "boot_cuff": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1858.36,
+          -1746.85
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "d10306b6f10aaa388c1ed79cd2b1b5a8806e54f0bb7fb6fd88321eb12f1d2af2",
+        "model3_json": "f5f1f3cd018042cf70b1d8ed4da54b1edea689cc5565c58f0a032c8dee5f24c1",
+        "texture_00.png": "ee71399a6ebb59fdd077d1c50d40cac3e9ef70e8fa2f065d9e876b5f05da6946",
+        "texture_01.png": "cf9eac4e908557b84d4c4c283485b26adb88f9008119f9b3c0c05ac19a957751"
+      }
+    },
+    {
+      "id": "Megumin_No_Hat_or_Cape",
+      "rel_dir": "01_Standard_Variants/Megumin_No_Hat_or_Cape",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1797.62,
+      "min_y_before": -762.44,
+      "floor_align_dy": -0.38,
+      "delta_rgb_mean": 3.272,
+      "seam_mae": 20.09,
+      "palette_checks": {
+        "bandage": true,
+        "stocking": true,
+        "asymmetry": true,
+        "boot_shaft": true,
+        "boot_cuff": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1858.36,
+          -1746.85
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "5239d86876147fe0b45020cd680d13c8315f99d8d96e22f3c8fb0f7f996a7c44",
+        "model3_json": "cb9a47a7d90834cf82e6ccb886ba8283705a6afe8c6d3fc6b2c838a1f56d9ba1",
+        "texture_00.png": "4a318e6957729e2e9dc60d216cd14e9cc5a65477ef03ecec83bca696081a62d1",
+        "texture_01.png": "cf9eac4e908557b84d4c4c283485b26adb88f9008119f9b3c0c05ac19a957751"
+      }
+    },
+    {
+      "id": "Megumin_Standard_Eyepatch",
+      "rel_dir": "01_Standard_Variants/Megumin_Standard_Eyepatch",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1797.62,
+      "min_y_before": -934.08,
+      "floor_align_dy": -0.38,
+      "delta_rgb_mean": 0.715,
+      "seam_mae": 11.216,
+      "palette_checks": {
+        "bandage": true,
+        "stocking": true,
+        "asymmetry": true,
+        "boot_shaft": true,
+        "boot_cuff": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1858.36,
+          -1746.85
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "da19bbcdd484a35e50148aca8ed3a6d88a7f7c1b3e60fd4e3a490858326fc844",
+        "model3_json": "cb9a47a7d90834cf82e6ccb886ba8283705a6afe8c6d3fc6b2c838a1f56d9ba1",
+        "texture_00.png": "63cf6219f956b218d11620304da5239fd11a4d8cd0c7c2e6bce8be65f07c614c",
+        "texture_01.png": "cf9eac4e908557b84d4c4c283485b26adb88f9008119f9b3c0c05ac19a957751"
+      }
+    },
+    {
+      "id": "Megumin_Standard_BeastEars_Variant",
+      "rel_dir": "01_Standard_Variants/Megumin_Standard_BeastEars_Variant",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1797.62,
+      "min_y_before": -934.08,
+      "floor_align_dy": -0.38,
+      "delta_rgb_mean": 0.692,
+      "seam_mae": 11.229,
+      "palette_checks": {
+        "bandage": true,
+        "stocking": true,
+        "asymmetry": true,
+        "boot_shaft": true,
+        "boot_cuff": true
+      },
+      "ac08": {
+        "frames": 2553,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 32,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1858.36,
+          -1746.85
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "5948192fe9cc385b87be88589af31b95f96e5790d2be963449e3599ee30c8641",
+        "model3_json": "14785081be72d51de481e3a08e4738d5ffde903bccd15a65fe8dace2fd0e1064",
+        "texture_00.png": "93561ee194db3f3441e59c2f601951f05a6eef20a5a8b18ac47a5db4e9f92166",
+        "texture_01.png": "cf9eac4e908557b84d4c4c283485b26adb88f9008119f9b3c0c05ac19a957751"
+      }
+    },
+    {
+      "id": "Megumin_Winter_Outfit",
+      "rel_dir": "02_Casual_Seasonal/Megumin_Winter_Outfit",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1800.15,
+      "min_y_before": -762.44,
+      "floor_align_dy": 2.15,
+      "delta_rgb_mean": 2.663,
+      "seam_mae": 15.799,
+      "palette_checks": {
+        "skin": true,
+        "fur_cuff": true,
+        "boot_leather": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 0.80912,
+        "max_edge_ratio": 1.1319,
+        "partfoot_min_y_range": [
+          -1861.33,
+          -1747.91
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "76da12bd9cf9fa29c9e8deb9253a61398e3b719c532506c8b7b1e4c5826c289b",
+        "model3_json": "6d60c21eaaa8608602aa1ea52b3dcf8d3d90da6892c94824c3ea8aff68859ee2",
+        "texture_00.png": "0ae017af0dfaf998e512f5e46805a22f53894821152435909bbf73e68f5caa0c",
+        "texture_01.png": "d6c6746ad26964af8d2fdd13adbbd4a832693ba3d836f26a909e166b2c7ce709"
+      }
+    },
+    {
+      "id": "Megumin_Swimsuit",
+      "rel_dir": "02_Casual_Seasonal/Megumin_Swimsuit",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1801.68,
+      "min_y_before": -762.76,
+      "floor_align_dy": 3.68,
+      "delta_rgb_mean": 0.899,
+      "seam_mae": 9.196,
+      "palette_checks": {
+        "skin": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 0.90114,
+        "max_edge_ratio": 1.04926,
+        "partfoot_min_y_range": [
+          -1861.93,
+          -1751
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "10b9ebcdb44bea1eefd3559bc31a2adbc33fb3fde5e099ec8da09f7db6c87df8",
+        "model3_json": "8d45d0ee2635492e49880f99245b794afd7eaa03503d9ab4cd67cbb83ba92b73",
+        "texture_00.png": "8d79cc7a8f60cb545784523b995eff70d48291f194688a40a9671f069f4c5e2c",
+        "texture_01.png": "73401942cb8e2f7f390e8783a3e9a9960e729289608e98eb044668ec8ab44253"
+      }
+    },
+    {
+      "id": "Megumin_Bath",
+      "rel_dir": "02_Casual_Seasonal/Megumin_Bath",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1801.66,
+      "min_y_before": -762.44,
+      "floor_align_dy": 3.66,
+      "delta_rgb_mean": 0.965,
+      "seam_mae": 9.06,
+      "palette_checks": {
+        "skin": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 1359,
+        "min_edge_ratio": 0.99999,
+        "max_edge_ratio": 1.00001,
+        "partfoot_min_y_range": [
+          -1861.83,
+          -1750.97
+        ],
+        "kimono_decision_gate_triggered": false,
+        "cross_arm_probe": {
+          "ok": true,
+          "errors": [],
+          "above": {
+            "id": "ArtMesh18",
+            "drawOrder": 809,
+            "renderOrder": 124
+          },
+          "below": [
+            {
+              "id": "ArtMesh17",
+              "drawOrder": 709,
+              "renderOrder": 107
+            },
+            {
+              "id": "ArtMesh43",
+              "drawOrder": 710,
+              "renderOrder": 108
+            }
+          ]
+        }
+      },
+      "files_sha256": {
+        "moc3": "8cd6c90a8c47d2f23273a03ed653c46fee6b2ba5d96680f8066c55d271795fbf",
+        "model3_json": "5494e84bbd5f33e5c83cf153709132317522074be4e20c9ccff88c561e7c5b85",
+        "texture_00.png": "f2ea28e2ebac55f02ede6a79a3216dfee288c70bf5e068cdd317818c3de64c33",
+        "texture_01.png": "eebfe087905d4a41f3f9d17e0a8792e5be7aa991dc980ce56784d54b9e4010da"
+      }
+    },
+    {
+      "id": "Megumin_New_Year_Kimono",
+      "rel_dir": "03_Event_Limited/Megumin_New_Year_Kimono",
+      "patched": true,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1787.2,
+      "min_y_before": -1450.56,
+      "floor_align_dy": -10.8,
+      "delta_rgb_mean": 1.062,
+      "seam_mae": 1.286,
+      "palette_checks": {
+        "hakama": true,
+        "tabi": true,
+        "zori": true
+      },
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 0.81148,
+        "max_edge_ratio": 1.1327,
+        "partfoot_min_y_range": [
+          -1838.43,
+          -1775.15
+        ],
+        "kimono_decision_gate_triggered": false,
+        "extrapolation": {
+          "band": [
+            -1840,
+            -1755
+          ],
+          "max_jump_limit": 40,
+          "min_y_seen": -1838.43,
+          "max_y_seen": -1775.15,
+          "max_jump_seen": 22.52,
+          "band_violations": 0,
+          "jump_violations": 0
+        }
+      },
+      "files_sha256": {
+        "moc3": "e156d9197d7a3bb8089738612431cd951c92dd3683844cca4cb5cd7d7b0e8cce",
+        "model3_json": "7c392da7f4454bb1aeec505b248b9746effa75c6b3937281ab4cfd6e844a0c90",
+        "texture_00.png": "4dfadf488b2ae451976137c82dc827c993541667f21eda7c850924908133a75e",
+        "texture_01.png": "86aa763a9de2ea3c2562f9ad8162058e17e73f631645ebd75c78ab0214331b58"
+      }
+    },
+    {
+      "id": "Megumin_School_Outfit",
+      "rel_dir": "02_Casual_Seasonal/Megumin_School_Outfit",
+      "patched": false,
+      "assert_floor_band": true,
+      "floor_band_ok": true,
+      "min_y_default": -1797.62,
+      "min_y_before": null,
+      "floor_align_dy": -0.38,
+      "delta_rgb_mean": null,
+      "seam_mae": null,
+      "palette_checks": {},
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": true,
+        "raw_unsorted_motions": 0,
+        "raw_dropped_curves": 0,
+        "raw_arm_order_0_motions": 0,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1858.36,
+          -1746.85
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "48c65324b4f3bbb2b178db1efc4d2ac0fd74b6d09724ad2675326f182628f965",
+        "model3_json": "0cd4031690992e35d91f8d6078b95eaa21620a5c714f9fd28e04ed15d6f0e4d6",
+        "texture_00.png": "27c719e5dbae7f6d015cef71c00d18dea2de96071a192ba83a3524a92e6ca52d",
+        "texture_01.png": "3789d5d0ecbf03a0d70d5dd2a7aa5304db1a5a485e795570e12b36a2248a6669"
+      }
+    },
+    {
+      "id": "Megumin_Pajamas",
+      "rel_dir": "02_Casual_Seasonal/Megumin_Pajamas",
+      "patched": false,
+      "assert_floor_band": false,
+      "floor_band_ok": null,
+      "min_y_default": -1793.49,
+      "min_y_before": null,
+      "floor_align_dy": -4.51,
+      "delta_rgb_mean": null,
+      "seam_mae": null,
+      "palette_checks": {},
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": false,
+        "raw_unsorted_motions": 20,
+        "raw_dropped_curves": 1395,
+        "raw_arm_order_0_motions": 5,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 0.61847,
+        "max_edge_ratio": 1.41512,
+        "partfoot_min_y_range": [
+          -1850.61,
+          -1742.25
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "b3e6b32cb93ca980f3bbb2dca9cf627c193f8bbbf956470b941df936db07f87a",
+        "model3_json": "b6234190bf7f91f5912eb6231ca7976385994d01b30a984227a9207eb17a4d99",
+        "texture_00.png": "5394581f8a83d40b807087f231ddbf5f5c75c27b3b9ef19404e933cae6016c76"
+      }
+    },
+    {
+      "id": "Megumin_Cafe_Worker",
+      "rel_dir": "03_Event_Limited/Megumin_Cafe_Worker",
+      "patched": false,
+      "assert_floor_band": false,
+      "floor_band_ok": null,
+      "min_y_default": -1773.09,
+      "min_y_before": null,
+      "floor_align_dy": -24.91,
+      "delta_rgb_mean": null,
+      "seam_mae": null,
+      "palette_checks": {},
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": false,
+        "raw_unsorted_motions": 20,
+        "raw_dropped_curves": 1395,
+        "raw_arm_order_0_motions": 5,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1833.83,
+          -1722.32
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "f6d3e93e07db609b5b458adba08937c3f07d3ec4b5c6510490f5baa2c61d588d",
+        "model3_json": "705a7a7e61e9bbf2a05e67e0cf0510f13daa0d907ce794cb82c72ff5aad5fdce",
+        "texture_00.png": "5a7ee1e610eb9aea055b79baefb6a4aa04995050bbfffbe3ec5ad515f69d78f3"
+      }
+    },
+    {
+      "id": "Megumin_Evening_Dress_Star_Show",
+      "rel_dir": "03_Event_Limited/Megumin_Evening_Dress_Star_Show",
+      "patched": false,
+      "assert_floor_band": false,
+      "floor_band_ok": null,
+      "min_y_default": -1779.29,
+      "min_y_before": null,
+      "floor_align_dy": -18.71,
+      "delta_rgb_mean": null,
+      "seam_mae": null,
+      "palette_checks": {},
+      "ac08": {
+        "frames": 2484,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 32,
+        "motion_order_enforced": false,
+        "raw_unsorted_motions": 21,
+        "raw_dropped_curves": 1305,
+        "raw_arm_order_0_motions": 5,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1840.07,
+          -1728.17
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "9660bb0fc7920bc693bcff4d74db340de8739a4a383812ade0c7b4b5a86f6a3b",
+        "model3_json": "af3806d5fb36d854b2a30b6a921812959abda963565a8365729e40cc5001ec8e",
+        "texture_00.png": "ec869fca98efe222ec934a142f6be75dc19b1807ed1bfe3b11f716d9b6c38d0f"
+      }
+    },
+    {
+      "id": "Megumin_Legendary_Adventurer",
+      "rel_dir": "03_Event_Limited/Megumin_Legendary_Adventurer",
+      "patched": false,
+      "assert_floor_band": false,
+      "floor_band_ok": null,
+      "min_y_default": -1764.92,
+      "min_y_before": null,
+      "floor_align_dy": -33.08,
+      "delta_rgb_mean": null,
+      "seam_mae": null,
+      "palette_checks": {},
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": false,
+        "raw_unsorted_motions": 20,
+        "raw_dropped_curves": 1397,
+        "raw_arm_order_0_motions": 5,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 1,
+        "max_edge_ratio": 1,
+        "partfoot_min_y_range": [
+          -1825.64,
+          -1714.11
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "ff8fba5afd50358055d5fa97dd2cc15deac06641b139fa738eb8c680655c2253",
+        "model3_json": "5625904278f274a03a75a1a09534e823755263abadd0a3346b8edd43a262f87c",
+        "texture_00.png": "4937de29a403827c08392600a9c5cd356a1a9886cb09377904338858eabc327d"
+      }
+    },
+    {
+      "id": "Megumin_Maid_Matching_Pose",
+      "rel_dir": "03_Event_Limited/Megumin_Maid_Matching_Pose",
+      "patched": false,
+      "assert_floor_band": false,
+      "floor_band_ok": null,
+      "min_y_default": -1786.18,
+      "min_y_before": null,
+      "floor_align_dy": -11.82,
+      "delta_rgb_mean": null,
+      "seam_mae": null,
+      "palette_checks": {},
+      "ac08": {
+        "frames": 2478,
+        "nan": 0,
+        "flipped": 0,
+        "stretch_violations": 0,
+        "order_violations": 0,
+        "cross_arm_violations": 0,
+        "unsorted_motions": 0,
+        "arm_order_0_motions": 0,
+        "passed": true,
+        "motions_checked": 31,
+        "motion_order_enforced": false,
+        "raw_unsorted_motions": 20,
+        "raw_dropped_curves": 1395,
+        "raw_arm_order_0_motions": 5,
+        "cross_arm_checked_frames": 0,
+        "min_edge_ratio": 0.84046,
+        "max_edge_ratio": 1.20324,
+        "partfoot_min_y_range": [
+          -1848.21,
+          -1735.47
+        ],
+        "kimono_decision_gate_triggered": false
+      },
+      "files_sha256": {
+        "moc3": "400334a1075ca70101a75ee87bffeab1ad3a0ff95f3ce9ec64210be1928f02b4",
+        "model3_json": "394de49dc06b53d3bb0838dcf6cb965a8169fb4ace314a76393e73073b98ee80",
+        "texture_00.png": "8103e3cf516ec0b75303141a3d6bb847f69ba4494ea09d75ffacf38984ba522d"
+      }
+    }
+  ],
+  "ports_untouched": {
+    "8790": true,
+    "18761": true
+  }
+}

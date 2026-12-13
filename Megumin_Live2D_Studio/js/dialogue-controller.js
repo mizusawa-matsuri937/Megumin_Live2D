@@ -562,6 +562,8 @@ export class DialogueController {
     onSegmentStart = null,
     onWarning = null,
     onMemoryProfileChange = null,
+    getCostumeState = null,
+    onCostumeAction = null,
     fetchImpl = null,
     subtitleFadeDelayMs = 3500,
     ttsErrorHoldMs = 1800,
@@ -587,6 +589,9 @@ export class DialogueController {
     this.onSegmentStart = onSegmentStart;
     this.onWarning = onWarning;
     this.onMemoryProfileChange = onMemoryProfileChange;
+    this.getCostumeState = typeof getCostumeState === 'function' ? getCostumeState : null;
+    this.onCostumeAction = typeof onCostumeAction === 'function' ? onCostumeAction : null;
+    this._lastCostumeAction = null;
     this._fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
 
     this.state = 'idle'; // 'idle' | 'thinking' | 'speaking' | 'error'
@@ -1088,6 +1093,46 @@ export class DialogueController {
     return { ...this._subtitle };
   }
 
+  getLastCostumeAction() {
+    return this._lastCostumeAction ? { ...this._lastCostumeAction } : null;
+  }
+
+  _buildChatRequestBody(text) {
+    const body = { message: text };
+    let rawState = null;
+    if (typeof this.getCostumeState === 'function') {
+      try {
+        rawState = this.getCostumeState();
+      } catch {
+        rawState = null;
+      }
+    } else if (this.stage && typeof this.stage.getCostumeState === 'function') {
+      try {
+        rawState = this.stage.getCostumeState();
+      } catch {
+        rawState = null;
+      }
+    }
+    if (
+      rawState &&
+      typeof rawState === 'object' &&
+      typeof rawState.outfit === 'string' &&
+      rawState.outfit.trim()
+    ) {
+      const outfit = rawState.outfit.trim();
+      const slots =
+        rawState.slots && typeof rawState.slots === 'object'
+          ? {
+              headgear: typeof rawState.slots.headgear === 'string' ? rawState.slots.headgear : 'none',
+              cape: typeof rawState.slots.cape === 'string' ? rawState.slots.cape : 'off',
+              eyepatch: typeof rawState.slots.eyepatch === 'string' ? rawState.slots.eyepatch : 'off',
+            }
+          : null;
+      body.costume_state = { outfit, slots };
+    }
+    return body;
+  }
+
   _emitState() {
     if (typeof this.onStateChange === 'function') {
       this.onStateChange(this.getState());
@@ -1573,6 +1618,7 @@ export class DialogueController {
     try {
       // 3. Default to POST /api/chat/stream NDJSON (auto-fallback to POST /api/chat on HTTP 404)
       const fetchFn = this._getFetch();
+      const reqBodyJson = JSON.stringify(this._buildChatRequestBody(text));
       let resp;
       let data = null;
 
@@ -1580,7 +1626,7 @@ export class DialogueController {
         resp = await fetchFn('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text }),
+          body: reqBodyJson,
           signal,
         });
         if (isStale()) return { ok: false, aborted: true };
@@ -1589,7 +1635,7 @@ export class DialogueController {
           resp = await fetchFn('/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: text }),
+            body: reqBodyJson,
             signal,
           });
           if (isStale()) return { ok: false, aborted: true };
@@ -1634,7 +1680,31 @@ export class DialogueController {
       let streamError = null;
       let doneMeta = null;
       let historyCommitted = false;
+      let costumeActionDispatched = false;
       let pendingPrefetchIdx = -1;
+
+      const dispatchCostumeActionOnce = (rawAction) => {
+        if (costumeActionDispatched || isStale()) return;
+        if (!rawAction || typeof rawAction !== 'object') return;
+        costumeActionDispatched = true;
+        this._lastCostumeAction = rawAction;
+        // R11 / AC10: NEVER call this.interrupt() when applying AI turn's own costume_action.
+        if (typeof this.onCostumeAction === 'function') {
+          try {
+            Promise.resolve(
+              this.onCostumeAction(rawAction, { fromAiTurn: true, turnId: myTurnId }),
+            ).catch((err) => {
+              if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                console.warn('[DialogueController] onCostumeAction error:', err);
+              }
+            });
+          } catch (err) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('[DialogueController] onCostumeAction sync error:', err);
+            }
+          }
+        }
+      };
       let directorResetDone = false;
       let streamWaiters = [];
       let readerPromise = Promise.resolve();
@@ -1915,6 +1985,9 @@ export class DialogueController {
         doneMeta = data;
         streamDone = true;
         commitTurnReplyOnce(data, segments);
+        if (data && data.costume_action && typeof data.costume_action === 'object') {
+          dispatchCostumeActionOnce(data.costume_action);
+        }
       } else {
         // Incremental NDJSON streaming reader (POST /api/chat/stream)
         const reader = resp.body.getReader();
@@ -1963,6 +2036,9 @@ export class DialogueController {
               }
               this.segmentCount = segments.length;
               commitTurnReplyOnce(ev, segments);
+            }
+            if (!ev.fallback && ev.costume_action && typeof ev.costume_action === 'object') {
+              dispatchCostumeActionOnce(ev.costume_action);
             }
             streamDone = true;
             wakeStreamWaiters();
@@ -2679,6 +2755,7 @@ export class DialogueController {
         fallback: false,
         retried: Boolean(doneMeta && doneMeta.retried),
         segments,
+        costume_action: (doneMeta && doneMeta.costume_action) || null,
       };
     } finally {
       if (typeof detachStreamAbortWake === 'function') {

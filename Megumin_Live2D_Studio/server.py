@@ -8,6 +8,7 @@ plus Studio frontend assets on a single origin (default http://127.0.0.1:8790/).
 
 import argparse
 import atexit
+import copy
 import http.client
 import json
 import os
@@ -29,7 +30,22 @@ if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
 import memory_store
-from llm_client import LLMClientError, StatelessLLMClient, redact_secrets
+from llm_client import (
+    DEFAULT_STANDARD_SLOTS_PY,
+    LLMClientError,
+    StatelessLLMClient,
+    VALID_11_OUTFITS,
+    VALID_5_VFX_PRESETS,
+    detect_autonomous_costume_context,
+    detect_user_costume_request,
+    is_autonomous_costume_ready,
+    is_costume_inquiry,
+    is_costume_persistence_followup,
+    normalize_costume_state_py,
+    plan_slot_transition_py,
+    redact_secrets,
+    validate_and_normalize_costume_action,
+)
 from memory_store import MemoryStore, SQLiteMemoryStore
 
 try:
@@ -39,10 +55,10 @@ except ImportError:
 
 WORKSPACE_DIR = os.path.dirname(STUDIO_DIR)
 PLAYGROUND_DIR = os.path.join(WORKSPACE_DIR, "Megumin_Live_Playground")
+CLASSIFIED_MEGUMIN_DIR = os.path.join(WORKSPACE_DIR, "classified", "Megumin")
+CLASSIFIED_MEGUMIN_DIR_REAL = os.path.realpath(CLASSIFIED_MEGUMIN_DIR)
 MODEL_DIR = os.path.join(
-    WORKSPACE_DIR,
-    "classified",
-    "Megumin",
+    CLASSIFIED_MEGUMIN_DIR,
     "02_Casual_Seasonal",
     "Megumin_School_Outfit",
 )
@@ -56,6 +72,7 @@ MOTION_LABELS = {
     "00_Happy_01": "开心 01",
     "00_Happy_02": "开心 02",
     "00_Excite_01": "兴奋激动",
+    "00_Excite_02": "兽耳兴奋亮相",
     "00_Pride_01": "骄傲得意",
     "00_Appeal_01": "展示自我",
     "00_Skill_01": "爆炎咏唱 01",
@@ -71,6 +88,7 @@ MOTION_LABELS = {
     "00_Puzzle_01": "困惑歪头",
     "00_Serious_01": "认真严肃",
     "00_Upset_01": "慌张动摇",
+    "102_めぐみん": "星夜眨眼定格",
     "20_Expression_Smile_01": "微笑",
     "20_Expression_Shame_01": "害羞",
     "20_Expression_Serious_01": "认真",
@@ -81,6 +99,382 @@ MOTION_LABELS = {
     "20_Expression_Upset_01": "慌张冷汗",
     "20_Expression_Eye_01": "红瞳发光",
 }
+
+ALLOWED_MODEL_ASSET_SUFFIXES = (
+    ".moc3",
+    ".model3.json",
+    ".physics3.json",
+    ".motion3.json",
+    ".png",
+)
+
+NATIVE5_CARRIER_IDS = frozenset(
+    {
+        "Megumin_Pajamas",
+        "Megumin_Cafe_Worker",
+        "Megumin_Evening_Dress_Star_Show",
+        "Megumin_Legendary_Adventurer",
+        "Megumin_Maid_Matching_Pose",
+    }
+)
+
+ARM_ORDER_05_FIXES = {
+    "00_Doubt_01.motion3.json": ("PARAM_ARM_L_ORDER",),
+    "00_Happy_01.motion3.json": ("PARAM_ARM_L_ORDER",),
+    "00_Puzzle_01.motion3.json": ("PARAM_ARM_R_ORDER", "PARAM_ARM_L_ORDER"),
+    "00_Upset_01.motion3.json": ("PARAM_ARM_R_ORDER",),
+    "00_Wait_01.motion3.json": ("PARAM_ARM_L_ORDER",),
+}
+
+TARGET_RANK = {"Model": 0, "Parameter": 1, "PartOpacity": 2}
+MAID_ARTMESH240_OFFSET = 0x14E1C
+
+VFX_PRESETS = (
+    {"id": "crimson_magic_circle", "label": "红魔爆炎魔法阵", "duration_ms": 900, "swap_peak_ms": 350},
+    {"id": "starry_smoke", "label": "星光魔力烟雾", "duration_ms": 900, "swap_peak_ms": 350},
+    {"id": "flame_burst", "label": "深红烈焰迸发", "duration_ms": 880, "swap_peak_ms": 340},
+    {"id": "petal_swirl", "label": "绯樱花瓣旋风", "duration_ms": 920, "swap_peak_ms": 360},
+    {"id": "none", "label": "无特效瞬切", "duration_ms": 0, "swap_peak_ms": 0},
+)
+
+COSTUME_OUTFITS = (
+    {
+        "id": "standard",
+        "name": "红魔冒险者常服",
+        "category": "01_Standard_Variants",
+        "category_label": "常服与配饰衍生",
+        "summary": "红魔族标志性绯红短裙冒险装（右腿白绷带、左腿深灰紫长袜与暖橙棕皮靴），支持魔导帽/兽耳、披风与封印眼罩自由穿脱。",
+        "supports_slots": True,
+        "default_carrier": "Megumin_No_Hat_or_Cape",
+        "carriers": [
+            "Megumin_No_Hat_or_Cape",
+            "Megumin_Standard",
+            "Megumin_Standard_Eyepatch",
+            "Megumin_Standard_BeastEars_Variant",
+        ],
+        "debut_motion": "00_Appeal_01",
+        "exclusive_motions": ["00_Excite_02"],
+    },
+    {
+        "id": "school_outfit",
+        "name": "红魔之里校服",
+        "category": "02_Casual_Seasonal",
+        "category_label": "日常与季节",
+        "summary": "红魔之里魔法学园制服配深红披风、胸前蝴蝶结与爆炎长筒皮靴。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_School_Outfit",
+        "carriers": ["Megumin_School_Outfit"],
+        "debut_motion": "00_Pride_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "winter_outfit",
+        "name": "冬日白斗篷雪地靴装",
+        "category": "02_Casual_Seasonal",
+        "category_label": "日常与季节",
+        "summary": "纯白毛边保暖冬装斗篷配暗红内搭与雪地靴，适合严寒与雪天出门。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Winter_Outfit",
+        "carriers": ["Megumin_Winter_Outfit"],
+        "debut_motion": "00_Happy_02",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "swimsuit",
+        "name": "夏日荷叶边泳装",
+        "category": "02_Casual_Seasonal",
+        "category_label": "日常与季节",
+        "summary": "红白撞色荷叶边蝴蝶结夏日泳装配赤脚造型，清凉活泼略带害羞。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Swimsuit",
+        "carriers": ["Megumin_Swimsuit"],
+        "debut_motion": "00_Shame_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "bath",
+        "name": "温泉浴巾装",
+        "category": "02_Casual_Seasonal",
+        "category_label": "日常与季节",
+        "summary": "刚出浴的轻柔白色温泉浴巾配赤脚造型，带着淡淡热气与不好意思。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Bath",
+        "carriers": ["Megumin_Bath"],
+        "debut_motion": "00_Shame_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "pajamas",
+        "name": "居家宽松睡衣",
+        "category": "02_Casual_Seasonal",
+        "category_label": "日常与季节",
+        "summary": "柔软舒适的宽松居家睡衣与浅色系领口，适合深夜闲聊与入睡前放松。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Pajamas",
+        "carriers": ["Megumin_Pajamas"],
+        "debut_motion": "00_Happy_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "cafe_worker",
+        "name": "咖啡厅侍者制服",
+        "category": "03_Event_Limited",
+        "category_label": "活动与限定",
+        "summary": "头戴蝴蝶结发带、系着白色围裙与荷叶裙摆的咖啡厅打工侍者制服。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Cafe_Worker",
+        "carriers": ["Megumin_Cafe_Worker"],
+        "debut_motion": "00_Appeal_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "evening_dress",
+        "name": "星夜舞台晚礼服",
+        "category": "03_Event_Limited",
+        "category_label": "活动与限定",
+        "summary": "配羽饰发饰与三层华丽长裙摆的星夜舞台晚礼服，解锁专属星夜眨眼红瞳定格动作。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Evening_Dress_Star_Show",
+        "carriers": ["Megumin_Evening_Dress_Star_Show"],
+        "debut_motion": "102_めぐみん",
+        "exclusive_motions": ["102_めぐみん"],
+    },
+    {
+        "id": "legendary_adventurer",
+        "name": "传说大魔法师盛装",
+        "category": "03_Event_Limited",
+        "category_label": "活动与限定",
+        "summary": "高耸尖顶大魔导帽、华丽大法袍与项链指环加持的传说级大魔法师盛装。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Legendary_Adventurer",
+        "carriers": ["Megumin_Legendary_Adventurer"],
+        "debut_motion": "00_Skill_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "maid",
+        "name": "红魔哥特女仆装",
+        "category": "03_Event_Limited",
+        "category_label": "活动与限定",
+        "summary": "蕾丝发带头饰、黑白哥特荷叶围裙与多层裙边的红魔风女仆装。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_Maid_Matching_Pose",
+        "carriers": ["Megumin_Maid_Matching_Pose"],
+        "debut_motion": "00_Shame_01",
+        "exclusive_motions": [],
+    },
+    {
+        "id": "new_year_kimono",
+        "name": "新年振袖行灯袴和服",
+        "category": "03_Event_Limited",
+        "category_label": "活动与限定",
+        "summary": "椿花流苏发饰、华美二尺宽袖振袖、行灯袴与白足袋草履的新年贺正和服。",
+        "supports_slots": False,
+        "default_carrier": "Megumin_New_Year_Kimono",
+        "carriers": ["Megumin_New_Year_Kimono"],
+        "debut_motion": "00_Happy_02",
+        "exclusive_motions": [],
+    },
+)
+
+
+def _carrier_entry(
+    carrier_id,
+    outfit_id,
+    category,
+    name,
+    model3_filename,
+    min_y_default,
+    floor_align_dy,
+    debut_motion,
+    motions_count=19,
+    exclusive_motions=(),
+):
+    return {
+        "id": carrier_id,
+        "outfit_id": outfit_id,
+        "category": category,
+        "name": name,
+        "model3_filename": model3_filename,
+        "model_url": f"/models/{carrier_id}/" + urllib.parse.quote(model3_filename, safe="()_-."),
+        "min_y_default": float(min_y_default),
+        "floor_align_dy": float(floor_align_dy),
+        "head_center_y": 1492.63,
+        "waist_y": 100.0,
+        "debut_motion": debut_motion,
+        "motions_count": int(motions_count),
+        "expressions_count": 9,
+        "exclusive_motions": list(exclusive_motions),
+    }
+
+
+COSTUME_CARRIERS_BY_ID = {
+    "Megumin_No_Hat_or_Cape": _carrier_entry(
+        "Megumin_No_Hat_or_Cape",
+        "standard",
+        "01_Standard_Variants",
+        "惠惠 · 红魔常服（无帽无披风基底）",
+        "Megumin (Unknown).model3.json",
+        -1797.62,
+        -0.38,
+        "00_Appeal_01",
+    ),
+    "Megumin_Standard": _carrier_entry(
+        "Megumin_Standard",
+        "standard",
+        "01_Standard_Variants",
+        "惠惠 · 红魔冒险者常服",
+        "Megumin (Standard).model3.json",
+        -1797.62,
+        -0.38,
+        "00_Appeal_01",
+    ),
+    "Megumin_Standard_Eyepatch": _carrier_entry(
+        "Megumin_Standard_Eyepatch",
+        "standard",
+        "01_Standard_Variants",
+        "惠惠 · 红魔常服（封印眼罩）",
+        "Megumin (Unknown).model3.json",
+        -1797.62,
+        -0.38,
+        "00_Pride_01",
+    ),
+    "Megumin_Standard_BeastEars_Variant": _carrier_entry(
+        "Megumin_Standard_BeastEars_Variant",
+        "standard",
+        "01_Standard_Variants",
+        "惠惠 · 红魔常服（灵动兽耳）",
+        "Megumin (Unknown).model3.json",
+        -1797.62,
+        -0.38,
+        "00_Excite_02",
+        motions_count=20,
+        exclusive_motions=("00_Excite_02",),
+    ),
+    "Megumin_School_Outfit": _carrier_entry(
+        "Megumin_School_Outfit",
+        "school_outfit",
+        "02_Casual_Seasonal",
+        "惠惠 · 红魔校服（爆炎皮靴版）",
+        "Megumin (Explosive Devotion).model3.json",
+        -1797.62,
+        -0.38,
+        "00_Pride_01",
+    ),
+    "Megumin_Winter_Outfit": _carrier_entry(
+        "Megumin_Winter_Outfit",
+        "winter_outfit",
+        "02_Casual_Seasonal",
+        "惠惠 · 冬日白斗篷雪地靴装",
+        "Megumin (Winter Layers).model3.json",
+        -1800.15,
+        2.15,
+        "00_Happy_02",
+    ),
+    "Megumin_Swimsuit": _carrier_entry(
+        "Megumin_Swimsuit",
+        "swimsuit",
+        "02_Casual_Seasonal",
+        "惠惠 · 夏日荷叶边泳装",
+        "Megumin (Beachgoer).model3.json",
+        -1801.68,
+        3.68,
+        "00_Shame_01",
+    ),
+    "Megumin_Bath": _carrier_entry(
+        "Megumin_Bath",
+        "bath",
+        "02_Casual_Seasonal",
+        "惠惠 · 温泉浴巾装",
+        "Megumin (Squeaky Clean).model3.json",
+        -1801.66,
+        3.66,
+        "00_Shame_01",
+    ),
+    "Megumin_Pajamas": _carrier_entry(
+        "Megumin_Pajamas",
+        "pajamas",
+        "02_Casual_Seasonal",
+        "惠惠 · 居家宽松睡衣",
+        "Megumin (Pajama Party).model3.json",
+        -1793.49,
+        -4.51,
+        "00_Happy_01",
+    ),
+    "Megumin_Cafe_Worker": _carrier_entry(
+        "Megumin_Cafe_Worker",
+        "cafe_worker",
+        "03_Event_Limited",
+        "惠惠 · 咖啡厅侍者制服",
+        "Megumi, a cafe worker..model3.json",
+        -1773.09,
+        -24.91,
+        "00_Appeal_01",
+    ),
+    "Megumin_Evening_Dress_Star_Show": _carrier_entry(
+        "Megumin_Evening_Dress_Star_Show",
+        "evening_dress",
+        "03_Event_Limited",
+        "惠惠 · 星夜舞台晚礼服",
+        "Megumi is the star of tonight's show..model3.json",
+        -1779.29,
+        -18.71,
+        "102_めぐみん",
+        motions_count=20,
+        exclusive_motions=("102_めぐみん",),
+    ),
+    "Megumin_Legendary_Adventurer": _carrier_entry(
+        "Megumin_Legendary_Adventurer",
+        "legendary_adventurer",
+        "03_Event_Limited",
+        "惠惠 · 传说大魔法师盛装",
+        "Megumi, the legendary adventurer..model3.json",
+        -1764.92,
+        -33.08,
+        "00_Skill_01",
+    ),
+    "Megumin_Maid_Matching_Pose": _carrier_entry(
+        "Megumin_Maid_Matching_Pose",
+        "maid",
+        "03_Event_Limited",
+        "惠惠 · 红魔哥特女仆装",
+        "Matching pose] Megumi.model3.json",
+        -1786.18,
+        -11.82,
+        "00_Shame_01",
+    ),
+    "Megumin_New_Year_Kimono": _carrier_entry(
+        "Megumin_New_Year_Kimono",
+        "new_year_kimono",
+        "03_Event_Limited",
+        "惠惠 · 新年振袖行灯袴和服",
+        "New Year's card game] Megumi.model3.json",
+        -1787.20,
+        -10.80,
+        "00_Happy_02",
+    ),
+}
+
+COSTUME_OUTFITS_BY_ID = {o["id"]: o for o in COSTUME_OUTFITS}
+
+CARRIER_DIRS_REAL = {
+    cid: os.path.realpath(os.path.join(CLASSIFIED_MEGUMIN_DIR, meta["category"], cid))
+    for cid, meta in COSTUME_CARRIERS_BY_ID.items()
+}
+
+COSTUME_CATALOG = {
+    "ok": True,
+    "default_outfit": "school_outfit",
+    "standard_default_slots": dict(DEFAULT_STANDARD_SLOTS_PY),
+    "vfx_presets": [dict(v) for v in VFX_PRESETS],
+    "outfits": [copy.deepcopy(o) for o in COSTUME_OUTFITS],
+    "carriers": {cid: copy.deepcopy(meta) for cid, meta in COSTUME_CARRIERS_BY_ID.items()},
+}
+
+
+def build_costumes_catalog_payload():
+    """Return a deep copy of the read-only 11-outfit -> 14-carrier catalog for GET /api/costumes."""
+    return copy.deepcopy(COSTUME_CATALOG)
 
 EXPRESSION_ORDER = [
     "20_Expression_Smile_01",
@@ -296,9 +690,111 @@ def extract_expression_snapshot(motion_data):
     return params
 
 
-def build_model_metadata():
-    """Read Megumin_School_Outfit model3.json & motions and return Studio contract JSON."""
-    m3_path = os.path.join(MODEL_DIR, MODEL3_FILENAME)
+def resolve_carrier_asset_safe(carrier_dir_real, raw_rel_path):
+    """Resolve carrier asset safely while allowing legitimate '..model3.json' filenames."""
+    if not raw_rel_path or "\x00" in raw_rel_path or "%00" in raw_rel_path.lower():
+        return None
+    dec1 = urllib.parse.unquote(raw_rel_path)
+    dec2 = urllib.parse.unquote(dec1)
+    for candidate_rel in (raw_rel_path, dec1, dec2):
+        if "\x00" in candidate_rel or "\\" in candidate_rel or candidate_rel.startswith("/"):
+            return None
+        parts = candidate_rel.split("/")
+        for seg in parts:
+            if seg in ("", ".", "..") or seg.startswith(".") or seg.lower().endswith(".bak"):
+                return None
+    lower_dec = dec1.lower()
+    if not lower_dec.endswith(ALLOWED_MODEL_ASSET_SUFFIXES):
+        return None
+    full_real = os.path.realpath(os.path.join(carrier_dir_real, dec1))
+    prefix = carrier_dir_real if carrier_dir_real.endswith(os.sep) else carrier_dir_real + os.sep
+    if not full_real.startswith(prefix) or not os.path.isfile(full_real):
+        return None
+    return full_real
+
+
+def normalize_native5_motion_in_memory(doc, filename):
+    """Sort Curves (Model -> Parameter -> PartOpacity) and lift 5 resting-arm orders to >=0.5 in memory."""
+    curves = list(doc.get("Curves") or [])
+    curves.sort(key=lambda c: TARGET_RANK.get(c.get("Target", ""), 99))
+    req_arms = ARM_ORDER_05_FIXES.get(filename, ())
+    for c in curves:
+        if c.get("Target") == "Parameter" and c.get("Id") in req_arms:
+            segs = list(c.get("Segments") or [])
+            if len(segs) >= 2:
+                segs[1] = max(0.5, float(segs[1]))
+                i = 2
+                while i < len(segs):
+                    st = segs[i]
+                    if st in (0, 2, 3) and i + 2 < len(segs):
+                        segs[i + 2] = max(0.5, float(segs[i + 2]))
+                        i += 3
+                    elif st == 1 and i + 6 < len(segs):
+                        for off in (2, 4, 6):
+                            segs[i + off] = max(0.5, float(segs[i + off]))
+                        i += 7
+                    else:
+                        break
+                c["Segments"] = segs
+    doc["Curves"] = curves
+    return doc
+
+
+def patch_maid_moc3_in_memory(raw_bytes):
+    """Lift Maid ArtMesh240 kf1 drawOrder 710.0 -> 810.0 in memory without touching classified/ on disk."""
+    if len(raw_bytes) >= MAID_ARTMESH240_OFFSET + 4:
+        cur = struct.unpack_from("<f", raw_bytes, MAID_ARTMESH240_OFFSET)[0]
+        if abs(cur - 710.0) < 1e-4:
+            buf = bytearray(raw_bytes)
+            struct.pack_into("<f", buf, MAID_ARTMESH240_OFFSET, 810.0)
+            return bytes(buf)
+    return raw_bytes
+
+
+def build_model_metadata(costume_id=None, carrier_id=None):
+    """Read Live2D model3.json & motions.
+
+    When called with no arguments (legacy contract), returns Megumin_School_Outfit with legacy
+    `/models/Megumin%20(Explosive%20Devotion).model3.json` modelUrl (19 motions x 9 expressions).
+    When costume_id and/or carrier_id are specified, strictly validates whitelist & outfit-carrier
+    relationship and returns carrier-scoped `/models/<carrierId>/<encoded_model3>` metadata.
+    """
+    is_legacy = costume_id is None and carrier_id is None
+    if is_legacy:
+        resolved_carrier_id = "Megumin_School_Outfit"
+        resolved_outfit_id = "school_outfit"
+        carrier_meta = COSTUME_CARRIERS_BY_ID[resolved_carrier_id]
+        model_dir = MODEL_DIR
+        model3_filename = MODEL3_FILENAME
+        model_url = "/models/" + urllib.parse.quote(MODEL3_FILENAME, safe="()_-.")
+    else:
+        norm_costume = costume_id.strip() if isinstance(costume_id, str) else None
+        norm_carrier = carrier_id.strip() if isinstance(carrier_id, str) else None
+        if norm_costume is not None and norm_costume not in COSTUME_OUTFITS_BY_ID:
+            raise KeyError(f"unknown costume: {norm_costume!r}")
+        if norm_carrier is not None and norm_carrier not in COSTUME_CARRIERS_BY_ID:
+            raise KeyError(f"unknown carrier: {norm_carrier!r}")
+        if norm_costume is not None and norm_carrier is not None:
+            if COSTUME_CARRIERS_BY_ID[norm_carrier]["outfit_id"] != norm_costume:
+                raise ValueError(
+                    f"carrier {norm_carrier!r} does not belong to costume {norm_costume!r}"
+                )
+            resolved_outfit_id = norm_costume
+            resolved_carrier_id = norm_carrier
+        elif norm_carrier is not None:
+            resolved_carrier_id = norm_carrier
+            resolved_outfit_id = COSTUME_CARRIERS_BY_ID[norm_carrier]["outfit_id"]
+        else:
+            assert norm_costume is not None
+            resolved_outfit_id = norm_costume
+            resolved_carrier_id = COSTUME_OUTFITS_BY_ID[norm_costume]["default_carrier"]
+
+        carrier_meta = COSTUME_CARRIERS_BY_ID[resolved_carrier_id]
+        model_dir = CARRIER_DIRS_REAL[resolved_carrier_id]
+        model3_filename = carrier_meta["model3_filename"]
+        model_url = carrier_meta["model_url"]
+
+    m3_path = os.path.join(model_dir, model3_filename)
     with open(m3_path, "r", encoding="utf-8") as f:
         m3 = json.load(f)
 
@@ -315,7 +811,7 @@ def build_model_metadata():
         stem = os.path.basename(mf).replace(".motion3.json", "")
         if stem.startswith("bound"):
             continue
-        full_mf = os.path.join(MODEL_DIR, mf)
+        full_mf = os.path.join(model_dir, mf)
         if not os.path.isfile(full_mf):
             continue
 
@@ -360,12 +856,19 @@ def build_model_metadata():
     expressions.sort(key=lambda e: (exp_rank.get(e["name"], 999), e["index"]))
 
     return {
-        "id": "Megumin_School_Outfit",
-        "name": "惠惠 · 红魔校服（爆炎皮靴版）",
-        "modelUrl": "/models/" + urllib.parse.quote(MODEL3_FILENAME, safe="()_-."),
+        "id": resolved_carrier_id,
+        "name": carrier_meta["name"],
+        "modelUrl": model_url,
         "idleMotion": "00_Wait_01",
         "motions": motions,
         "expressions": expressions,
+        "outfitId": resolved_outfit_id,
+        "min_y_default": carrier_meta["min_y_default"],
+        "floor_align_dy": carrier_meta["floor_align_dy"],
+        "head_center_y": carrier_meta["head_center_y"],
+        "waist_y": carrier_meta["waist_y"],
+        "debut_motion": carrier_meta["debut_motion"],
+        "exclusive_motions": list(carrier_meta["exclusive_motions"]),
     }
 
 
@@ -435,6 +938,111 @@ DEFAULT_LLM_CLIENT = StatelessLLMClient()
 DEFAULT_CHAT_STATE = {"epoch": 0, "memory_clear_epoch": 0}
 
 
+def _new_costume_ledger():
+    return {
+        "turn_seq": 0,
+        "last_change_turn": -1,
+        "last_change_outfit": "",
+        "last_change_slots": None,
+        "last_change_trigger": "",
+        "last_change_compliance": "",
+        "last_auto_ts": 0.0,
+        "last_auto_turn": -999,
+        "last_refusal_active": False,
+        "last_requested_target": None,
+        "last_refusal_turn": -1,
+    }
+
+
+def _reset_costume_ledger(ledger):
+    if isinstance(ledger, dict):
+        ledger.clear()
+        ledger.update(_new_costume_ledger())
+
+
+DEFAULT_COSTUME_LEDGER = _new_costume_ledger()
+
+
+def _format_standard_slots_zh(slots):
+    s = slots if isinstance(slots, dict) else DEFAULT_STANDARD_SLOTS_PY
+    hg_map = {
+        "none": "未戴头饰（裸基底头发）",
+        "wizard_hat": "戴着标志性红魔导帽",
+        "beast_ears": "戴着灵动兽耳",
+    }
+    hg = hg_map.get(str(s.get("headgear", "none")), "未戴头饰")
+    cp = "披着红魔冒险者披风" if s.get("cape") == "on" else "未穿披风"
+    ep = "戴着左眼封印眼罩" if s.get("eyepatch") == "on" else "未戴眼罩"
+    return f"头饰={hg}；披风={cp}；眼罩={ep}"
+
+
+def _build_costume_dynamic_context(
+    costume_state,
+    ledger_snap,
+    explicit_req,
+    must_comply_now,
+    effective_target,
+    auto_ctx,
+    auto_ready,
+):
+    """Build [当前装扮状态与换装协议] block for dynamic_context (keeps messages[0] prefix cache intact)."""
+    outfit_id = costume_state["outfit"]
+    outfit_meta = COSTUME_OUTFITS_BY_ID.get(outfit_id, COSTUME_OUTFITS_BY_ID["school_outfit"])
+    lines = [
+        "[当前装扮状态与换装协议]",
+        f"当前穿着：{outfit_meta['name']}（outfit={outfit_id}）。外观细节：{outfit_meta['summary']}",
+    ]
+    if outfit_id == "standard":
+        lines.append(
+            f"常服三槽当前穿戴：{_format_standard_slots_zh(costume_state.get('slots'))}。"
+            "（注意：wizard_hat 与 beast_ears 互斥，不可直接单步跳变，须先经 none 过渡。）"
+        )
+
+    catalog_brief = "、".join(f"{o['id']}={o['name']}" for o in COSTUME_OUTFITS)
+    lines.append(f"合法11套主服装目录：{catalog_brief}。")
+    lines.append(
+        "常服3槽合法枚举：headgear(none|wizard_hat|beast_ears)、cape(off|on)、eyepatch(off|on)。"
+    )
+
+    last_chg_turn = int(ledger_snap.get("last_change_turn", -1))
+    cur_turn_seq = int(ledger_snap.get("turn_seq", 0)) + 1
+    if last_chg_turn >= 0 and ledger_snap.get("last_change_outfit"):
+        chg_id = str(ledger_snap["last_change_outfit"])
+        chg_name = COSTUME_OUTFITS_BY_ID.get(chg_id, {}).get("name", chg_id)
+        turns_ago = max(1, cur_turn_seq - last_chg_turn)
+        trig_zh = "自主换装" if ledger_snap.get("last_change_trigger") == "autonomous" else "应用户要求"
+        comp = ledger_snap.get("last_change_compliance") or "comply_shy"
+        lines.append(f"最近换装记录：{turns_ago}轮前{trig_zh}换为「{chg_name}」({comp})。")
+
+    if must_comply_now and effective_target is not None:
+        tgt_summary = effective_target.get("summary") or effective_target.get("outfit")
+        lines.append(
+            f"【连续换装请求强制妥协】上一轮你已嘴硬推脱过一次，本轮用户再次坚持要求换装（目标：{tgt_summary}，outfit=\"{effective_target.get('outfit')}\"），"
+            "必须 100% 害羞/嘴硬妥协照换，在顶层输出匹配的 costume_action（trigger=\"user_request\"，compliance=\"comply_tsundere\"），严禁连续拒绝！"
+        )
+    elif explicit_req is not None:
+        tgt_summary = explicit_req.get("summary") or explicit_req.get("outfit")
+        lines.append(
+            f"【明确换装请求】用户明确请求换装/调整配饰（目标：{tgt_summary}，outfit=\"{explicit_req.get('outfit')}\"）。"
+            "请以 90%–100% 概率害羞慌张（shy+flustered）或嘴硬死撑（shy/proud+bluff）照换，并在顶层输出对应 costume_action（trigger=\"user_request\"）。"
+        )
+    elif auto_ready:
+        if auto_ctx is not None:
+            lines.append(
+                f"【情境自主换装许可】当前话题契合「{auto_ctx['scene']}」，且冷却已就绪；"
+                f"你可顺势主动换上「{auto_ctx['summary']}」（outfit=\"{auto_ctx['outfit']}\"，trigger=\"autonomous\"，compliance=\"autonomous_context\"）。"
+            )
+        else:
+            lines.append(
+                "【情境自主换装状态】自主换装冷却已就绪；仅当话题强烈契合某套特定服装（海边/温泉/新年参拜/深夜入睡/雪天/晚宴）时才可自主输出 trigger=\"autonomous\" 的 costume_action，普通闲聊切勿随意换装。"
+            )
+    else:
+        lines.append(
+            "【自主换装冷却中】距上次自主换装未满 10 分钟或不足 3 轮，非用户明确要求不得输出 trigger=\"autonomous\" 的 costume_action。"
+        )
+    return "\n".join(lines)
+
+
 class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -464,6 +1072,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.chat_lock = threading.Lock()
         self.chat_epoch = 0
         self.memory_clear_epoch = 0
+        self._costume_ledger = _new_costume_ledger()
         self._extraction_cond = threading.Condition()
         self._pending_extractions = 0
 
@@ -517,6 +1126,8 @@ class StudioHandler(BaseHTTPRequestHandler):
     keep_alive_max = 100
 
     def setup(self):
+        if self.timeout is not None and not hasattr(self.request, "settimeout"):
+            self.timeout = None
         super().setup()
         self._requests_handled = 0
         _try_set_tcp_nodelay(getattr(self, "connection", None))
@@ -567,6 +1178,11 @@ class StudioHandler(BaseHTTPRequestHandler):
         srv = getattr(self, "server", None)
         store = getattr(srv, "memory_store", None) if srv is not None else None
         return store if isinstance(store, MemoryStore) else DEFAULT_MEMORY_STORE
+
+    def _get_costume_ledger(self):
+        srv = getattr(self, "server", None)
+        ledger = getattr(srv, "_costume_ledger", None) if srv is not None else None
+        return ledger if isinstance(ledger, dict) else DEFAULT_COSTUME_LEDGER
 
     def _get_chat_lock(self):
         srv = getattr(self, "server", None)
@@ -768,6 +1384,115 @@ class StudioHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _send_bytes(self, data, ctype, extra_headers=None, head_only=False):
+        total = len(data)
+        range_hdr = self.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes=") and total > 0:
+            try:
+                spec = range_hdr[len("bytes=") :].split(",")[0].strip()
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+                start = max(0, min(start, total - 1))
+                end = max(start, min(end, total - 1))
+                chunk = data[start : end + 1] if not head_only else b""
+                length = end - start + 1
+                self.send_response(206)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Cache-Control", "no-store")
+                self._send_cors_headers()
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
+                self.send_header("Content-Length", str(length))
+                self._send_connection_header(force_close=False)
+                self.end_headers()
+                if not head_only:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                return
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception:
+                pass
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self._send_cors_headers()
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
+            self.send_header("Content-Length", str(total))
+            self._send_connection_header(force_close=False)
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(data)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _serve_model_asset(self, path, head_only=False):
+        """Serve /models/<carrierId>/<rel>, alias /model/<carrierId>/<rel>, or legacy /models/<rel>."""
+        carrier_id = None
+        if path.startswith("/model/"):
+            rest = path[len("/model/") :]
+            if "/" not in rest:
+                self._send_json(404, {"error": "model asset not found"}, head_only=head_only)
+                return
+            first_seg, rel_path = rest.split("/", 1)
+            if first_seg not in COSTUME_CARRIERS_BY_ID:
+                self._send_json(404, {"error": "model asset not found"}, head_only=head_only)
+                return
+            carrier_id = first_seg
+        else:
+            rest = path[len("/models/") :]
+            if "/" in rest:
+                first_seg, tail = rest.split("/", 1)
+                if first_seg in COSTUME_CARRIERS_BY_ID:
+                    carrier_id = first_seg
+                    rel_path = tail
+                else:
+                    rel_path = rest
+            else:
+                rel_path = rest
+
+        base_dir_real = CARRIER_DIRS_REAL[carrier_id] if carrier_id is not None else MODEL_DIR_REAL
+        fpath = resolve_carrier_asset_safe(base_dir_real, rel_path)
+        if not fpath:
+            self._send_json(404, {"error": "model asset not found"}, head_only=head_only)
+            return
+
+        # In-memory only normalization for disk-readonly Native-5 carriers (zero disk writes to classified/)
+        if carrier_id in NATIVE5_CARRIER_IDS:
+            lower_fp = fpath.lower()
+            if lower_fp.endswith(".motion3.json"):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        doc = json.load(f)
+                    norm_doc = normalize_native5_motion_in_memory(doc, os.path.basename(fpath))
+                    data = json.dumps(norm_doc, ensure_ascii=False).encode("utf-8")
+                    self._send_bytes(data, "application/json; charset=utf-8", head_only=head_only)
+                    return
+                except Exception:
+                    self._send_file(fpath, head_only=head_only)
+                    return
+            if carrier_id == "Megumin_Maid_Matching_Pose" and lower_fp.endswith(".moc3"):
+                try:
+                    with open(fpath, "rb") as f:
+                        raw_bytes = f.read()
+                    patched = patch_maid_moc3_in_memory(raw_bytes)
+                    self._send_bytes(patched, "application/octet-stream", head_only=head_only)
+                    return
+                except Exception:
+                    self._send_file(fpath, head_only=head_only)
+                    return
+
+        self._send_file(fpath, head_only=head_only)
+
     def do_OPTIONS(self):
         self.send_response(204)
         self._send_cors_headers()
@@ -816,6 +1541,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._bump_chat_epoch()
                 if effective_scope == "all":
                     self._bump_memory_clear_epoch()
+                _reset_costume_ledger(self._get_costume_ledger())
                 clear_res = store.clear_by_scope(effective_scope)
             self._send_json(200, clear_res)
             return
@@ -873,10 +1599,57 @@ class StudioHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/costumes":
+            self._send_json(200, build_costumes_catalog_payload(), head_only=head_only)
+            return
+
         if path == "/api/model":
+            qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            has_costume = "costume" in qs
+            has_carrier = "carrier" in qs
+            if not has_costume and not has_carrier:
+                try:
+                    meta = build_model_metadata()
+                    self._send_json(200, meta, head_only=head_only)
+                except Exception as e:
+                    self._send_json(
+                        500,
+                        {"error": f"failed to load model metadata: {redact_secrets(str(e))}"},
+                        head_only=head_only,
+                    )
+                return
+
+            req_costume = None
+            req_carrier = None
+            if has_costume:
+                vals = qs.get("costume") or []
+                if len(vals) != 1 or not vals[0].strip():
+                    self._send_json(
+                        404,
+                        {"ok": False, "error": "invalid or unknown costume"},
+                        head_only=head_only,
+                    )
+                    return
+                req_costume = vals[0].strip()
+            if has_carrier:
+                vals = qs.get("carrier") or []
+                if len(vals) != 1 or not vals[0].strip():
+                    self._send_json(
+                        404,
+                        {"ok": False, "error": "invalid or unknown carrier"},
+                        head_only=head_only,
+                    )
+                    return
+                req_carrier = vals[0].strip()
             try:
-                meta = build_model_metadata()
+                meta = build_model_metadata(costume_id=req_costume, carrier_id=req_carrier)
                 self._send_json(200, meta, head_only=head_only)
+            except (KeyError, ValueError) as e:
+                self._send_json(
+                    404,
+                    {"ok": False, "error": str(e)},
+                    head_only=head_only,
+                )
             except Exception as e:
                 self._send_json(
                     500,
@@ -885,12 +1658,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 )
             return
 
-        if path.startswith("/models/"):
-            fpath = resolve_safe_file(MODEL_DIR_REAL, path[len("/models/") :])
-            if fpath:
-                self._send_file(fpath, head_only=head_only)
-            else:
-                self._send_json(404, {"error": "model asset not found"}, head_only=head_only)
+        if path.startswith("/models/") or path.startswith("/model/"):
+            self._serve_model_asset(path, head_only=head_only)
             return
 
         if path == "/api/demo_sample":
@@ -1249,14 +2018,22 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if len(user_msg) > MAX_CHAT_MESSAGE_CHARS:
             user_msg = user_msg[:MAX_CHAT_MESSAGE_CHARS]
-        return user_msg
+        has_costume_state = "costume_state" in req_obj
+        costume_state = normalize_costume_state_py(req_obj.get("costume_state"))
+        return user_msg, costume_state, has_costume_state
 
-    def _prepare_chat_turn_context(self, user_msg):
+    def _prepare_chat_turn_context(
+        self,
+        user_msg,
+        costume_state=None,
+        has_costume_state=False,
+    ):
         store = self._get_memory_store()
         lock = self._get_chat_lock()
         client = self._get_llm_client()
         retriever = self._get_rag_retriever()
         cfg = client.get_runtime_config()
+        norm_costume_state = normalize_costume_state_py(costume_state)
 
         with lock:
             req_epoch = self._bump_chat_epoch()
@@ -1272,6 +2049,64 @@ class StudioHandler(BaseHTTPRequestHandler):
                 token_budget=350,
                 current_user_msg=user_msg,
             )
+            ledger_snap = copy.deepcopy(self._get_costume_ledger())
+
+        clean_msg = user_msg.replace("[MOCK_REFUSE_ONCE]", "").strip()
+        explicit_req = detect_user_costume_request(clean_msg, current_state=norm_costume_state)
+        prior_refusal = bool(ledger_snap.get("last_refusal_active"))
+        prior_target = ledger_snap.get("last_requested_target")
+        persisted_after_refusal = bool(
+            prior_refusal
+            and (
+                explicit_req is not None
+                or (
+                    isinstance(prior_target, dict)
+                    and (
+                        is_costume_persistence_followup(clean_msg)
+                        or "[MOCK_REFUSE_ONCE]" in user_msg
+                    )
+                )
+            )
+        )
+        must_comply_now = persisted_after_refusal
+        effective_target = (
+            copy.deepcopy(explicit_req)
+            if explicit_req is not None
+            else (copy.deepcopy(prior_target) if (must_comply_now and isinstance(prior_target, dict)) else None)
+        )
+        inquiry_hit = is_costume_inquiry(clean_msg)
+        auto_ctx = (
+            None
+            if (explicit_req is not None or must_comply_now or inquiry_hit)
+            else detect_autonomous_costume_context(clean_msg, current_outfit=norm_costume_state["outfit"])
+        )
+        effective_turn_seq = int(ledger_snap.get("turn_seq", 0)) + 1
+        auto_ready = is_autonomous_costume_ready(
+            ledger_snap, effective_turn_seq=effective_turn_seq
+        )
+
+        should_inject_costume_ctx = bool(
+            has_costume_state
+            or explicit_req is not None
+            or must_comply_now
+            or auto_ctx is not None
+            or inquiry_hit
+            or prior_refusal
+            or int(ledger_snap.get("last_change_turn", -1)) >= 0
+        )
+        costume_context = (
+            _build_costume_dynamic_context(
+                norm_costume_state,
+                ledger_snap,
+                explicit_req,
+                must_comply_now,
+                effective_target,
+                auto_ctx,
+                auto_ready,
+            )
+            if should_inject_costume_ctx
+            else ""
+        )
 
         l2_context = ""
         if cfg.rag_enabled and retriever is not None:
@@ -1333,7 +2168,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         dyn_parts = [
             part.strip()
-            for part in (l1_context, l2_context)
+            for part in (l1_context, l2_context, costume_context)
             if isinstance(part, str) and part.strip()
         ]
         dynamic_context = "\n\n".join(dyn_parts)
@@ -1342,6 +2177,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             if recent_turns and isinstance(recent_turns[-1], dict)
             else ()
         )
+        costume_turn_meta = {
+            "costume_state": norm_costume_state,
+            "ledger_snapshot": ledger_snap,
+            "explicit_req": explicit_req,
+            "must_comply_now": must_comply_now,
+            "effective_target": effective_target,
+            "auto_ctx": auto_ctx,
+            "auto_ready": auto_ready,
+        }
         return (
             store,
             lock,
@@ -1353,7 +2197,104 @@ class StudioHandler(BaseHTTPRequestHandler):
             context_messages,
             dynamic_context,
             prev_segments,
+            costume_turn_meta,
         )
+
+    def _finalize_costume_action_locked(
+        self,
+        raw_action,
+        costume_turn_meta,
+        *,
+        is_fallback,
+        is_latest,
+    ):
+        """Apply 2nd-turn mandatory fallback, autonomous cooldown stripping, and update _costume_ledger."""
+        if is_fallback:
+            return None
+
+        norm_state = costume_turn_meta["costume_state"]
+        action = (
+            validate_and_normalize_costume_action(raw_action, current_state=norm_state)
+            if raw_action is not None
+            else None
+        )
+        ledger = self._get_costume_ledger()
+        cur_turn_seq = int(ledger.get("turn_seq", 0)) + 1
+        auto_ready_live = is_autonomous_costume_ready(
+            ledger, effective_turn_seq=cur_turn_seq
+        )
+
+        # Deterministic 100% server-side guarantee when user persists after a prior refusal
+        if costume_turn_meta["must_comply_now"] and isinstance(
+            costume_turn_meta.get("effective_target"), dict
+        ):
+            if (
+                action is None
+                or action.get("type") == "keep"
+                or action.get("compliance") == "refuse_tsundere"
+            ):
+                tgt = costume_turn_meta["effective_target"]
+                action = validate_and_normalize_costume_action(
+                    {
+                        "type": tgt.get("type", "change"),
+                        "outfit": tgt.get("outfit", norm_state["outfit"]),
+                        "slots": tgt.get("slots"),
+                        "trigger": "user_request",
+                        "compliance": "comply_tsundere",
+                        "vfx": "crimson_magic_circle",
+                    },
+                    current_state=norm_state,
+                )
+
+        # Server-side cooldown gate for autonomous costume changes
+        if action is not None and action.get("trigger") == "autonomous":
+            if not auto_ready_live:
+                action = None
+            elif (
+                action.get("type") == "change"
+                and action.get("outfit") == norm_state["outfit"]
+                and norm_state["outfit"] != "standard"
+            ):
+                action = None
+
+        if is_latest:
+            ledger["turn_seq"] = cur_turn_seq
+            if (
+                action is not None
+                and action.get("type") in ("change", "slot_update")
+                and action.get("compliance") != "refuse_tsundere"
+            ):
+                ledger["last_change_turn"] = cur_turn_seq
+                ledger["last_change_outfit"] = str(action.get("outfit") or "")
+                ledger["last_change_slots"] = copy.deepcopy(action.get("slots"))
+                ledger["last_change_trigger"] = str(action.get("trigger") or "user_request")
+                ledger["last_change_compliance"] = str(
+                    action.get("compliance") or "comply_shy"
+                )
+                ledger["last_refusal_active"] = False
+                ledger["last_requested_target"] = None
+                if action.get("trigger") == "autonomous":
+                    ledger["last_auto_ts"] = time.monotonic()
+                    ledger["last_auto_turn"] = cur_turn_seq
+            elif costume_turn_meta.get("explicit_req") is not None:
+                ledger["last_refusal_active"] = True
+                ledger["last_requested_target"] = copy.deepcopy(
+                    costume_turn_meta["explicit_req"]
+                )
+                ledger["last_refusal_turn"] = cur_turn_seq
+            elif action is not None and action.get("compliance") == "refuse_tsundere":
+                ledger["last_refusal_active"] = True
+                ledger["last_requested_target"] = {
+                    "type": "change",
+                    "outfit": str(action.get("outfit") or norm_state["outfit"]),
+                    "slots": None,
+                }
+                ledger["last_refusal_turn"] = cur_turn_seq
+            else:
+                ledger["last_refusal_active"] = False
+                ledger["last_requested_target"] = None
+
+        return action
 
     def _persist_chat_turn_async(
         self,
@@ -1416,9 +2357,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         bg_thread.start()
 
     def _handle_chat_post(self):
-        user_msg = self._parse_chat_request_body()
-        if user_msg is None:
+        parsed = self._parse_chat_request_body()
+        if parsed is None:
             return
+        user_msg, costume_state, has_costume_state = parsed
 
         (
             store,
@@ -1431,7 +2373,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             context_messages,
             dynamic_context,
             prev_segments,
-        ) = self._prepare_chat_turn_context(user_msg)
+            costume_turn_meta,
+        ) = self._prepare_chat_turn_context(
+            user_msg,
+            costume_state=costume_state,
+            has_costume_state=has_costume_state,
+        )
 
         try:
             result = client.chat(
@@ -1439,6 +2386,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 context_messages=context_messages,
                 config=cfg,
                 dynamic_context=dynamic_context,
+                costume_state=costume_turn_meta["costume_state"],
+                costume_ledger=costume_turn_meta["ledger_snapshot"],
             )
         except LLMClientError as e:
             print(
@@ -1477,6 +2426,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             if disconnected:
                 return
 
+            final_costume_action = self._finalize_costume_action_locked(
+                result.costume_action,
+                costume_turn_meta,
+                is_fallback=result.fallback,
+                is_latest=is_latest,
+            )
+            response_payload = result.to_response_dict(reported_turn_count)
+            response_payload["costume_action"] = final_costume_action
+
             conn = getattr(self, "connection", None)
             if conn is not None and hasattr(conn, "settimeout"):
                 try:
@@ -1486,15 +2444,13 @@ class StudioHandler(BaseHTTPRequestHandler):
 
             try:
                 if not should_persist:
-                    self._send_json(200, result.to_response_dict(reported_turn_count))
+                    self._send_json(200, response_payload)
                     return
 
                 self._reserve_extraction_slot()
                 slot_handed_off = False
                 try:
-                    sent_ok = self._send_json(
-                        200, result.to_response_dict(reported_turn_count)
-                    )
+                    sent_ok = self._send_json(200, response_payload)
                     if sent_ok:
                         self._persist_chat_turn_async(
                             store,
@@ -1517,9 +2473,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                         pass
 
     def _handle_chat_stream_post(self):
-        user_msg = self._parse_chat_request_body()
-        if user_msg is None:
+        parsed = self._parse_chat_request_body()
+        if parsed is None:
             return
+        user_msg, costume_state, has_costume_state = parsed
 
         (
             store,
@@ -1532,7 +2489,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             context_messages,
             dynamic_context,
             prev_segments,
-        ) = self._prepare_chat_turn_context(user_msg)
+            costume_turn_meta,
+        ) = self._prepare_chat_turn_context(
+            user_msg,
+            costume_state=costume_state,
+            has_costume_state=has_costume_state,
+        )
 
         cli_conn = getattr(self, "connection", None)
         _try_set_tcp_nodelay(cli_conn)
@@ -1601,6 +2563,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             abort_check=lambda: client_disconnected or self._is_client_disconnected(),
             on_upstream_ready=_send_stream_headers,
             client_conn=cli_conn,
+            costume_state=costume_turn_meta["costume_state"],
+            costume_ledger=costume_turn_meta["ledger_snapshot"],
         )
         try:
             for ev in gen:
@@ -1677,6 +2641,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+            final_costume_action = self._finalize_costume_action_locked(
+                done_event.get("costume_action"),
+                costume_turn_meta,
+                is_fallback=is_fallback,
+                is_latest=is_latest,
+            )
+
             done_payload = {
                 "type": "done",
                 "ok": bool(done_event.get("ok", True)),
@@ -1687,6 +2658,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "segments": done_segments,
                 "turn_count": reported_turn_count,
                 "latency_ms": int(done_event.get("latency_ms", 0)),
+                "costume_action": final_costume_action,
             }
 
             if not should_persist:

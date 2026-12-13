@@ -14,7 +14,7 @@
     <div class="topbar-left">
       <span class="brand-mark">💥</span>
       <span class="brand-title">惠惠 Live2D · AI 对话与语音口型工作台</span>
-      <span class="brand-sub">红魔校服（爆炎皮靴版）</span>
+      <span class="brand-sub" id="brandSubText">红魔校服（爆炎皮靴版）</span>
     </div>
     <div class="topbar-right">
       <div class="engine-pill" title="Qwen3-TTS 1.7B SFT ep4 本机引擎状态">
@@ -58,9 +58,9 @@
     <!-- Top-right Controls -->
     <div class="hud-top-right">
       <div class="stage-seg" role="group" aria-label="视角构图">
-        <button data-framing="closeup" id="btnFrameCloseup" title="脸部特写，清晰观察元音嘴型">特写看嘴型</button>
-        <button data-framing="halfbody" id="btnFrameHalf" class="active" title="半身构图">半身</button>
-        <button data-framing="full" id="btnFrameFull" title="全身构图（含皮靴）">全身重置</button>
+        <button type="button" data-framing="full" data-camera-mode="full" id="btnFrameFull" title="全身构图（统一脚底基线）">全身</button>
+        <button type="button" data-framing="halfbody" data-camera-mode="half" id="btnFrameHalf" class="active" title="半身构图（头部居中对齐）">半身</button>
+        <button type="button" data-framing="closeup" id="btnFrameCloseup" title="脸部特写，清晰观察元音嘴型">特写</button>
       </div>
       <button class="stage-btn active" id="btnFollow" title="鼠标视线跟随">视线</button>
       <button class="stage-btn active" id="btnBlink" title="自动眨眼">眨眼</button>
@@ -144,6 +144,55 @@
       <button class="mode-tab" id="btnModeTts" data-mode="tts" role="tab" aria-selected="false" type="button">🎙️ 直接配音</button>
       <button class="mode-tab" id="btnModeLab" data-mode="lab" role="tab" aria-selected="false" type="button">🧪 动作预演</button>
     </div>
+
+    <!-- 0. Collapsible Wardrobe Card (11 Outfits + Standard 3-Slot Bar + 4+1 VFX) -->
+    <section class="card accent-gold wardrobe-card" id="wardrobeCard" aria-label="惠惠换装衣橱">
+      <div class="wardrobe-head">
+        <div class="wardrobe-head-left">
+          <div class="card-title gold">👗 换装衣橱</div>
+          <span class="wardrobe-active-badge" id="wardrobeActiveBadge">红魔之里校服</span>
+        </div>
+        <button class="btn wardrobe-toggle-btn" id="btnToggleWardrobe" type="button" aria-expanded="true" title="展开/收起换装衣橱">收起</button>
+      </div>
+
+      <div class="wardrobe-body" id="wardrobeBody">
+        <div class="costume-grid" id="costumeGrid" role="radiogroup" aria-label="惠惠 11 套主服装"></div>
+
+        <div class="standard-slot-bar hidden" id="standardSlotBar" aria-label="红魔冒险者常服三槽配饰">
+          <div class="slot-row">
+            <span class="slot-label">头饰</span>
+            <div class="slot-seg" id="slotHeadgearGroup" role="group" aria-label="常服头饰选择">
+              <button type="button" class="slot-btn active" id="btnSlotHeadNone" data-slot="headgear" data-target="none" aria-pressed="true" aria-disabled="false">无头饰</button>
+              <button type="button" class="slot-btn" id="btnSlotHeadHat" data-slot="headgear" data-target="wizard_hat" aria-pressed="false" aria-disabled="false">🎩 魔导帽</button>
+              <button type="button" class="slot-btn" id="btnSlotHeadEars" data-slot="headgear" data-target="beast_ears" aria-pressed="false" aria-disabled="false">🐾 兽耳</button>
+            </div>
+          </div>
+          <div class="slot-row">
+            <span class="slot-label">配饰</span>
+            <div class="slot-toggles">
+              <button type="button" class="slot-toggle-btn" id="btnSlotCape" data-slot="cape" aria-pressed="false">🧣 披风: 关</button>
+              <button type="button" class="slot-toggle-btn" id="btnSlotEyepatch" data-slot="eyepatch" aria-pressed="false">👁️ 封印眼罩: 关</button>
+            </div>
+          </div>
+          <div class="slot-lock-hint hidden" id="slotLockHint" role="note"></div>
+        </div>
+
+        <div class="costume-vfx-bar" id="costumeVfxBar" aria-label="换装特效与合成音效">
+          <select id="costumeVfxSelect" aria-label="换装视觉特效预设" title="选择换装视觉特效预设">
+            <option value="crimson_magic_circle" selected>✨ 红魔爆炎魔法阵</option>
+            <option value="starry_smoke">🌌 星光魔力烟雾</option>
+            <option value="flame_burst">🔥 深红烈焰迸发</option>
+            <option value="petal_swirl">🌸 绯樱花瓣旋风</option>
+            <option value="none">⚡ 无特效瞬切</option>
+          </select>
+          <button type="button" class="btn gold" id="btnPreviewCostumeVfx" title="不切换底层模型，直接试演当前换装特效">✨ 试演特效</button>
+          <label class="chat-toggle vfx-sfx-toggle" title="开启后使用纯 WebAudio 实时合成魔力换装音效（默认关闭）">
+            <input type="checkbox" id="chkCostumeSfx" />
+            <span>🔔 音效</span>
+          </label>
+        </div>
+      </div>
+    </section>
 
     <!-- 1A. AI Dialogue Mode Card -->
     <section class="card accent-crimson mode-panel" id="chatModePanel">
@@ -473,6 +522,17 @@
           <button type="button" class="btn" id="btnLabResetPreset" style="padding:2px 7px;font-size:11px;">↺ 恢复默认推荐</button>
         </div>
 
+        <div class="lab-motion-box" id="labMotionBox">
+          <div class="lab-box-head">
+            <span class="lab-box-title">🎞️ 当前服装动作直选（随换装动态解锁）</span>
+            <span class="engine-tag" id="labExclusiveMotionBadge">标准 19 动作</span>
+          </div>
+          <div class="lab-motion-row">
+            <select id="labMotionSelect" aria-label="当前服装可用动作列表"></select>
+            <button type="button" class="btn gold" id="btnLabPlayMotion">▶ 播放动作</button>
+          </div>
+        </div>
+
         <div class="field-grid">
           <div class="field">
             <label for="labPhysicsPresetSelect">帽发服饰物理引擎</label>
@@ -761,6 +821,7 @@ const uiState = {
   hasLiveChatActivity: false,
   profileReqSeq: 0,
   memoryProfile: null,
+  costumeCatalog: null,
 };
 
 const DIRECTOR_LAB_PRESETS = [
@@ -793,6 +854,8 @@ const DIRECTOR_MOTION_LABELS = {
   '00_Puzzle_01': '困惑歪头',
   '00_Serious_01': '认真严肃',
   '00_Upset_01': '慌张动摇',
+  '00_Excite_02': '兽耳兴奋亮相',
+  '102_めぐみん': '星夜眨眼定格',
 };
 
 const DIRECTOR_EXPRESSION_LABELS = {
@@ -1222,6 +1285,160 @@ function updateEngineBadges() {
 const AUDIO_DRIVER_STORAGE_KEY = 'megumin_audio_driver_v2';
 const DYNAMIC_AUDIO_STORAGE_KEY = 'megumin_dynamic_audio_v1';
 const MASTER_VOLUME_STORAGE_KEY = 'megumin_master_volume_v1';
+const COSTUME_STATE_STORAGE_KEY = 'megumin_costume_state_v1';
+const CAMERA_MODE_STORAGE_KEY = 'megumin_camera_mode_v1';
+const COSTUME_VFX_STORAGE_KEY = 'megumin_costume_vfx_v1';
+
+const DEFAULT_OUTFIT_ID = 'school_outfit';
+const DEFAULT_SLOTS_FALLBACK = Object.freeze({
+  headgear: 'none',
+  cape: 'off',
+  eyepatch: 'off',
+});
+const VALID_11_OUTFIT_IDS = new Set([
+  'standard',
+  'school_outfit',
+  'winter_outfit',
+  'swimsuit',
+  'bath',
+  'pajamas',
+  'cafe_worker',
+  'evening_dress',
+  'legendary_adventurer',
+  'maid',
+  'new_year_kimono',
+]);
+const VALID_5_VFX_PRESET_IDS = new Set([
+  'crimson_magic_circle',
+  'starry_smoke',
+  'flame_burst',
+  'petal_swirl',
+  'none',
+]);
+const EXCLUSIVE_MOTION_NAMES = new Set(['00_Excite_02', '102_めぐみん']);
+const FALLBACK_COSTUME_OUTFITS = Object.freeze([
+  { id: 'standard', name: '红魔冒险者常服', supports_slots: true, summary: '支持魔导帽/兽耳、披风与封印眼罩自由穿脱' },
+  { id: 'school_outfit', name: '红魔之里校服', supports_slots: false, summary: '红魔之里魔法学园制服配爆炎长筒皮靴' },
+  { id: 'winter_outfit', name: '冬日白斗篷雪地靴装', supports_slots: false, summary: '白色冬日斗篷配毛领雪地靴' },
+  { id: 'swimsuit', name: '夏日荷叶边泳装', supports_slots: false, summary: '夏日海滩荷叶边泳装' },
+  { id: 'bath', name: '温泉浴巾装', supports_slots: false, summary: '温泉出浴白色浴巾装' },
+  { id: 'pajamas', name: '居家宽松睡衣', supports_slots: false, summary: '居家宽松睡衣派对装' },
+  { id: 'cafe_worker', name: '咖啡厅侍者制服', supports_slots: false, summary: '咖啡厅侍者围裙与发带制服' },
+  { id: 'evening_dress', name: '星夜舞台晚礼服', supports_slots: false, summary: '星夜演出晚礼服（解锁星夜眨眼定格）' },
+  { id: 'legendary_adventurer', name: '传说大魔法师盛装', supports_slots: false, summary: '传说冒险者大魔导盛装与高顶巫师帽' },
+  { id: 'maid', name: '红魔哥特女仆装', supports_slots: false, summary: '红魔哥特风蕾丝围裙女仆装' },
+  { id: 'new_year_kimono', name: '新年振袖行灯袴和服', supports_slots: false, summary: '新年宽振袖与行灯袴和服' },
+]);
+const FALLBACK_VFX_PRESETS = Object.freeze([
+  { id: 'crimson_magic_circle', label: '红魔爆炎魔法阵', duration_ms: 900, swap_peak_ms: 350 },
+  { id: 'starry_smoke', label: '星光魔力烟雾', duration_ms: 900, swap_peak_ms: 350 },
+  { id: 'flame_burst', label: '深红烈焰迸发', duration_ms: 880, swap_peak_ms: 340 },
+  { id: 'petal_swirl', label: '绯樱花瓣旋风', duration_ms: 920, swap_peak_ms: 360 },
+  { id: 'none', label: '无特效瞬切', duration_ms: 0, swap_peak_ms: 0 },
+]);
+
+function normalizeSavedSlots(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return {
+    headgear: s.headgear === 'wizard_hat' || s.headgear === 'beast_ears' ? s.headgear : 'none',
+    cape: s.cape === 'on' ? 'on' : 'off',
+    eyepatch: s.eyepatch === 'on' ? 'on' : 'off',
+  };
+}
+
+function loadInitialCostumeState() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(COSTUME_STATE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const outfit = typeof parsed.outfit === 'string' ? parsed.outfit.trim() : '';
+          if (VALID_11_OUTFIT_IDS.has(outfit)) {
+            return {
+              outfit,
+              slots: outfit === 'standard' ? normalizeSavedSlots(parsed.slots) : { ...DEFAULT_SLOTS_FALLBACK },
+            };
+          }
+        }
+      }
+    }
+  } catch {}
+  return {
+    outfit: DEFAULT_OUTFIT_ID,
+    slots: { ...DEFAULT_SLOTS_FALLBACK },
+  };
+}
+
+function persistCostumeState(state) {
+  if (!state || !VALID_11_OUTFIT_IDS.has(state.outfit)) return;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        COSTUME_STATE_STORAGE_KEY,
+        JSON.stringify({
+          outfit: state.outfit,
+          slots: state.outfit === 'standard' ? normalizeSavedSlots(state.slots) : { ...DEFAULT_SLOTS_FALLBACK },
+        }),
+      );
+    }
+  } catch {}
+}
+
+function loadInitialCameraMode() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(CAMERA_MODE_STORAGE_KEY);
+      if (raw === 'full' || raw === 'half') return raw;
+    }
+  } catch {}
+  return 'half';
+}
+
+function persistCameraMode(mode) {
+  if (mode !== 'full' && mode !== 'half') return;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CAMERA_MODE_STORAGE_KEY, mode);
+    }
+  } catch {}
+}
+
+function loadInitialCostumeVfx() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(COSTUME_VFX_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const preset =
+            typeof parsed.preset === 'string' && VALID_5_VFX_PRESET_IDS.has(parsed.preset)
+              ? parsed.preset
+              : 'crimson_magic_circle';
+          const sfxEnabled = parsed.sfxEnabled === true;
+          return { preset, sfxEnabled };
+        }
+      }
+    }
+  } catch {}
+  return { preset: 'crimson_magic_circle', sfxEnabled: false };
+}
+
+function persistCostumeVfx(preset, sfxEnabled) {
+  const safePreset = VALID_5_VFX_PRESET_IDS.has(preset) ? preset : 'crimson_magic_circle';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        COSTUME_VFX_STORAGE_KEY,
+        JSON.stringify({ preset: safePreset, sfxEnabled: Boolean(sfxEnabled) }),
+      );
+    }
+  } catch {}
+}
+
+const initialCostumeState = loadInitialCostumeState();
+const initialCameraMode = loadInitialCameraMode();
+const initialCostumeVfx = loadInitialCostumeVfx();
 
 function loadInitialAudioDriver() {
   try {
@@ -1458,8 +1675,25 @@ const stage = new MeguminLive2DStage({
     }
   },
   onModelLoaded: (info, meta) => {
-    $('modelBadgeText').textContent = info.name || '惠惠 · 红魔校服（爆炎皮靴版）';
-    renderActionDrawer(meta);
+    syncCarrierMotions(meta);
+    syncWardrobeUI();
+    syncOutfitBadges(null, info);
+  },
+  onCostumeChange: (state, meta) => {
+    if (meta) {
+      syncCarrierMotions(meta);
+    } else if (stage.modelMeta) {
+      syncCarrierMotions(stage.modelMeta);
+    }
+    if (state) {
+      persistCostumeState(state);
+    }
+    syncWardrobeUI(state || null);
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+  },
+  onCameraModeChange: (snap) => {
+    syncCameraButtons(snap);
   },
   onMotionChange: (motionItem) => {
     document.querySelectorAll('#motionGrid .mini-action-btn').forEach((btn) => {
@@ -1486,6 +1720,10 @@ const stage = new MeguminLive2DStage({
     persistMotionLabState(choreo);
   },
 });
+
+if (typeof stage.setAudioContextProvider === 'function') {
+  stage.setAudioContextProvider(() => audioBus?.audioCtx || null);
+}
 
 // Strict XSS-safe Stage Subtitle HUD renderer (textContent ONLY)
 function renderSubtitle(sub) {
@@ -1927,6 +2165,14 @@ dialogueController = new DialogueController({
   audioBus,
   dynamicAudioEnabled: initialDynamicAudioEnabled,
   masterVolume: initialMasterVolume,
+  getCostumeState: () => {
+    const st = getCostumeStateUI();
+    return {
+      outfit: st.outfit || DEFAULT_OUTFIT_ID,
+      slots: st.outfit === 'standard' ? normalizeSavedSlots(st.slots) : null,
+    };
+  },
+  onCostumeAction: (action, meta) => applyAiCostumeAction(action, meta),
   getTtsOptions: () => ({
     precision: $('qwenPrec').value,
     streaming_interval: parseFloat($('streamInterval').value || '0.32'),
@@ -2935,7 +3181,61 @@ async function runMotionRehearsalUI(sceneId = 'angry_settle') {
   return { ok: true, scene: sceneId };
 }
 
-// 2. Render Action & Expression Drawer
+// 2. Render Action & Expression Drawer & Dynamic Lab Motion Picker
+function renderLabMotionSelect(meta) {
+  const sel = $('labMotionSelect');
+  const badge = $('labExclusiveMotionBadge');
+  if (!sel) return;
+  const prevVal = sel.value;
+  const motions = Array.isArray(meta?.motions) ? meta.motions : [];
+  sel.replaceChildren();
+  const exclusives = [];
+  for (const m of motions) {
+    if (!m || !m.name) continue;
+    const isExclusive = EXCLUSIVE_MOTION_NAMES.has(m.name);
+    if (isExclusive) exclusives.push(m);
+    const opt = document.createElement('option');
+    opt.value = m.name;
+    const lbl = m.label || DIRECTOR_MOTION_LABELS[m.name] || m.name;
+    opt.textContent = isExclusive ? `★ [专属] ${lbl} (${m.name})` : `${lbl} (${m.name})`;
+    sel.appendChild(opt);
+  }
+  if (prevVal && motions.some((m) => m?.name === prevVal)) {
+    sel.value = prevVal;
+  } else if (exclusives.length > 0) {
+    sel.value = exclusives[0].name;
+  } else if (motions.length > 0) {
+    sel.value = motions[0].name;
+  }
+  if (badge) {
+    if (exclusives.length > 0) {
+      const exLabels = exclusives.map((m) => m.label || DIRECTOR_MOTION_LABELS[m.name] || m.name);
+      badge.textContent = `★ 专属解锁: ${exLabels.join(' / ')}`;
+      badge.classList.add('fallback');
+    } else {
+      badge.textContent = `标准 ${motions.length || 19} 动作`;
+      badge.classList.remove('fallback');
+    }
+  }
+}
+
+function syncCarrierMotions(meta) {
+  const safeMeta = meta || stage?.modelMeta || null;
+  const motions = Array.isArray(safeMeta?.motions) ? safeMeta.motions : [];
+  const motionNames = motions.map((m) => m?.name).filter(Boolean);
+  if (
+    dialogueController?.director &&
+    typeof dialogueController.director.setAvailableMotions === 'function' &&
+    motionNames.length > 0
+  ) {
+    dialogueController.director.setAvailableMotions(motionNames);
+  }
+  if (safeMeta) {
+    renderActionDrawer(safeMeta);
+    renderLabMotionSelect(safeMeta);
+  }
+}
+
 function renderActionDrawer(meta) {
   const exprGrid = $('expressionGrid');
   const motionGrid = $('motionGrid');
@@ -2960,10 +3260,12 @@ function renderActionDrawer(meta) {
 
   for (const m of meta.motions || []) {
     const btn = document.createElement('button');
-    btn.className = 'mini-action-btn';
+    const isExclusive = EXCLUSIVE_MOTION_NAMES.has(m.name);
+    btn.className = isExclusive ? 'mini-action-btn exclusive-motion' : 'mini-action-btn';
     btn.dataset.motion = m.name;
-    btn.textContent = m.label || m.name;
-    btn.title = `${m.name} (${m.duration || 0}s)`;
+    const baseLabel = m.label || DIRECTOR_MOTION_LABELS[m.name] || m.name;
+    btn.textContent = isExclusive ? `★ ${baseLabel}` : baseLabel;
+    btn.title = `${m.name} (${m.duration || 0}s)${isExclusive ? ' · 服装专属动作' : ''}`;
     if (stage.playingMotion && stage.playingMotion.name === m.name) {
       btn.classList.add('active');
     }
@@ -2975,6 +3277,522 @@ function renderActionDrawer(meta) {
     });
     motionGrid.appendChild(btn);
   }
+}
+
+// 2B. Wardrobe, Standard 3-Slot, Camera Mode, VFX & AI Costume Action Controllers
+function buildFallbackCostumeCatalog() {
+  return {
+    outfits: FALLBACK_COSTUME_OUTFITS.map((item) => ({ ...item })),
+    carriers: {},
+    vfxPresets: FALLBACK_VFX_PRESETS.map((item) => ({ ...item })),
+    defaultOutfit: DEFAULT_OUTFIT_ID,
+    standardDefaultSlots: { ...DEFAULT_SLOTS_FALLBACK },
+  };
+}
+
+function normalizeCostumeCatalogPayload(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return buildFallbackCostumeCatalog();
+  }
+  const outfits = Array.isArray(raw.outfits) && raw.outfits.length > 0
+    ? raw.outfits
+    : FALLBACK_COSTUME_OUTFITS.map((item) => ({ ...item }));
+  const carriers = raw.carriers && typeof raw.carriers === 'object' ? raw.carriers : {};
+  const rawVfx = Array.isArray(raw.vfxPresets)
+    ? raw.vfxPresets
+    : (Array.isArray(raw.vfx_presets) ? raw.vfx_presets : FALLBACK_VFX_PRESETS);
+  return {
+    outfits,
+    carriers,
+    vfxPresets: rawVfx,
+    defaultOutfit: raw.defaultOutfit || raw.default_outfit || DEFAULT_OUTFIT_ID,
+    standardDefaultSlots: normalizeSavedSlots(raw.standardDefaultSlots || raw.standard_default_slots),
+  };
+}
+
+function getCostumeCatalogUI() {
+  if (typeof stage.getCostumeCatalog === 'function') {
+    const cat = stage.getCostumeCatalog();
+    if (cat && Array.isArray(cat.outfits) && cat.outfits.length > 0) {
+      return normalizeCostumeCatalogPayload(cat);
+    }
+  }
+  return normalizeCostumeCatalogPayload(uiState.costumeCatalog);
+}
+
+function getCostumeStateUI() {
+  if (typeof stage.getCostumeState === 'function') {
+    return stage.getCostumeState();
+  }
+  const motions = (stage?.modelMeta?.motions || []).map((m) => m.name).filter(Boolean);
+  return {
+    outfit: initialCostumeState.outfit,
+    outfitName: FALLBACK_COSTUME_OUTFITS.find((o) => o.id === initialCostumeState.outfit)?.name || '红魔之里校服',
+    carrierId: stage?.modelMeta?.id || 'Megumin_School_Outfit',
+    modelUrl: stage?.modelMeta?.modelUrl || '',
+    slots: normalizeSavedSlots(initialCostumeState.slots),
+    lockedHeadgearOption:
+      initialCostumeState.slots.headgear === 'wizard_hat'
+        ? 'beast_ears'
+        : (initialCostumeState.slots.headgear === 'beast_ears' ? 'wizard_hat' : null),
+    cameraMode: initialCameraMode,
+    legacyFraming: stage?.framing || (initialCameraMode === 'full' ? 'full' : 'halfbody'),
+    vfxPreset: initialCostumeVfx.preset,
+    sfxEnabled: initialCostumeVfx.sfxEnabled,
+    switching: false,
+    switchSeq: 0,
+    availableMotions: motions,
+    exclusiveMotions: motions.filter((n) => EXCLUSIVE_MOTION_NAMES.has(n)),
+    physicsProfileId: stage?.modelMeta?.id || 'Megumin_School_Outfit',
+    activePhysicsDofs: 0,
+    lastCostumeAction: null,
+  };
+}
+
+function formatStandardSlotSummary(slots) {
+  const s = normalizeSavedSlots(slots);
+  const parts = [];
+  if (s.headgear === 'wizard_hat') parts.push('魔导帽');
+  else if (s.headgear === 'beast_ears') parts.push('兽耳');
+  if (s.cape === 'on') parts.push('披风');
+  if (s.eyepatch === 'on') parts.push('眼罩');
+  return parts.length > 0 ? parts.join(' · ') : '';
+}
+
+function syncOutfitBadges(stateOverride = null, modelInfo = null) {
+  const st = stateOverride || getCostumeStateUI();
+  const cat = getCostumeCatalogUI();
+  const outfitMeta = (cat.outfits || []).find((o) => o.id === st.outfit) || null;
+  const outfitName = st.outfitName || outfitMeta?.name || modelInfo?.name || '红魔之里校服';
+  let shortLabel = outfitName;
+  if (st.outfit === 'standard') {
+    const slotSummary = formatStandardSlotSummary(st.slots);
+    shortLabel = slotSummary ? `${outfitName}（${slotSummary}）` : outfitName;
+  } else if (st.outfit === 'school_outfit' && outfitName === '红魔之里校服') {
+    shortLabel = '红魔之里校服';
+  }
+  const badgeText = shortLabel.startsWith('惠惠') ? shortLabel : `惠惠 · ${shortLabel}`;
+  $('modelBadgeText').textContent = badgeText;
+  $('brandSubText').textContent = shortLabel;
+  $('wardrobeActiveBadge').textContent = shortLabel;
+}
+
+function syncCostumeVfxControls(vfxPreset, sfxEnabled) {
+  const sel = $('costumeVfxSelect');
+  if (sel && typeof vfxPreset === 'string' && VALID_5_VFX_PRESET_IDS.has(vfxPreset) && sel.value !== vfxPreset) {
+    sel.value = vfxPreset;
+  }
+  const chk = $('chkCostumeSfx');
+  if (chk && typeof sfxEnabled === 'boolean' && chk.checked !== sfxEnabled) {
+    chk.checked = sfxEnabled;
+  }
+}
+
+function renderWardrobeOutfits(catalogInput = null) {
+  const cat = normalizeCostumeCatalogPayload(catalogInput || getCostumeCatalogUI());
+  const grid = $('costumeGrid');
+  if (!grid) return;
+  const st = getCostumeStateUI();
+  grid.replaceChildren();
+  for (const item of cat.outfits || []) {
+    if (!item || !item.id) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'costume-pill';
+    btn.dataset.costumeId = item.id;
+    btn.setAttribute('role', 'radio');
+    const isActive = st.outfit === item.id;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-checked', String(isActive));
+    btn.textContent = item.name || item.id;
+    btn.title = item.summary || item.name || item.id;
+    btn.addEventListener('click', () => {
+      setCostumeUI(item.id).catch((err) => {
+        showToast(`换装失败: ${err?.message || String(err)}`);
+      });
+    });
+    grid.appendChild(btn);
+  }
+}
+
+function syncWardrobeUI(stateOverride = null) {
+  const st = stateOverride || getCostumeStateUI();
+  const isStandard = st.outfit === 'standard';
+  const slots = normalizeSavedSlots(st.slots);
+
+  document.querySelectorAll('#costumeGrid .costume-pill').forEach((btn) => {
+    const active = btn.dataset.costumeId === st.outfit;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+
+  const slotBar = $('standardSlotBar');
+  slotBar.classList.toggle('hidden', !isStandard);
+
+  const btnNone = $('btnSlotHeadNone');
+  const btnHat = $('btnSlotHeadHat');
+  const btnEars = $('btnSlotHeadEars');
+  const btnCape = $('btnSlotCape');
+  const btnEyepatch = $('btnSlotEyepatch');
+  const lockHint = $('slotLockHint');
+
+  const isNone = slots.headgear === 'none';
+  const isHat = slots.headgear === 'wizard_hat';
+  const isEars = slots.headgear === 'beast_ears';
+
+  btnNone.classList.toggle('active', isNone);
+  btnNone.setAttribute('aria-pressed', String(isNone));
+  btnNone.classList.remove('slot-locked');
+  btnNone.setAttribute('aria-disabled', 'false');
+
+  btnHat.classList.toggle('active', isHat);
+  btnHat.setAttribute('aria-pressed', String(isHat));
+  btnHat.classList.toggle('slot-locked', isEars);
+  btnHat.setAttribute('aria-disabled', String(isEars));
+  btnHat.title = isEars ? '请先摘下兽耳再佩戴魔导帽' : '佩戴红魔魔导帽';
+
+  btnEars.classList.toggle('active', isEars);
+  btnEars.setAttribute('aria-pressed', String(isEars));
+  btnEars.classList.toggle('slot-locked', isHat);
+  btnEars.setAttribute('aria-disabled', String(isHat));
+  btnEars.title = isHat ? '请先摘下魔导帽再佩戴兽耳' : '佩戴兽耳发箍（解锁兽耳兴奋亮相）';
+
+  if (isHat) {
+    lockHint.textContent = '提示：请先摘下魔导帽（点「无头饰」）再佩戴兽耳';
+    lockHint.classList.remove('hidden');
+  } else if (isEars) {
+    lockHint.textContent = '提示：请先摘下兽耳（点「无头饰」）再佩戴魔导帽';
+    lockHint.classList.remove('hidden');
+  } else {
+    lockHint.textContent = '';
+    lockHint.classList.add('hidden');
+  }
+
+  const capeOn = slots.cape === 'on';
+  btnCape.classList.toggle('active', capeOn);
+  btnCape.setAttribute('aria-pressed', String(capeOn));
+  btnCape.textContent = capeOn ? '🧣 披风: 开' : '🧣 披风: 关';
+
+  const patchOn = slots.eyepatch === 'on';
+  btnEyepatch.classList.toggle('active', patchOn);
+  btnEyepatch.setAttribute('aria-pressed', String(patchOn));
+  btnEyepatch.textContent = patchOn ? '👁️ 封印眼罩: 开' : '👁️ 封印眼罩: 关';
+
+  syncCostumeVfxControls(st.vfxPreset, st.sfxEnabled);
+  syncOutfitBadges(st);
+}
+
+function isDialogueOrTtsActive() {
+  const chatActive = Boolean(dialogueController && dialogueController.state !== 'idle');
+  const audioSt = audioBus && typeof audioBus.getAudioState === 'function' ? audioBus.getAudioState() : null;
+  const audioActive = Boolean(
+    (audioBus && typeof audioBus.isSpeaking === 'function' && audioBus.isSpeaking()) ||
+      audioSt?.isSpeaking ||
+      audioSt?.busy,
+  );
+  return chatActive || audioActive || Boolean(labState.activeScene);
+}
+
+function interruptForManualCostumeChange() {
+  let interrupted = false;
+  if (labState.activeScene) {
+    stopMotionRehearsalUI({ silent: true });
+    interrupted = true;
+  }
+  if (isDialogueOrTtsActive()) {
+    labState.labPreviewSeq += 1;
+    labState.lastDirectorPlan = null;
+    labState.lastDirectorSpec = null;
+    if (dialogueController && typeof dialogueController.interrupt === 'function') {
+      dialogueController.interrupt();
+    } else if (audioBus && typeof audioBus.stop === 'function') {
+      audioBus.stop({ resetEngine: true });
+    }
+    removeThinkingBubble();
+    refreshOverlayPillFromStage(null, { forceClear: true });
+    refreshDirectorReadout(null);
+    setBusy(false);
+    interrupted = true;
+  }
+  return interrupted;
+}
+
+async function applyManualCostume(outfitId, opts = {}) {
+  return setCostumeUI(outfitId, { ...(opts && typeof opts === 'object' ? opts : {}), fromAiTurn: false });
+}
+
+async function applyManualSlot(slot, target, opts = {}) {
+  return setStandardSlotUI(slot, target, { ...(opts && typeof opts === 'object' ? opts : {}), fromAiTurn: false });
+}
+
+async function setCostumeUI(outfitId, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const id = typeof outfitId === 'string' ? outfitId.trim() : '';
+  const catalog = getCostumeCatalogUI();
+  const validIds = new Set(
+    Array.isArray(catalog?.outfits) && catalog.outfits.length > 0
+      ? catalog.outfits.map((o) => o.id)
+      : VALID_11_OUTFIT_IDS,
+  );
+  if (!validIds.has(id)) {
+    return { ok: false, reason: 'unknown_outfit' };
+  }
+
+  let interrupted = false;
+  if (!safeOpts.fromAiTurn) {
+    interrupted = interruptForManualCostumeChange();
+  }
+
+  if (typeof stage.setCostume !== 'function') {
+    return { ok: false, reason: 'stage_not_ready', interrupted };
+  }
+
+  const res = await stage.setCostume(id, { ...safeOpts, interrupted });
+  const curState = getCostumeStateUI();
+  if (res && res.ok) {
+    persistCostumeState(curState);
+    syncWardrobeUI(curState);
+    syncCarrierMotions(stage.modelMeta);
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+    return {
+      ok: true,
+      interrupted,
+      outfit: res.outfit ?? curState.outfit,
+      carrierId: res.carrierId ?? curState.carrierId,
+      slots: res.slots ?? curState.slots,
+      switchSeq: res.switchSeq ?? curState.switchSeq,
+      vfxPreset: res.vfxPreset ?? curState.vfxPreset,
+      availableMotions: Array.isArray(res.availableMotions) ? res.availableMotions : curState.availableMotions,
+    };
+  }
+  syncWardrobeUI(curState);
+  return {
+    ...(res || { ok: false }),
+    interrupted,
+  };
+}
+
+async function setStandardSlotUI(slot, target, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const slotKey = typeof slot === 'string' ? slot.trim() : '';
+  const targetVal = typeof target === 'string' ? target.trim() : '';
+  const validSlot = slotKey === 'headgear' || slotKey === 'cape' || slotKey === 'eyepatch';
+  const validTarget =
+    slotKey === 'headgear'
+      ? targetVal === 'none' || targetVal === 'wizard_hat' || targetVal === 'beast_ears'
+      : slotKey === 'cape' || slotKey === 'eyepatch'
+        ? targetVal === 'off' || targetVal === 'on'
+        : false;
+
+  let interrupted = false;
+  if (!safeOpts.fromAiTurn && validSlot && validTarget) {
+    const cur = getCostumeStateUI();
+    const isNoop = cur.outfit === 'standard' && cur.slots && cur.slots[slotKey] === targetVal;
+    if (!isNoop) {
+      interrupted = interruptForManualCostumeChange();
+    }
+  }
+
+  if (typeof stage.setStandardSlot !== 'function') {
+    return {
+      ok: false,
+      reason: validSlot ? (validTarget ? 'stage_not_ready' : 'invalid_target') : 'unknown_slot',
+      steps: [],
+      carrierReloaded: false,
+      carrierId: getCostumeStateUI().carrierId,
+      slots: getCostumeStateUI().slots,
+    };
+  }
+
+  const res = await stage.setStandardSlot(slotKey, targetVal, { ...safeOpts, interrupted });
+  const curState = getCostumeStateUI();
+  if (res && res.ok) {
+    persistCostumeState(curState);
+    syncWardrobeUI(curState);
+    syncCarrierMotions(stage.modelMeta);
+    refreshOverlayPillFromStage();
+    refreshDirectorReadout();
+  } else {
+    syncWardrobeUI(curState);
+  }
+  return res;
+}
+
+async function applyAiCostumeAction(action, _meta = null) {
+  if (!action || typeof action !== 'object') return null;
+  if (typeof stage.setLastCostumeAction === 'function') {
+    stage.setLastCostumeAction(action);
+  }
+  const actType = typeof action.type === 'string' ? action.type.trim().toLowerCase() : '';
+  if (actType === 'keep') {
+    syncWardrobeUI();
+    return { ok: true, type: 'keep', interrupted: false };
+  }
+  if (actType !== 'change' && actType !== 'slot_update') {
+    return null;
+  }
+
+  const targetOutfit = actType === 'slot_update' ? 'standard' : String(action.outfit || '').trim();
+  if (!VALID_11_OUTFIT_IDS.has(targetOutfit)) {
+    return null;
+  }
+
+  const vfxPreset =
+    typeof action.vfx === 'string' && VALID_5_VFX_PRESET_IDS.has(action.vfx)
+      ? action.vfx
+      : undefined;
+  const slots =
+    targetOutfit === 'standard' && action.slots && typeof action.slots === 'object'
+      ? normalizeSavedSlots(action.slots)
+      : undefined;
+  const transitionSteps = Array.isArray(action.transition_steps) ? action.transition_steps : [];
+
+  // CRITICAL (R11 / AC10): AI-initiated costume_action MUST NEVER call dialogueController.interrupt()!
+  try {
+    let res = null;
+    const curState = getCostumeStateUI();
+    const stepSlots = new Set(
+      transitionSteps.map((s) => (s && typeof s.slot === 'string' ? s.slot.trim() : '')).filter(Boolean),
+    );
+    if (
+      actType === 'slot_update' &&
+      curState.outfit === 'standard' &&
+      stepSlots.size === 1 &&
+      typeof stage.setStandardSlot === 'function'
+    ) {
+      const onlySlot = Array.from(stepSlots)[0];
+      const finalTarget =
+        (slots && typeof slots[onlySlot] === 'string' ? slots[onlySlot] : null) ||
+        transitionSteps[transitionSteps.length - 1]?.to;
+      res = await stage.setStandardSlot(onlySlot, finalTarget, {
+        fromAiTurn: true,
+        vfxPreset,
+      });
+    } else if (typeof stage.setCostume === 'function') {
+      res = await stage.setCostume(targetOutfit, {
+        fromAiTurn: true,
+        vfxPreset,
+        slots,
+        transitionSteps,
+      });
+    }
+    const nextState = getCostumeStateUI();
+    persistCostumeState(nextState);
+    syncWardrobeUI(nextState);
+    syncCarrierMotions(stage.modelMeta);
+    return res;
+  } catch (err) {
+    console.warn('[Wardrobe] AI costume action failed:', err);
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function getCameraModeUI() {
+  if (typeof stage.getCameraMode === 'function') {
+    return stage.getCameraMode();
+  }
+  return {
+    mode: stage.framing === 'full' ? 'full' : 'half',
+    legacyFraming: stage.framing || 'halfbody',
+    scale: stage.baseScale || 1,
+    x: stage.baseX || 0,
+    y: stage.baseY || 0,
+    minYDefault: -1797.62,
+    floorAlignDy: -0.38,
+    floorScreenY: null,
+    transitioning: false,
+  };
+}
+
+function syncCameraButtons(camSnap = null) {
+  const cam = camSnap || getCameraModeUI();
+  const activeLegacy = cam?.legacyFraming || (cam?.mode === 'full' ? 'full' : 'halfbody');
+  document.querySelectorAll('[data-framing]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.framing === activeLegacy);
+  });
+}
+
+function setCameraModeUI(mode, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  let cam = null;
+  if (typeof stage.setCameraMode === 'function') {
+    cam = stage.setCameraMode(mode, safeOpts);
+  } else {
+    const legacy = mode === 'full' ? 'full' : 'halfbody';
+    stage.setFraming(legacy);
+    cam = getCameraModeUI();
+  }
+  if ((mode === 'full' || mode === 'half') && safeOpts.persist !== false) {
+    persistCameraMode(mode);
+  }
+  syncCameraButtons(cam);
+  return cam;
+}
+
+function setCostumeVfxPresetUI(presetId, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  let res = null;
+  if (typeof stage.setCostumeVfxPreset === 'function') {
+    res = stage.setCostumeVfxPreset(presetId, safeOpts);
+  } else {
+    const ok = VALID_5_VFX_PRESET_IDS.has(presetId);
+    res = {
+      ok,
+      vfxPreset: ok ? presetId : ($('costumeVfxSelect')?.value || 'crimson_magic_circle'),
+      sfxEnabled: typeof safeOpts.sfxEnabled === 'boolean' ? safeOpts.sfxEnabled : Boolean($('chkCostumeSfx')?.checked),
+    };
+  }
+  if (res) {
+    syncCostumeVfxControls(res.vfxPreset, res.sfxEnabled);
+    if (safeOpts.persist !== false) {
+      persistCostumeVfx(res.vfxPreset, res.sfxEnabled);
+    }
+  }
+  return res;
+}
+
+async function previewCostumeVfxUI(presetId = null, opts = {}) {
+  const targetPreset =
+    typeof presetId === 'string' && presetId.trim()
+      ? presetId.trim()
+      : ($('costumeVfxSelect')?.value || 'crimson_magic_circle');
+  if (typeof stage.previewCostumeVfx === 'function') {
+    return await stage.previewCostumeVfx(targetPreset, opts);
+  }
+  return {
+    ok: false,
+    presetId: targetPreset,
+    mode: opts?.localizedSlot ? 'localized' : 'full',
+    durationMs: 0,
+    sfxPlayed: false,
+    activeParticlesPeak: 0,
+  };
+}
+
+async function loadCostumeCatalog() {
+  try {
+    const resp = await fetch('/api/costumes', { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const raw = await resp.json();
+    if (raw && Array.isArray(raw.outfits) && raw.outfits.length > 0) {
+      const normalized = normalizeCostumeCatalogPayload(raw);
+      uiState.costumeCatalog = normalized;
+      if (typeof stage.setCostumeCatalog === 'function') {
+        stage.setCostumeCatalog(raw);
+      }
+      renderWardrobeOutfits(normalized);
+      syncWardrobeUI();
+      return normalized;
+    }
+  } catch (err) {
+    console.warn('[Wardrobe] /api/costumes load failed, using fallback catalog:', err);
+  }
+  const fb = buildFallbackCostumeCatalog();
+  uiState.costumeCatalog = fb;
+  renderWardrobeOutfits(fb);
+  syncWardrobeUI();
+  return fb;
 }
 
 // 3. Render Quick Chat Prompts & Direct TTS Language Presets
@@ -3306,9 +4124,13 @@ async function playDemoSample() {
 
 function setFramingUI(preset) {
   stage.setFraming(preset);
+  const norm = preset === 'half' ? 'halfbody' : preset;
   document.querySelectorAll('[data-framing]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.framing === preset);
+    b.classList.toggle('active', b.dataset.framing === norm);
   });
+  if (preset === 'full' || preset === 'halfbody' || preset === 'half') {
+    persistCameraMode(preset === 'full' ? 'full' : 'half');
+  }
 }
 
 function setLipSyncModeUI(mode) {
@@ -3384,9 +4206,81 @@ $('btnLabAbFlip').addEventListener('click', () => {
   }
 });
 
-$('btnLabFrameFull').addEventListener('click', () => setFramingUI('full'));
-$('btnLabFrameHalf').addEventListener('click', () => setFramingUI('halfbody'));
+$('btnLabFrameFull').addEventListener('click', () => setCameraModeUI('full'));
+$('btnLabFrameHalf').addEventListener('click', () => setCameraModeUI('half'));
 $('btnLabFrameClose').addEventListener('click', () => setFramingUI('closeup'));
+
+$('btnLabPlayMotion').addEventListener('click', () => {
+  const motionName = $('labMotionSelect').value;
+  if (!motionName) return;
+  clearManualDirectorOverride();
+  stage.playMotionByName(motionName);
+  refreshOverlayPillFromStage();
+  refreshDirectorReadout();
+  showToast(`播放动作：${getMotionDisplayLabel(motionName)}`);
+});
+
+// Wardrobe & Standard 3-Slot & VFX Events
+$('btnToggleWardrobe').addEventListener('click', () => {
+  const card = $('wardrobeCard');
+  const collapsed = card.classList.toggle('collapsed');
+  const btn = $('btnToggleWardrobe');
+  btn.textContent = collapsed ? '展开' : '收起';
+  btn.setAttribute('aria-expanded', String(!collapsed));
+});
+
+$('slotHeadgearGroup').querySelectorAll('[data-slot="headgear"]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.target;
+    if (btn.classList.contains('slot-locked') || btn.getAttribute('aria-disabled') === 'true') {
+      const hint =
+        target === 'beast_ears'
+          ? '请先摘下魔导帽再佩戴兽耳'
+          : '请先摘下兽耳再佩戴魔导帽';
+      showToast(hint);
+      return;
+    }
+    applyManualSlot('headgear', target).catch((err) => {
+      showToast(`头饰切换失败: ${err?.message || String(err)}`);
+    });
+  });
+});
+
+$('btnSlotCape').addEventListener('click', () => {
+  const cur = getCostumeStateUI();
+  const nextTarget = cur.slots?.cape === 'on' ? 'off' : 'on';
+  applyManualSlot('cape', nextTarget).catch((err) => {
+    showToast(`披风切换失败: ${err?.message || String(err)}`);
+  });
+});
+
+$('btnSlotEyepatch').addEventListener('click', () => {
+  const cur = getCostumeStateUI();
+  const nextTarget = cur.slots?.eyepatch === 'on' ? 'off' : 'on';
+  applyManualSlot('eyepatch', nextTarget).catch((err) => {
+    showToast(`眼罩切换失败: ${err?.message || String(err)}`);
+  });
+});
+
+$('costumeVfxSelect').addEventListener('change', (e) => {
+  const res = setCostumeVfxPresetUI(e.target.value);
+  if (res && res.ok) {
+    const label = e.target.options[e.target.selectedIndex]?.textContent || res.vfxPreset;
+    showToast(`换装特效：${label}`);
+  }
+});
+
+$('btnPreviewCostumeVfx').addEventListener('click', () => {
+  previewCostumeVfxUI($('costumeVfxSelect').value).catch((err) => {
+    showToast(`特效试演失败: ${err?.message || String(err)}`);
+  });
+});
+
+$('chkCostumeSfx').addEventListener('change', (e) => {
+  const enabled = Boolean(e.currentTarget.checked);
+  setCostumeVfxPresetUI($('costumeVfxSelect').value, { sfxEnabled: enabled });
+  showToast(enabled ? '已开启换装合成魔力音效' : '已关闭换装合成魔力音效');
+});
 
 $('labPhysicsPresetSelect').addEventListener('change', (e) => {
   setPhysicsPresetUI(e.target.value);
@@ -3818,7 +4712,13 @@ $('syncOffsetSlider').addEventListener('input', syncLipSyncTuning);
 
 // Stage controls
 document.querySelectorAll('[data-framing]').forEach((btn) => {
-  btn.addEventListener('click', () => setFramingUI(btn.dataset.framing));
+  btn.addEventListener('click', () => {
+    if (btn.dataset.cameraMode === 'full' || btn.dataset.cameraMode === 'half') {
+      setCameraModeUI(btn.dataset.cameraMode);
+    } else {
+      setFramingUI(btn.dataset.framing);
+    }
+  });
 });
 
 $('btnFollow').addEventListener('click', (e) => {
@@ -3886,7 +4786,7 @@ $('btnToggleTelemetry').addEventListener('click', (e) => {
   }
 });
 
-// 6. Expose Automation & Inspection Handle (29 Task 1-4 core hooks + 11 audio/lab hooks = 40)
+// 6. Expose Automation & Inspection Handle (40 Task 1-5 core hooks + 8 Task 7 costume/camera/VFX hooks = 48)
 window.__MEGUMIN_STUDIO__ = {
   getModelInfo: () => stage.getModelInfo(),
   getLastLipSync: () => stage.getLastLipSync(),
@@ -3956,6 +4856,14 @@ window.__MEGUMIN_STUDIO__ = {
   getAudioDynamicsState: () => getAudioDynamicsStateUI(),
   setDynamicAudioEnabled: (enabled) => setDynamicAudioEnabledUI(enabled, { silent: true }),
   setMasterVolume: (multiplier) => setMasterVolumeUI(multiplier),
+  getCostumeCatalog: () => getCostumeCatalogUI(),
+  getCostumeState: () => getCostumeStateUI(),
+  setCostume: (outfitId, opts = {}) => setCostumeUI(outfitId, opts),
+  setStandardSlot: (slot, target, opts = {}) => setStandardSlotUI(slot, target, opts),
+  getCameraMode: () => getCameraModeUI(),
+  setCameraMode: (mode, opts = {}) => setCameraModeUI(mode, opts),
+  setCostumeVfxPreset: (presetId, opts = {}) => setCostumeVfxPresetUI(presetId, opts),
+  previewCostumeVfx: (presetId = null, opts = {}) => previewCostumeVfxUI(presetId, opts),
 };
 
 // 7. Bootstrap
@@ -3964,6 +4872,12 @@ renderPresets();
 renderLabPhysicsDemoChips();
 renderLabMicroActionChips();
 renderLabDirectorPresetChips();
+renderWardrobeOutfits(buildFallbackCostumeCatalog());
+syncCostumeVfxControls(initialCostumeVfx.preset, initialCostumeVfx.sfxEnabled);
+syncCameraButtons({
+  mode: initialCameraMode,
+  legacyFraming: initialCameraMode === 'full' ? 'full' : 'halfbody',
+});
 refreshDirectorReadout();
 hydrateMotionLabState();
 syncVoiceLangButtons('auto');
@@ -3977,8 +4891,28 @@ hydrateChatHistory();
 getMemoryProfileUI();
 setInterval(pollStatus, 5000);
 
-window.__LIVE2D_RUNTIME_READY__
-  .then(() => stage.init())
+const costumeCatalogPromise = loadCostumeCatalog();
+
+Promise.all([window.__LIVE2D_RUNTIME_READY__, costumeCatalogPromise])
+  .then(async ([, loadedCatalog]) => {
+    if (typeof stage.setCostumeVfxPreset === 'function') {
+      stage.setCostumeVfxPreset(initialCostumeVfx.preset, {
+        sfxEnabled: initialCostumeVfx.sfxEnabled,
+      });
+    }
+    await stage.init({
+      catalog: loadedCatalog,
+      initialOutfit: initialCostumeState.outfit,
+      initialSlots: initialCostumeState.slots,
+      cameraMode: initialCameraMode,
+      vfxPreset: initialCostumeVfx.preset,
+      sfxEnabled: initialCostumeVfx.sfxEnabled,
+    });
+    if (typeof stage.setCameraMode === 'function') {
+      syncCameraButtons(stage.setCameraMode(initialCameraMode, { immediate: true }));
+    }
+    syncWardrobeUI();
+  })
   .catch((err) => {
     $('stageLoadingText').textContent = 'Live2D 初始化失败: ' + (err?.message || String(err));
     console.error('[MeguminLive2DStage] init error:', err);

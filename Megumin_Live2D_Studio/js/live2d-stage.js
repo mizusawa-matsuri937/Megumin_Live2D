@@ -316,7 +316,7 @@ export function shouldMaskOverlayParam(
 export function shouldSuppressAutoEyeBlink(motionName, directorConfig = null) {
   const key = typeof motionName === 'string' ? motionName.trim() : '';
   if (!key) return false;
-  if (key === '00_Skill_02') return true;
+  if (key === '00_Skill_02' || key === '102_めぐみん') return true;
   const mc =
     directorConfig &&
     typeof directorConfig === 'object' &&
@@ -418,18 +418,24 @@ export function stepOverlaysAndLightGate({
   overlaySlots,
   readParam = defaultReadCoreParam,
   writeParam = defaultWriteCoreParam,
+  preserveNativeLight = false,
+  activeMotion = null,
+  isExhausted = false,
 } = {}) {
   if (!cm || !paramMap) return;
   const dtMs = Math.max(0, Number(dt) || 0) * 1000;
   const hasSlots = Boolean(overlaySlots && typeof overlaySlots.entries === 'function' && overlaySlots.size > 0);
   const pLight = paramMap.get('PARAM_LIGHT');
+  const normMotion = typeof activeMotion === 'string' ? activeMotion.trim() : '';
+  const exhaustedCtx = Boolean(isExhausted || normMotion === '00_Skill_02');
+  const keepNativeLight = !exhaustedCtx && (Boolean(preserveNativeLight) || normMotion === '102_めぐみん');
   if (!hasSlots) {
     if (pLight) {
       const baseLight = readParam(cm, pLight);
       if (baseLight > 0) {
         const hi = Math.min(pLight.max, PARAM_LIGHT_SAFE_MAX);
         const lo = Math.max(0, pLight.min);
-        writeParam(cm, pLight, clamp(0, lo, hi));
+        writeParam(cm, pLight, keepNativeLight ? clamp(baseLight, lo, hi) : clamp(0, lo, hi));
       }
     }
     return;
@@ -519,19 +525,23 @@ export function stepOverlaysAndLightGate({
   }
   _OVERLAY_DELETE_KEYS.length = 0;
 
-  // Always gate & clamp PARAM_LIGHT by live Eye_01 weight (even when overlaySlots is empty)
+  // Always gate & clamp PARAM_LIGHT by live Eye_01 weight (or native 102_めぐみん starlight when non-exhausted)
   if (pLight) {
     const baseLight = readParam(cm, pLight);
     if (baseLight > 0 || eyeW > 0 || eyeSumV > 0) {
-      const outLight = mixOverlayParameterValue({
-        pid: 'PARAM_LIGHT',
-        base: baseLight,
-        totalW: eyeW,
-        sumV: eyeSumV,
-        eyeW,
-        pMin: pLight.min,
-        pMax: pLight.max,
-      });
+      const hi = Math.min(pLight.max, PARAM_LIGHT_SAFE_MAX);
+      const lo = Math.max(0, pLight.min);
+      const outLight = keepNativeLight
+        ? clamp(Math.max(baseLight, eyeSumV), lo, hi)
+        : mixOverlayParameterValue({
+            pid: 'PARAM_LIGHT',
+            base: baseLight,
+            totalW: eyeW,
+            sumV: eyeSumV,
+            eyeW,
+            pMin: pLight.min,
+            pMax: pLight.max,
+          });
       writeParam(cm, pLight, outLight);
     }
   }
@@ -614,6 +624,1429 @@ export function readCoreParamSnapshot(cm, paramMap, readParam = defaultReadCoreP
   return snap;
 }
 
+// --- Task 7: Standard 3-Slot State Machine & 12-Combo Carrier/Mask Resolver (R04 / AC03) ---
+
+export const DEFAULT_STANDARD_SLOTS = Object.freeze({
+  headgear: 'none',
+  cape: 'off',
+  eyepatch: 'off',
+});
+
+export const STANDARD_SLOT_EDGES = Object.freeze({
+  headgear: Object.freeze({
+    none: Object.freeze(['wizard_hat', 'beast_ears']),
+    wizard_hat: Object.freeze(['none']),
+    beast_ears: Object.freeze(['none']),
+  }),
+  cape: Object.freeze({
+    off: Object.freeze(['on']),
+    on: Object.freeze(['off']),
+  }),
+  eyepatch: Object.freeze({
+    off: Object.freeze(['on']),
+    on: Object.freeze(['off']),
+  }),
+});
+
+export const CAPE_10_ARTMESH_IDS = Object.freeze([
+  'ArtMesh28', 'ArtMesh33', 'ArtMesh55', 'ArtMesh56', 'ArtMesh64',
+  'ArtMesh65', 'ArtMesh66', 'ArtMesh67', 'ArtMesh68', 'ArtMesh134',
+]);
+
+export const EYE_L_13_ARTMESH_IDS = Object.freeze([
+  'ArtMesh190', 'ArtMesh188', 'ArtMesh187', 'ArtMesh238', 'ArtMesh237',
+  'ArtMesh185', 'ArtMesh236', 'ArtMesh184', 'ArtMesh183', 'ArtMesh182',
+  'ArtMesh181', 'ArtMesh180', 'ArtMesh172',
+]);
+
+const EYEPATCH_COMPANION_BONE_PARAM_IDS = Object.freeze([
+  'PARAM_ANGLE_X',
+  'PARAM_ANGLE_Y',
+  'PARAM_ANGLE_Z',
+  'PARAM_BODY_ANGLE_X',
+  'PARAM_BODY_ANGLE_Y',
+  'PARAM_BODY_ANGLE_Z',
+  'PARAM_BREATH',
+  'PARAM_STRETCH',
+  'PARAM_POSITION_X',
+  'PARAM_POSITION_Y',
+  'PARAM_ROTATION_Z',
+]);
+
+// Reference ArtMesh150 face triangle (v34, v35, v58) & Eyepatch ArtMesh144 default bounds
+// for zero-flicker affine fallback while companion Eyepatch .moc3 is still loading.
+const FALLBACK_FACE_V0_X = -0.72;
+const FALLBACK_FACE_V0_Y = 1500.58;
+const FALLBACK_FACE_V1_X = 182.09;
+const FALLBACK_FACE_V1_Y = 1503.88;
+const FALLBACK_FACE_V2_X = 85.19;
+const FALLBACK_FACE_V2_Y = 1302.26;
+const FALLBACK_EYE_CORNERS_WORLD = Object.freeze([
+  [30.68, 1484.53],  // top-left
+  [189.62, 1484.53], // top-right
+  [189.62, 1306.78], // bottom-right
+  [30.68, 1306.78],  // bottom-left
+]);
+const FALLBACK_EYE_QUAD_UVS = new Float32Array([
+  0.52940, 1.0 - 0.52714,
+  0.57596, 1.0 - 0.52714,
+  0.57596, 1.0 - 0.47507,
+  0.52940, 1.0 - 0.47507,
+]);
+const FALLBACK_EYE_QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
+const FALLBACK_EYE_BARY = (() => {
+  const det =
+    (FALLBACK_FACE_V1_Y - FALLBACK_FACE_V2_Y) * (FALLBACK_FACE_V0_X - FALLBACK_FACE_V2_X) +
+    (FALLBACK_FACE_V2_X - FALLBACK_FACE_V1_X) * (FALLBACK_FACE_V0_Y - FALLBACK_FACE_V2_Y);
+  const out = new Float32Array(12);
+  for (let i = 0; i < 4; i++) {
+    const px = FALLBACK_EYE_CORNERS_WORLD[i][0];
+    const py = FALLBACK_EYE_CORNERS_WORLD[i][1];
+    const w0 =
+      ((FALLBACK_FACE_V1_Y - FALLBACK_FACE_V2_Y) * (px - FALLBACK_FACE_V2_X) +
+        (FALLBACK_FACE_V2_X - FALLBACK_FACE_V1_X) * (py - FALLBACK_FACE_V2_Y)) / det;
+    const w1 =
+      ((FALLBACK_FACE_V2_Y - FALLBACK_FACE_V0_Y) * (px - FALLBACK_FACE_V2_X) +
+        (FALLBACK_FACE_V0_X - FALLBACK_FACE_V2_X) * (py - FALLBACK_FACE_V2_Y)) / det;
+    out[i * 3] = w0;
+    out[i * 3 + 1] = w1;
+    out[i * 3 + 2] = 1 - w0 - w1;
+  }
+  return out;
+})();
+
+export function normalizeStandardSlots(raw = null) {
+  const src = raw && typeof raw === 'object' ? raw : DEFAULT_STANDARD_SLOTS;
+  const headgear =
+    src.headgear === 'wizard_hat' || src.headgear === 'beast_ears' ? src.headgear : 'none';
+  const cape = src.cape === 'on' ? 'on' : 'off';
+  const eyepatch = src.eyepatch === 'on' ? 'on' : 'off';
+  return { headgear, cape, eyepatch };
+}
+
+export function planSlotTransition(state, slot, target) {
+  const cur = normalizeStandardSlots(state);
+  const edges = STANDARD_SLOT_EDGES[slot];
+  if (!edges || !(cur[slot] in edges)) {
+    return { ok: false, steps: [], nextState: cur, reason: 'unknown_slot' };
+  }
+  const allowedTargets = slot === 'headgear' ? ['none', 'wizard_hat', 'beast_ears'] : ['off', 'on'];
+  if (!allowedTargets.includes(target)) {
+    return { ok: false, steps: [], nextState: cur, reason: 'invalid_target' };
+  }
+  if (cur[slot] === target) {
+    return { ok: true, steps: [], nextState: cur, reason: 'noop' };
+  }
+  if (edges[cur[slot]].includes(target)) {
+    const nextState = { ...cur, [slot]: target };
+    return {
+      ok: true,
+      steps: [{ slot, from: cur[slot], to: target }],
+      nextState,
+      reason: 'direct',
+    };
+  }
+  if (slot === 'headgear' && target !== 'none' && edges.none.includes(target)) {
+    const midState = { ...cur, headgear: 'none' };
+    const nextState = { ...midState, headgear: target };
+    return {
+      ok: true,
+      steps: [
+        { slot: 'headgear', from: cur.headgear, to: 'none' },
+        { slot: 'headgear', from: 'none', to: target },
+      ],
+      nextState,
+      reason: 'via_none',
+    };
+  }
+  return { ok: false, steps: [], nextState: cur, reason: 'forbidden' };
+}
+
+export function resolveStandardCarrierAndMask(rawSlots) {
+  const slots = normalizeStandardSlots(rawSlots);
+  if (slots.headgear === 'beast_ears') {
+    return {
+      carrierId: 'Megumin_Standard_BeastEars_Variant',
+      hideHatPart: false,
+      hideCapeMeshes: slots.cape === 'off',
+      hideLeftEyeMeshes: slots.eyepatch === 'on',
+      attachEyepatchMesh: slots.eyepatch === 'on',
+      slots,
+    };
+  }
+  if (slots.eyepatch === 'on') {
+    return {
+      carrierId: 'Megumin_Standard_Eyepatch',
+      hideHatPart: slots.headgear === 'none',
+      hideCapeMeshes: slots.cape === 'off',
+      hideLeftEyeMeshes: false,
+      attachEyepatchMesh: false,
+      slots,
+    };
+  }
+  if (slots.headgear === 'none' && slots.cape === 'off') {
+    return {
+      carrierId: 'Megumin_No_Hat_or_Cape',
+      hideHatPart: false,
+      hideCapeMeshes: false,
+      hideLeftEyeMeshes: false,
+      attachEyepatchMesh: false,
+      slots,
+    };
+  }
+  return {
+    carrierId: 'Megumin_Standard',
+    hideHatPart: slots.headgear === 'none',
+    hideCapeMeshes: slots.cape === 'off',
+    hideLeftEyeMeshes: false,
+    attachEyepatchMesh: false,
+    slots,
+  };
+}
+
+// --- Task 7: Normalized Floor-Aligned Camera Framing & Easing (R07 / AC06) ---
+
+export const FLOOR_TARGET_WORLD_Y = -1798.0;
+export const CANVAS_ORIGIN_X = 1500.0;
+export const CANVAS_ORIGIN_Y = 2250.0;
+export const FULL_BODY_REF_SPAN_Y = 4320.0;
+export const FULL_BODY_REF_SPAN_X = 2500.0;
+export const HALF_BODY_WAIST_WORLD_Y = 100.0;
+export const HALF_BODY_REF_SPAN_Y = 2390.0;
+export const HALF_BODY_REF_SPAN_X = 2200.0;
+
+export function computeNormalizedCameraTransform({
+  mode = 'half',
+  viewportW = 900,
+  viewportH = 848,
+  minYDefault = FLOOR_TARGET_WORLD_Y,
+} = {}) {
+  const w = Math.max(1, Number(viewportW) || 900);
+  const h = Math.max(1, Number(viewportH) || 848);
+  const minY = Number.isFinite(Number(minYDefault)) ? Number(minYDefault) : FLOOR_TARGET_WORLD_Y;
+  const normMode = mode === 'halfbody' ? 'half' : mode;
+
+  if (normMode === 'full') {
+    const scale = Math.min((h * 0.92) / FULL_BODY_REF_SPAN_Y, (w * 0.88) / FULL_BODY_REF_SPAN_X);
+    const floorScreenY = h * 0.95;
+    const x = w * 0.5 - scale * CANVAS_ORIGIN_X;
+    const y = floorScreenY - scale * (CANVAS_ORIGIN_Y - minY);
+    return { mode: 'full', scale, x, y, floorScreenY };
+  }
+
+  if (normMode === 'closeup') {
+    const scale = Math.min((h * 2.18) / 4500.0, (w * 1.65) / 3000.0);
+    const x = w * 0.5 - scale * CANVAS_ORIGIN_X;
+    const y = h * 0.44 - scale * 4500.0 * 0.255;
+    return { mode: 'closeup', scale, x, y, floorScreenY: null };
+  }
+
+  // Default 'half' ('halfbody' alias compatible): locks face/eyes & waist across all 14 outfits
+  const scale = Math.min((h * 0.90) / HALF_BODY_REF_SPAN_Y, (w * 0.90) / HALF_BODY_REF_SPAN_X);
+  const waistScreenY = h * 0.96;
+  const x = w * 0.5 - scale * CANVAS_ORIGIN_X;
+  const y = waistScreenY - scale * (CANVAS_ORIGIN_Y - HALF_BODY_WAIST_WORLD_Y);
+  return { mode: 'half', scale, x, y, floorScreenY: null };
+}
+
+export function easeInOutCubic(u) {
+  const t = u < 0 ? 0 : u > 1 ? 1 : u;
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+// --- Task 7: Zero-GC 4+1 Costume VFX Particle Pool & Procedural WebAudio SFX (R09 / AC08) ---
+
+export const MAX_VFX_PARTICLES = 96;
+
+export const VFX_PRESETS = Object.freeze({
+  crimson_magic_circle: Object.freeze({
+    id: 'crimson_magic_circle',
+    label: '红魔爆炎魔法阵',
+    durationMs: 900,
+    swapPeakMs: 350,
+    localizedDurationMs: 400,
+    localizedPeakMs: 150,
+    peakVeilAlpha: 0.92,
+    primaryColor: 0xff3b4e,
+    secondaryColor: 0xffd166,
+    veilColor: 0x4a0814,
+    blendAdditive: true,
+    useRings: true,
+  }),
+  starry_smoke: Object.freeze({
+    id: 'starry_smoke',
+    label: '星光魔力烟雾',
+    durationMs: 900,
+    swapPeakMs: 350,
+    localizedDurationMs: 400,
+    localizedPeakMs: 150,
+    peakVeilAlpha: 0.94,
+    primaryColor: 0x9d7bff,
+    secondaryColor: 0xf5eeff,
+    veilColor: 0x2a1d4f,
+    blendAdditive: false,
+    useRings: false,
+  }),
+  flame_burst: Object.freeze({
+    id: 'flame_burst',
+    label: '深红烈焰迸发',
+    durationMs: 880,
+    swapPeakMs: 340,
+    localizedDurationMs: 400,
+    localizedPeakMs: 150,
+    peakVeilAlpha: 0.92,
+    primaryColor: 0xe62e3a,
+    secondaryColor: 0xff8c38,
+    veilColor: 0x520f08,
+    blendAdditive: true,
+    useRings: false,
+  }),
+  petal_swirl: Object.freeze({
+    id: 'petal_swirl',
+    label: '绯樱花瓣旋风',
+    durationMs: 920,
+    swapPeakMs: 360,
+    localizedDurationMs: 400,
+    localizedPeakMs: 150,
+    peakVeilAlpha: 0.90,
+    primaryColor: 0xff9eb5,
+    secondaryColor: 0xd9385a,
+    veilColor: 0x451225,
+    blendAdditive: false,
+    useRings: false,
+  }),
+  none: Object.freeze({
+    id: 'none',
+    label: '无特效瞬切',
+    durationMs: 0,
+    swapPeakMs: 0,
+    localizedDurationMs: 0,
+    localizedPeakMs: 0,
+    peakVeilAlpha: 0.0,
+    primaryColor: 0xffffff,
+    secondaryColor: 0xffffff,
+    veilColor: 0x000000,
+    blendAdditive: false,
+    useRings: false,
+  }),
+});
+
+export const VALID_VFX_PRESET_IDS = new Set(Object.keys(VFX_PRESETS));
+
+function buildProceduralVfxTextures(PIXI) {
+  if (!PIXI || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+  const atlas = document.createElement('canvas');
+  atlas.width = 256;
+  atlas.height = 64;
+  const ctx = atlas.getContext('2d');
+  if (!ctx) return null;
+
+  // Quadrant 0 (0..64): soft radial smoke/glow puff
+  const g0 = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g0.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  g0.addColorStop(0.45, 'rgba(255,255,255,0.68)');
+  g0.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = g0;
+  ctx.fillRect(0, 0, 64, 64);
+
+  // Quadrant 1 (64..128): crisp 4-point star sparkle
+  ctx.save();
+  ctx.translate(96, 32);
+  const g1 = ctx.createRadialGradient(0, 0, 1, 0, 0, 26);
+  g1.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  g1.addColorStop(0.4, 'rgba(255,255,255,0.85)');
+  g1.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = g1;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const r = i % 2 === 0 ? 27 : 6;
+    const a = (i * Math.PI) / 4;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Quadrant 2 (128..192): diamond flame tongue
+  ctx.save();
+  ctx.translate(160, 32);
+  const g2 = ctx.createLinearGradient(0, -28, 0, 28);
+  g2.addColorStop(0.0, 'rgba(255,255,255,0.15)');
+  g2.addColorStop(0.45, 'rgba(255,255,255,0.95)');
+  g2.addColorStop(0.8, 'rgba(255,255,255,0.85)');
+  g2.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = g2;
+  ctx.beginPath();
+  ctx.moveTo(0, -28);
+  ctx.quadraticCurveTo(18, 2, 0, 28);
+  ctx.quadraticCurveTo(-18, 2, 0, -28);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Quadrant 3 (192..256): sakura petal silhouette
+  ctx.save();
+  ctx.translate(224, 32);
+  const g3 = ctx.createRadialGradient(0, 4, 2, 0, 0, 26);
+  g3.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  g3.addColorStop(0.7, 'rgba(255,255,255,0.88)');
+  g3.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = g3;
+  ctx.beginPath();
+  ctx.moveTo(0, 22);
+  ctx.bezierCurveTo(-20, 10, -20, -16, -5, -22);
+  ctx.lineTo(0, -14);
+  ctx.lineTo(5, -22);
+  ctx.bezierCurveTo(20, -16, 20, 10, 0, 22);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 256x256 crimson geometric magic rune ring
+  const ringCanvas = document.createElement('canvas');
+  ringCanvas.width = 256;
+  ringCanvas.height = 256;
+  const rctx = ringCanvas.getContext('2d');
+  if (rctx) {
+    rctx.translate(128, 128);
+    rctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    rctx.lineWidth = 4;
+    rctx.beginPath();
+    rctx.arc(0, 0, 114, 0, Math.PI * 2);
+    rctx.stroke();
+
+    rctx.lineWidth = 2;
+    rctx.beginPath();
+    rctx.arc(0, 0, 96, 0, Math.PI * 2);
+    rctx.stroke();
+
+    rctx.beginPath();
+    rctx.arc(0, 0, 62, 0, Math.PI * 2);
+    rctx.stroke();
+
+    // Dual overlapping triangles (6-point crimson mage crest)
+    for (let rot = 0; rot < 2; rot++) {
+      rctx.beginPath();
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3 + (rot * Math.PI) / 3 - Math.PI / 2;
+        const x = Math.cos(a) * 95;
+        const y = Math.sin(a) * 95;
+        if (i === 0) rctx.moveTo(x, y);
+        else rctx.lineTo(x, y);
+      }
+      rctx.closePath();
+      rctx.stroke();
+    }
+
+    // Perimeter rune ticks
+    rctx.lineWidth = 2.5;
+    for (let i = 0; i < 24; i++) {
+      const a = (i * Math.PI * 2) / 24;
+      const r0 = i % 2 === 0 ? 100 : 104;
+      const r1 = 111;
+      rctx.beginPath();
+      rctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      rctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+      rctx.stroke();
+    }
+  }
+
+  const atlasBase = new PIXI.BaseTexture(atlas);
+  const ringBase = new PIXI.BaseTexture(ringCanvas);
+  const quadrants = [
+    new PIXI.Texture(atlasBase, new PIXI.Rectangle(0, 0, 64, 64)),
+    new PIXI.Texture(atlasBase, new PIXI.Rectangle(64, 0, 64, 64)),
+    new PIXI.Texture(atlasBase, new PIXI.Rectangle(128, 0, 64, 64)),
+    new PIXI.Texture(atlasBase, new PIXI.Rectangle(192, 0, 64, 64)),
+  ];
+  const ringTexture = new PIXI.Texture(ringBase);
+  return { atlasBase, ringBase, quadrants, ringTexture };
+}
+
+export class CostumeVfxPool {
+  constructor({ maxParticles = MAX_VFX_PARTICLES, pixi = null, parentContainer = null } = {}) {
+    const cap = Math.max(16, Math.min(256, Number(maxParticles) || MAX_VFX_PARTICLES));
+    this.maxParticles = cap;
+
+    // Pre-allocated Structure-of-Arrays TypedArrays (strictly 0 heap allocations in step())
+    this._px = new Float32Array(cap);
+    this._py = new Float32Array(cap);
+    this._vx = new Float32Array(cap);
+    this._vy = new Float32Array(cap);
+    this._ay = new Float32Array(cap);
+    this._swirl = new Float32Array(cap);
+    this._scale0 = new Float32Array(cap);
+    this._scale1 = new Float32Array(cap);
+    this._rot = new Float32Array(cap);
+    this._vrot = new Float32Array(cap);
+    this._life = new Float32Array(cap);
+    this._maxLife = new Float32Array(cap);
+    this._tint = new Uint32Array(cap);
+    this._quadrant = new Uint8Array(cap);
+    this._alive = new Uint8Array(cap);
+
+    this._cursor = 0;
+    this._rngState = 0x9e3779b9;
+
+    this.active = false;
+    this.presetId = 'crimson_magic_circle';
+    this.mode = 'full';
+    this.elapsedMs = 0;
+    this.durationMs = 900;
+    this.swapPeakMs = 350;
+    this.maxHoldMs = 1200;
+    this._holdRequested = false;
+    this.holdingPeak = false;
+    this.holdElapsedMs = 0;
+    this.peakFired = false;
+    this.centerX = 450;
+    this.centerY = 420;
+    this.radiusX = 160;
+    this.radiusY = 260;
+    this.activeCount = 0;
+    this.activeParticlesPeak = 0;
+    this._emitAccum = 0;
+    this._ringAngleOuter = 0;
+    this._ringAngleInner = 0;
+    this._veilAlpha = 0;
+    this._onSwapPeak = null;
+    this._onComplete = null;
+
+    this.container = null;
+    this.sprites = null;
+    this.ringOuter = null;
+    this.ringInner = null;
+    this.peakVeil = null;
+    this._texBundle = null;
+    this._pixiBlendNormal = 0;
+    this._pixiBlendAdd = 1;
+
+    if (pixi) {
+      this.attachPixi(pixi, parentContainer);
+    }
+  }
+
+  attachPixi(PIXI, parentContainer = null) {
+    if (!PIXI || this.container) return false;
+    const bundle = buildProceduralVfxTextures(PIXI);
+    const defaultTex = bundle ? bundle.quadrants[0] : (PIXI.Texture?.WHITE || null);
+    const ringTex = bundle ? bundle.ringTexture : defaultTex;
+    this._texBundle = bundle;
+    if (PIXI.BLEND_MODES) {
+      this._pixiBlendNormal = PIXI.BLEND_MODES.NORMAL ?? 0;
+      this._pixiBlendAdd = PIXI.BLEND_MODES.ADD ?? 1;
+    }
+
+    const container = new PIXI.Container();
+    container.visible = false;
+    container.interactiveChildren = false;
+    container.zIndex = 50;
+
+    const veil = new PIXI.Sprite(defaultTex);
+    if (veil.anchor?.set) veil.anchor.set(0.5);
+    veil.visible = false;
+    container.addChild(veil);
+
+    const ringOuter = new PIXI.Sprite(ringTex);
+    if (ringOuter.anchor?.set) ringOuter.anchor.set(0.5);
+    ringOuter.visible = false;
+    container.addChild(ringOuter);
+
+    const ringInner = new PIXI.Sprite(ringTex);
+    if (ringInner.anchor?.set) ringInner.anchor.set(0.5);
+    ringInner.visible = false;
+    container.addChild(ringInner);
+
+    const sprites = new Array(this.maxParticles);
+    for (let i = 0; i < this.maxParticles; i++) {
+      const sp = new PIXI.Sprite(defaultTex);
+      if (sp.anchor?.set) sp.anchor.set(0.5);
+      sp.visible = false;
+      container.addChild(sp);
+      sprites[i] = sp;
+    }
+
+    this.container = container;
+    this.peakVeil = veil;
+    this.ringOuter = ringOuter;
+    this.ringInner = ringInner;
+    this.sprites = sprites;
+
+    if (parentContainer && typeof parentContainer.addChild === 'function') {
+      parentContainer.addChild(container);
+    }
+    return true;
+  }
+
+  _rand() {
+    let x = this._rngState | 0;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this._rngState = x || 0x9e3779b9;
+    return ((x >>> 0) % 100000) * 1e-5;
+  }
+
+  _spawnOne(presetId, localized) {
+    const idx = this._cursor;
+    this._cursor = (idx + 1) % this.maxParticles;
+    const cx = this.centerX;
+    const cy = this.centerY;
+    const rx = localized ? this.radiusX * 0.42 : this.radiusX;
+    const ry = localized ? this.radiusY * 0.34 : this.radiusY;
+    const r1 = this._rand();
+    const r2 = this._rand();
+    const r3 = this._rand();
+    const r4 = this._rand();
+    const angle = r1 * Math.PI * 2;
+    const preset = VFX_PRESETS[presetId] || VFX_PRESETS.crimson_magic_circle;
+
+    this._alive[idx] = 1;
+    this._life[idx] = 0;
+
+    if (presetId === 'crimson_magic_circle') {
+      const ringR = (0.35 + 0.65 * r2) * rx;
+      this._px[idx] = cx + Math.cos(angle) * ringR;
+      this._py[idx] = cy + (localized ? Math.sin(angle) * ry * 0.6 : (ry * 0.65 - r3 * ry * 1.1));
+      this._vx[idx] = Math.cos(angle) * (localized ? 55 : 42) * (0.4 + r4);
+      this._vy[idx] = -(localized ? 130 : 210) - r3 * 160;
+      this._ay[idx] = -60;
+      this._swirl[idx] = (r4 > 0.5 ? 1 : -1) * 1.6;
+      this._scale0[idx] = (localized ? 0.32 : 0.48) + r2 * 0.45;
+      this._scale1[idx] = 0.08;
+      this._rot[idx] = angle;
+      this._vrot[idx] = (r4 - 0.5) * 6.0;
+      this._maxLife[idx] = (localized ? 0.28 : 0.48) + r3 * (localized ? 0.16 : 0.34);
+      this._tint[idx] = r4 > 0.42 ? preset.primaryColor : preset.secondaryColor;
+      this._quadrant[idx] = r2 > 0.32 ? 1 : 0;
+    } else if (presetId === 'starry_smoke') {
+      const isStar = r2 > 0.62;
+      const dist = (0.1 + 0.55 * r3) * rx;
+      this._px[idx] = cx + Math.cos(angle) * dist;
+      this._py[idx] = cy + Math.sin(angle) * ry * 0.65;
+      const speed = (localized ? 80 : 125) * (0.4 + r4 * 0.9);
+      this._vx[idx] = Math.cos(angle) * speed;
+      this._vy[idx] = Math.sin(angle) * speed * 0.7 - (localized ? 28 : 52);
+      this._ay[idx] = -18;
+      this._swirl[idx] = 0.45;
+      this._scale0[idx] = isStar ? 0.25 + r4 * 0.35 : (localized ? 0.75 : 1.35) + r4 * 1.1;
+      this._scale1[idx] = isStar ? 0.05 : this._scale0[idx] * 1.75;
+      this._rot[idx] = r1 * Math.PI * 2;
+      this._vrot[idx] = (r4 - 0.5) * (isStar ? 5.5 : 1.4);
+      this._maxLife[idx] = (localized ? 0.32 : 0.56) + r3 * (localized ? 0.14 : 0.32);
+      this._tint[idx] = isStar ? preset.secondaryColor : preset.primaryColor;
+      this._quadrant[idx] = isStar ? 1 : 0;
+    } else if (presetId === 'flame_burst') {
+      const isSpark = r2 > 0.68;
+      const spreadX = (r1 - 0.5) * 2.0 * rx * 0.75;
+      this._px[idx] = cx + spreadX;
+      this._py[idx] = cy + (localized ? (r3 - 0.5) * ry * 0.8 : ry * 0.82 - r3 * ry * 0.65);
+      this._vx[idx] = spreadX * 1.1 + (r4 - 0.5) * 90;
+      this._vy[idx] = -(localized ? 185 : 340) - r2 * (localized ? 130 : 240);
+      this._ay[idx] = -140;
+      this._swirl[idx] = (r4 > 0.5 ? 2.4 : -2.4);
+      this._scale0[idx] = isSpark ? 0.22 + r3 * 0.28 : (localized ? 0.55 : 0.95) + r4 * 0.75;
+      this._scale1[idx] = isSpark ? 0.04 : 0.22;
+      this._rot[idx] = (r4 - 0.5) * 0.5;
+      this._vrot[idx] = (r3 - 0.5) * 3.2;
+      this._maxLife[idx] = (localized ? 0.26 : 0.42) + r4 * (localized ? 0.14 : 0.30);
+      this._tint[idx] = r3 > 0.48 ? preset.primaryColor : preset.secondaryColor;
+      this._quadrant[idx] = isSpark ? 1 : 2;
+    } else {
+      // petal_swirl
+      const orbitR = (0.35 + 0.75 * r2) * rx;
+      this._px[idx] = cx + Math.cos(angle) * orbitR;
+      this._py[idx] = cy + (localized ? (r3 - 0.5) * ry * 0.9 : ry * 0.7 - r3 * ry * 1.3);
+      this._vx[idx] = -Math.sin(angle) * (localized ? 95 : 155);
+      this._vy[idx] = -(localized ? 85 : 145) - r4 * 90;
+      this._ay[idx] = -25;
+      this._swirl[idx] = 3.2 + r4 * 1.4;
+      this._scale0[idx] = (localized ? 0.38 : 0.52) + r2 * 0.45;
+      this._scale1[idx] = this._scale0[idx] * 0.62;
+      this._rot[idx] = angle;
+      this._vrot[idx] = 2.6 + r3 * 4.2;
+      this._maxLife[idx] = (localized ? 0.34 : 0.58) + r2 * (localized ? 0.14 : 0.32);
+      this._tint[idx] = r4 > 0.38 ? preset.primaryColor : preset.secondaryColor;
+      this._quadrant[idx] = 3;
+    }
+
+    if (this.sprites && this._texBundle) {
+      const sp = this.sprites[idx];
+      sp.texture = this._texBundle.quadrants[this._quadrant[idx]];
+      sp.tint = this._tint[idx];
+      sp.blendMode = preset.blendAdditive ? this._pixiBlendAdd : this._pixiBlendNormal;
+    }
+  }
+
+  start({
+    presetId = 'crimson_magic_circle',
+    mode = 'full',
+    centerX = 450,
+    centerY = 420,
+    radiusX = 160,
+    radiusY = 260,
+    holdAtPeak = false,
+    maxHoldMs = 1200,
+    onSwapPeak = null,
+    onComplete = null,
+  } = {}) {
+    const safeId = VALID_VFX_PRESET_IDS.has(presetId) ? presetId : 'crimson_magic_circle';
+    const preset = VFX_PRESETS[safeId];
+    const isLoc = mode === 'localized';
+
+    this._alive.fill(0);
+    this.activeCount = 0;
+    this.activeParticlesPeak = 0;
+    this._emitAccum = 0;
+    this._veilAlpha = 0;
+    this.presetId = safeId;
+    this.mode = isLoc ? 'localized' : 'full';
+    this.centerX = Number.isFinite(centerX) ? centerX : 450;
+    this.centerY = Number.isFinite(centerY) ? centerY : 420;
+    this.radiusX = Math.max(40, Number.isFinite(radiusX) ? radiusX : 160);
+    this.radiusY = Math.max(40, Number.isFinite(radiusY) ? radiusY : 260);
+    this.maxHoldMs = Math.max(0, Number.isFinite(maxHoldMs) ? maxHoldMs : 1200);
+    this.elapsedMs = 0;
+    this.holdingPeak = false;
+    this.holdElapsedMs = 0;
+    this.peakFired = false;
+
+    if (safeId === 'none') {
+      this.active = false;
+      this.durationMs = 0;
+      this.swapPeakMs = 0;
+      this._holdRequested = false;
+      this._onSwapPeak = null;
+      this._onComplete = null;
+      this._hideVisuals();
+      this.peakFired = true;
+      if (typeof onSwapPeak === 'function') onSwapPeak();
+      if (typeof onComplete === 'function') onComplete();
+      return { presetId: 'none', mode: this.mode, durationMs: 0, swapPeakMs: 0 };
+    }
+
+    this.durationMs = isLoc ? preset.localizedDurationMs : preset.durationMs;
+    this.swapPeakMs = isLoc ? preset.localizedPeakMs : preset.swapPeakMs;
+    this._holdRequested = Boolean(holdAtPeak);
+    this._onSwapPeak = typeof onSwapPeak === 'function' ? onSwapPeak : null;
+    this._onComplete = typeof onComplete === 'function' ? onComplete : null;
+    this.active = true;
+    this._ringAngleOuter = 0;
+    this._ringAngleInner = 0;
+
+    if (this.container) {
+      this.container.visible = true;
+      const blend = preset.blendAdditive ? this._pixiBlendAdd : this._pixiBlendNormal;
+      if (this.peakVeil) {
+        this.peakVeil.tint = preset.veilColor;
+        this.peakVeil.blendMode = preset.blendAdditive ? this._pixiBlendAdd : this._pixiBlendNormal;
+        this.peakVeil.x = this.centerX;
+        this.peakVeil.y = this.centerY;
+        this.peakVeil.alpha = 0;
+        this.peakVeil.visible = true;
+      }
+      if (this.ringOuter && this.ringInner) {
+        this.ringOuter.tint = preset.primaryColor;
+        this.ringInner.tint = preset.secondaryColor;
+        this.ringOuter.blendMode = blend;
+        this.ringInner.blendMode = blend;
+        this.ringOuter.visible = Boolean(preset.useRings);
+        this.ringInner.visible = Boolean(preset.useRings);
+      }
+    }
+
+    const burstCount = isLoc ? 24 : 36;
+    for (let i = 0; i < burstCount; i++) {
+      this._spawnOne(safeId, isLoc);
+    }
+    this.activeCount = burstCount;
+    this.activeParticlesPeak = burstCount;
+
+    return {
+      presetId: safeId,
+      mode: this.mode,
+      durationMs: this.durationMs,
+      swapPeakMs: this.swapPeakMs,
+    };
+  }
+
+  releasePeakHold() {
+    this._holdRequested = false;
+    this.holdingPeak = false;
+  }
+
+  fadeOutCleanly() {
+    this._holdRequested = false;
+    this.holdingPeak = false;
+    this._onSwapPeak = null;
+    if (this.active && this.elapsedMs < this.swapPeakMs) {
+      this.elapsedMs = this.swapPeakMs;
+    }
+  }
+
+  _hideVisuals() {
+    if (this.container) this.container.visible = false;
+    if (this.peakVeil) this.peakVeil.visible = false;
+    if (this.ringOuter) this.ringOuter.visible = false;
+    if (this.ringInner) this.ringInner.visible = false;
+    if (this.sprites) {
+      for (let i = 0; i < this.maxParticles; i++) {
+        this.sprites[i].visible = false;
+      }
+    }
+  }
+
+  step(dtSec) {
+    if (!this.active) return 0;
+    const dt = dtSec > 0.05 ? 0.05 : (dtSec < 0 ? 0 : dtSec);
+    const dtMs = dt * 1000;
+    const preset = VFX_PRESETS[this.presetId] || VFX_PRESETS.crimson_magic_circle;
+    const isLoc = this.mode === 'localized';
+
+    if (!this.peakFired && this.elapsedMs + dtMs >= this.swapPeakMs) {
+      this.elapsedMs = this.swapPeakMs;
+      this.peakFired = true;
+      const peakCb = this._onSwapPeak;
+      this._onSwapPeak = null;
+      if (peakCb) peakCb();
+      if (this._holdRequested) {
+        this.holdingPeak = true;
+        this.holdElapsedMs = 0;
+      }
+    } else if (this.holdingPeak) {
+      this.holdElapsedMs += dtMs;
+      this.elapsedMs = this.swapPeakMs;
+      if (!this._holdRequested || this.holdElapsedMs >= this.maxHoldMs) {
+        this.holdingPeak = false;
+      }
+    } else {
+      this.elapsedMs += dtMs;
+    }
+
+    // Continuous emission during buildup & peak hold
+    if (this.holdingPeak || this.elapsedMs < this.durationMs * 0.68) {
+      const rate = isLoc ? 55 : 95;
+      this._emitAccum += rate * dt;
+      while (this._emitAccum >= 1.0) {
+        this._emitAccum -= 1.0;
+        this._spawnOne(this.presetId, isLoc);
+      }
+    }
+
+    // Veil envelope: ramps smoothly into peak, breathes gently during hold, fades out cleanly
+    const peakAlphaTarget = isLoc ? preset.peakVeilAlpha * 0.58 : preset.peakVeilAlpha;
+    let veilAlpha = 0;
+    if (this.holdingPeak) {
+      veilAlpha = peakAlphaTarget * (0.94 + 0.06 * Math.sin(this.holdElapsedMs * 0.014));
+    } else if (this.elapsedMs <= this.swapPeakMs && this.swapPeakMs > 0) {
+      const u = this.elapsedMs / this.swapPeakMs;
+      veilAlpha = peakAlphaTarget * easeInOutCubic(u);
+    } else {
+      const remSpan = Math.max(1, this.durationMs - this.swapPeakMs);
+      const u = clamp((this.elapsedMs - this.swapPeakMs) / remSpan, 0, 1);
+      veilAlpha = peakAlphaTarget * (1 - easeInOutCubic(u));
+    }
+    this._veilAlpha = veilAlpha;
+
+    // Update particles strictly in-place (zero allocations)
+    const cap = this.maxParticles;
+    const alive = this._alive;
+    const px = this._px;
+    const py = this._py;
+    const vx = this._vx;
+    const vy = this._vy;
+    const ay = this._ay;
+    const swirl = this._swirl;
+    const scale0 = this._scale0;
+    const scale1 = this._scale1;
+    const rot = this._rot;
+    const vrot = this._vrot;
+    const life = this._life;
+    const maxLife = this._maxLife;
+    const sprites = this.sprites;
+    const cx = this.centerX;
+    const cy = this.centerY;
+    let liveCount = 0;
+
+    for (let i = 0; i < cap; i++) {
+      if (alive[i] === 0) {
+        if (sprites) sprites[i].visible = false;
+        continue;
+      }
+      const nextLife = life[i] + dt;
+      const mLife = maxLife[i];
+      if (nextLife >= mLife) {
+        alive[i] = 0;
+        if (sprites) sprites[i].visible = false;
+        continue;
+      }
+      life[i] = nextLife;
+      const u = nextLife / mLife;
+
+      vy[i] += ay[i] * dt;
+      const sw = swirl[i];
+      if (sw !== 0) {
+        const dx = px[i] - cx;
+        const dy = py[i] - cy;
+        vx[i] += (-dy * 0.55 * sw - dx * 0.35) * dt;
+      }
+      px[i] += vx[i] * dt;
+      py[i] += vy[i] * dt;
+      rot[i] += vrot[i] * dt;
+      liveCount += 1;
+
+      if (sprites) {
+        const sp = sprites[i];
+        const sc = scale0[i] + (scale1[i] - scale0[i]) * u;
+        const fadeIn = u < 0.16 ? u / 0.16 : 1.0;
+        const fadeOut = u > 0.62 ? 1.0 - (u - 0.62) / 0.38 : 1.0;
+        sp.x = px[i];
+        sp.y = py[i];
+        sp.scale.x = sc;
+        sp.scale.y = sc;
+        sp.rotation = rot[i];
+        sp.alpha = fadeIn * fadeOut;
+        sp.visible = true;
+      }
+    }
+
+    this.activeCount = liveCount;
+    if (liveCount > this.activeParticlesPeak) {
+      this.activeParticlesPeak = liveCount;
+    }
+
+    // Update magic rings & peak veil sprites
+    if (this.peakVeil) {
+      const rxScale = (this.radiusX * (isLoc ? 2.4 : 4.6)) / 64;
+      const ryScale = (this.radiusY * (isLoc ? 2.4 : 4.2)) / 64;
+      this.peakVeil.x = cx;
+      this.peakVeil.y = cy;
+      this.peakVeil.scale.x = rxScale;
+      this.peakVeil.scale.y = ryScale;
+      this.peakVeil.alpha = veilAlpha;
+      this.peakVeil.visible = veilAlpha > 0.005;
+    }
+
+    if (preset.useRings && this.ringOuter && this.ringInner) {
+      const progress = this.durationMs > 0 ? clamp(this.elapsedMs / this.durationMs, 0, 1) : 1;
+      const ringEnv = Math.sin(Math.PI * progress);
+      this._ringAngleOuter += dt * 1.95;
+      this._ringAngleInner -= dt * 2.75;
+      const baseR = (this.radiusX * (isLoc ? 1.15 : 2.15)) / 128;
+      const expand = 0.45 + 0.82 * easeInOutCubic(Math.min(1, progress * 1.45));
+      this.ringOuter.x = cx;
+      this.ringOuter.y = isLoc ? cy : cy + this.radiusY * 0.25;
+      this.ringOuter.scale.x = baseR * expand;
+      this.ringOuter.scale.y = baseR * expand * (isLoc ? 0.95 : 0.42);
+      this.ringOuter.rotation = this._ringAngleOuter;
+      this.ringOuter.alpha = clamp(ringEnv * 1.15, 0, 0.95);
+      this.ringOuter.visible = ringEnv > 0.01;
+
+      this.ringInner.x = cx;
+      this.ringInner.y = cy - (isLoc ? 0 : this.radiusY * 0.12);
+      this.ringInner.scale.x = baseR * expand * 0.72;
+      this.ringInner.scale.y = baseR * expand * 0.72;
+      this.ringInner.rotation = this._ringAngleInner;
+      this.ringInner.alpha = clamp(ringEnv * 0.95, 0, 0.9);
+      this.ringInner.visible = ringEnv > 0.01;
+    }
+
+    if (!this.holdingPeak && (this.elapsedMs >= this.durationMs + 240 || (this.elapsedMs >= this.durationMs && liveCount === 0))) {
+      this.active = false;
+      this.activeCount = 0;
+      this._veilAlpha = 0;
+      this._hideVisuals();
+      const doneCb = this._onComplete;
+      this._onComplete = null;
+      if (doneCb) doneCb();
+    }
+
+    return liveCount;
+  }
+
+  getTelemetry() {
+    return {
+      active: this.active,
+      presetId: this.presetId,
+      mode: this.mode,
+      elapsedMs: Number(this.elapsedMs.toFixed(1)),
+      durationMs: this.durationMs,
+      swapPeakMs: this.swapPeakMs,
+      peakFired: this.peakFired,
+      holdingPeak: this.holdingPeak,
+      activeCount: this.activeCount,
+      activeParticlesPeak: this.activeParticlesPeak,
+      veilAlpha: Number(this._veilAlpha.toFixed(3)),
+      maxParticles: this.maxParticles,
+    };
+  }
+}
+
+/**
+ * Pure WebAudio procedural magic chime synthesizer (R09 / AC08).
+ * Connects directly to `audioCtx.destination` (NEVER `voiceSourceBus`), zero external audio assets.
+ * Silent no-op if `sfxEnabled !== true` or `audioCtx` is absent/not running.
+ */
+export function playCostumeChime(audioCtx, presetId, { sfxEnabled = false, localized = false } = {}) {
+  if (!sfxEnabled || !presetId || presetId === 'none') return false;
+  if (!audioCtx || audioCtx.state !== 'running' || !audioCtx.destination) return false;
+  if (typeof audioCtx.createGain !== 'function') return false;
+
+  try {
+    const t0 = Number(audioCtx.currentTime) || 0;
+    const masterGain = audioCtx.createGain();
+    const peakGain = localized ? 0.13 : 0.19; // <= -14 dBFS
+    masterGain.gain.setValueAtTime(peakGain, t0);
+    masterGain.connect(audioCtx.destination);
+
+    const scheduleTone = (freqStart, freqEnd, startOff, dur, type, amp) => {
+      if (typeof audioCtx.createOscillator !== 'function') return;
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freqStart, t0 + startOff);
+      if (freqEnd !== freqStart) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + startOff + dur);
+      }
+      g.gain.setValueAtTime(0.0001, t0 + startOff);
+      g.gain.linearRampToValueAtTime(amp, t0 + startOff + Math.min(0.02, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + startOff + dur);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          g.disconnect();
+        } catch {}
+      };
+      osc.start(t0 + startOff);
+      osc.stop(t0 + startOff + dur + 0.01);
+    };
+
+    const scheduleNoise = (filterType, fStart, fEnd, startOff, dur, amp) => {
+      if (
+        typeof audioCtx.createBuffer !== 'function' ||
+        typeof audioCtx.createBufferSource !== 'function' ||
+        typeof audioCtx.createBiquadFilter !== 'function'
+      ) {
+        return;
+      }
+      const sr = audioCtx.sampleRate || 24000;
+      const len = Math.max(64, Math.floor(sr * dur));
+      const buf = audioCtx.createBuffer(1, len, sr);
+      const data = buf.getChannelData(0);
+      let seed = 0x12345678;
+      for (let i = 0; i < len; i++) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        data[i] = (seed / 0xffffffff) * 2 - 1;
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const flt = audioCtx.createBiquadFilter();
+      flt.type = filterType;
+      flt.frequency.setValueAtTime(fStart, t0 + startOff);
+      flt.frequency.exponentialRampToValueAtTime(Math.max(40, fEnd), t0 + startOff + dur);
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.0001, t0 + startOff);
+      g.gain.linearRampToValueAtTime(amp, t0 + startOff + Math.min(0.025, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + startOff + dur);
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(masterGain);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          flt.disconnect();
+          g.disconnect();
+        } catch {}
+      };
+      src.start(t0 + startOff);
+      src.stop(t0 + startOff + dur + 0.01);
+    };
+
+    let totalDur = localized ? 0.24 : 0.40;
+    if (presetId === 'crimson_magic_circle') {
+      const notes = localized ? [587.33, 880.0, 1174.66] : [587.33, 880.0, 1174.66, 1479.98];
+      for (let i = 0; i < notes.length; i++) {
+        scheduleTone(notes[i], notes[i] * 1.01, i * 0.055, 0.19, i % 2 === 0 ? 'triangle' : 'sine', 0.42);
+      }
+      scheduleNoise('bandpass', 2400, 4200, 0.02, localized ? 0.16 : 0.28, 0.22);
+    } else if (presetId === 'starry_smoke') {
+      scheduleNoise('lowpass', 900, 320, 0.0, localized ? 0.14 : 0.19, 0.48);
+      scheduleTone(1318.51, 1318.51, 0.05, 0.22, 'sine', 0.36);
+      scheduleTone(1975.53, 1975.53, 0.12, 0.24, 'sine', 0.30);
+    } else if (presetId === 'flame_burst') {
+      scheduleNoise('bandpass', 240, 680, 0.0, 0.14, 0.52);
+      scheduleNoise('bandpass', 680, 180, 0.10, localized ? 0.14 : 0.26, 0.44);
+      scheduleTone(110.0, 55.0, 0.0, localized ? 0.18 : 0.26, 'sine', 0.55);
+    } else if (presetId === 'petal_swirl') {
+      const notes = localized ? [739.99, 987.77, 1174.66] : [739.99, 880.0, 987.77, 1174.66, 1479.98];
+      for (let i = 0; i < notes.length; i++) {
+        scheduleTone(notes[i], notes[i], i * 0.048, 0.20, 'sine', 0.34);
+      }
+    } else {
+      totalDur = 0.20;
+      scheduleTone(880, 1174.66, 0, 0.18, 'sine', 0.30);
+    }
+
+    if (typeof setTimeout === 'function') {
+      setTimeout(() => {
+        try {
+          masterGain.disconnect();
+        } catch {}
+      }, Math.round((totalDur + 0.08) * 1000));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildDefaultCostumeCatalog() {
+  const outfits = [
+    {
+      id: 'standard',
+      name: '红魔冒险者常服',
+      category: '01_Standard_Variants',
+      category_label: '常服与配饰衍生',
+      summary: '红魔族标志性绯红短裙冒险装，支持魔导帽/兽耳、披风与封印眼罩自由穿脱。',
+      supports_slots: true,
+      default_carrier: 'Megumin_No_Hat_or_Cape',
+      carriers: [
+        'Megumin_No_Hat_or_Cape',
+        'Megumin_Standard',
+        'Megumin_Standard_Eyepatch',
+        'Megumin_Standard_BeastEars_Variant',
+      ],
+      debut_motion: '00_Appeal_01',
+      exclusive_motions: ['00_Excite_02'],
+    },
+    {
+      id: 'school_outfit',
+      name: '红魔之里校服',
+      category: '02_Casual_Seasonal',
+      category_label: '日常与季节',
+      summary: '红魔之里魔法学园制服配深红披风、胸前蝴蝶结与爆炎长筒皮靴。',
+      supports_slots: false,
+      default_carrier: 'Megumin_School_Outfit',
+      carriers: ['Megumin_School_Outfit'],
+      debut_motion: '00_Pride_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'winter_outfit',
+      name: '冬日白斗篷雪地靴装',
+      category: '02_Casual_Seasonal',
+      category_label: '日常与季节',
+      summary: '雪白羊羔毛领暖冬斗篷配厚实雪地靴。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Winter_Outfit',
+      carriers: ['Megumin_Winter_Outfit'],
+      debut_motion: '00_Happy_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'swimsuit',
+      name: '夏日荷叶边泳装',
+      category: '02_Casual_Seasonal',
+      category_label: '日常与季节',
+      summary: '红黑荷叶边夏日海滨泳装（赤脚）。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Swimsuit',
+      carriers: ['Megumin_Swimsuit'],
+      debut_motion: '00_Shame_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'bath',
+      name: '温泉浴巾装',
+      category: '02_Casual_Seasonal',
+      category_label: '日常与季节',
+      summary: '温泉出浴白色裹身浴巾装（赤脚）。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Bath',
+      carriers: ['Megumin_Bath'],
+      debut_motion: '00_Shame_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'pajamas',
+      name: '居家宽松睡衣',
+      category: '02_Casual_Seasonal',
+      category_label: '日常与季节',
+      summary: '舒适宽松的居家睡衣。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Pajamas',
+      carriers: ['Megumin_Pajamas'],
+      debut_motion: '00_Wait_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'cafe_worker',
+      name: '咖啡厅侍者制服',
+      category: '03_Event_Limited',
+      category_label: '限定与盛装',
+      summary: '蝴蝶结发带配侍者围裙与短裙制服。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Cafe_Worker',
+      carriers: ['Megumin_Cafe_Worker'],
+      debut_motion: '00_Happy_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'evening_dress',
+      name: '星夜舞台晚礼服',
+      category: '03_Event_Limited',
+      category_label: '限定与盛装',
+      summary: '华丽三层星夜舞台晚礼服配羽毛头饰，解锁专属单眼 Wink 星光定格动作 102_めぐみん。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Evening_Dress_Star_Show',
+      carriers: ['Megumin_Evening_Dress_Star_Show'],
+      debut_motion: '102_めぐみん',
+      exclusive_motions: ['102_めぐみん'],
+    },
+    {
+      id: 'legendary_adventurer',
+      name: '传说大魔法师盛装',
+      category: '03_Event_Limited',
+      category_label: '限定与盛装',
+      summary: '高耸大魔导帽与华丽长袍的传说级大魔法师盛装。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Legendary_Adventurer',
+      carriers: ['Megumin_Legendary_Adventurer'],
+      debut_motion: '00_Pride_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'maid',
+      name: '红魔哥特女仆装',
+      category: '03_Event_Limited',
+      category_label: '限定与盛装',
+      summary: '蕾丝头饰与白围裙哥特风女仆装。',
+      supports_slots: false,
+      default_carrier: 'Megumin_Maid_Matching_Pose',
+      carriers: ['Megumin_Maid_Matching_Pose'],
+      debut_motion: '00_Appeal_01',
+      exclusive_motions: [],
+    },
+    {
+      id: 'new_year_kimono',
+      name: '新年振袖行灯袴和服',
+      category: '03_Event_Limited',
+      category_label: '限定与盛装',
+      summary: '新年华丽宽袖振袖配椿花流苏发饰、行灯袴与白足袋草履。',
+      supports_slots: false,
+      default_carrier: 'Megumin_New_Year_Kimono',
+      carriers: ['Megumin_New_Year_Kimono'],
+      debut_motion: '00_Happy_01',
+      exclusive_motions: [],
+    },
+  ];
+
+  const carriers = {
+    Megumin_No_Hat_or_Cape: {
+      id: 'Megumin_No_Hat_or_Cape',
+      outfit_id: 'standard',
+      name: '惠惠 · 红魔冒险者常服（裸基底）',
+      model_url: '/models/Megumin_No_Hat_or_Cape/Megumin%20(Unknown).model3.json',
+      min_y_default: -1797.62,
+      floor_align_dy: -0.38,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Standard: {
+      id: 'Megumin_Standard',
+      outfit_id: 'standard',
+      name: '惠惠 · 红魔冒险者常服（魔导帽/披风）',
+      model_url: '/models/Megumin_Standard/Megumin%20(Standard).model3.json',
+      min_y_default: -1797.62,
+      floor_align_dy: -0.38,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Standard_Eyepatch: {
+      id: 'Megumin_Standard_Eyepatch',
+      outfit_id: 'standard',
+      name: '惠惠 · 红魔冒险者常服（封印眼罩）',
+      model_url: '/models/Megumin_Standard_Eyepatch/Megumin%20(Unknown).model3.json',
+      min_y_default: -1797.62,
+      floor_align_dy: -0.38,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Standard_BeastEars_Variant: {
+      id: 'Megumin_Standard_BeastEars_Variant',
+      outfit_id: 'standard',
+      name: '惠惠 · 红魔冒险者常服（兽耳）',
+      model_url: '/models/Megumin_Standard_BeastEars_Variant/Megumin%20(Unknown).model3.json',
+      min_y_default: -1797.62,
+      floor_align_dy: -0.38,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 20,
+      expressions_count: 9,
+      exclusive_motions: ['00_Excite_02'],
+    },
+    Megumin_School_Outfit: {
+      id: 'Megumin_School_Outfit',
+      outfit_id: 'school_outfit',
+      name: '惠惠 · 红魔校服（爆炎皮靴版）',
+      model_url: '/models/Megumin_School_Outfit/Megumin%20(Explosive%20Devotion).model3.json',
+      min_y_default: -1797.62,
+      floor_align_dy: -0.38,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Winter_Outfit: {
+      id: 'Megumin_Winter_Outfit',
+      outfit_id: 'winter_outfit',
+      name: '惠惠 · 冬日白斗篷雪地靴装',
+      model_url: '/models/Megumin_Winter_Outfit/Megumin%20(Winter%20Layers).model3.json',
+      min_y_default: -1800.15,
+      floor_align_dy: 2.15,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Swimsuit: {
+      id: 'Megumin_Swimsuit',
+      outfit_id: 'swimsuit',
+      name: '惠惠 · 夏日荷叶边泳装',
+      model_url: '/models/Megumin_Swimsuit/Megumin%20(Beachgoer).model3.json',
+      min_y_default: -1801.68,
+      floor_align_dy: 3.68,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Bath: {
+      id: 'Megumin_Bath',
+      outfit_id: 'bath',
+      name: '惠惠 · 温泉浴巾装',
+      model_url: '/models/Megumin_Bath/Megumin%20(Squeaky%20Clean).model3.json',
+      min_y_default: -1801.66,
+      floor_align_dy: 3.66,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Pajamas: {
+      id: 'Megumin_Pajamas',
+      outfit_id: 'pajamas',
+      name: '惠惠 · 居家宽松睡衣',
+      model_url: '/models/Megumin_Pajamas/Megumin%20(Pajama%20Party).model3.json',
+      min_y_default: -1793.49,
+      floor_align_dy: -4.51,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Cafe_Worker: {
+      id: 'Megumin_Cafe_Worker',
+      outfit_id: 'cafe_worker',
+      name: '惠惠 · 咖啡厅侍者制服',
+      model_url: '/models/Megumin_Cafe_Worker/Megumi%2C%20a%20cafe%20worker..model3.json',
+      min_y_default: -1773.09,
+      floor_align_dy: -24.91,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Evening_Dress_Star_Show: {
+      id: 'Megumin_Evening_Dress_Star_Show',
+      outfit_id: 'evening_dress',
+      name: '惠惠 · 星夜舞台晚礼服',
+      model_url: "/models/Megumin_Evening_Dress_Star_Show/Megumi%20is%20the%20star%20of%20tonight's%20show..model3.json",
+      min_y_default: -1779.29,
+      floor_align_dy: -18.71,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 20,
+      expressions_count: 9,
+      exclusive_motions: ['102_めぐみん'],
+    },
+    Megumin_Legendary_Adventurer: {
+      id: 'Megumin_Legendary_Adventurer',
+      outfit_id: 'legendary_adventurer',
+      name: '惠惠 · 传说大魔法师盛装',
+      model_url: '/models/Megumin_Legendary_Adventurer/Megumi%2C%20the%20legendary%20adventurer..model3.json',
+      min_y_default: -1764.92,
+      floor_align_dy: -33.08,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_Maid_Matching_Pose: {
+      id: 'Megumin_Maid_Matching_Pose',
+      outfit_id: 'maid',
+      name: '惠惠 · 红魔哥特女仆装',
+      model_url: '/models/Megumin_Maid_Matching_Pose/Matching%20pose%5D%20Megumi.model3.json',
+      min_y_default: -1786.18,
+      floor_align_dy: -11.82,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+    Megumin_New_Year_Kimono: {
+      id: 'Megumin_New_Year_Kimono',
+      outfit_id: 'new_year_kimono',
+      name: '惠惠 · 新年振袖行灯袴和服',
+      model_url: "/models/Megumin_New_Year_Kimono/New%20Year's%20card%20game%5D%20Megumi.model3.json",
+      min_y_default: -1787.20,
+      floor_align_dy: -10.80,
+      head_center_y: 1492.63,
+      waist_y: 100.0,
+      motions_count: 19,
+      expressions_count: 9,
+      exclusive_motions: [],
+    },
+  };
+
+  const vfxPresets = Object.values(VFX_PRESETS).map((p) => ({
+    id: p.id,
+    label: p.label,
+    duration_ms: p.durationMs,
+    swap_peak_ms: p.swapPeakMs,
+  }));
+
+  return {
+    outfits,
+    carriers,
+    vfxPresets,
+    defaultOutfit: 'school_outfit',
+    standardDefaultSlots: { ...DEFAULT_STANDARD_SLOTS },
+  };
+}
+
 export class MeguminLive2DStage {
   constructor({
     canvas = null,
@@ -626,8 +2059,16 @@ export class MeguminLive2DStage {
     onOverlayChange = null,
     onStatus = null,
     onChoreographyChange = null,
+    onCostumeChange = null,
+    onCameraModeChange = null,
+    audioContextProvider = null,
+    fetchImpl = null,
+    live2dLoader = null,
     initialTemplateId = 'preset_b',
     initialPhysicsPreset = 'dramatic',
+    initialCameraMode = 'half',
+    initialVfxPreset = 'crimson_magic_circle',
+    initialSfxEnabled = false,
   } = {}) {
     this.canvas = canvas;
     this.stageArea = stageArea;
@@ -639,6 +2080,11 @@ export class MeguminLive2DStage {
     this.onOverlayChange = onOverlayChange;
     this.onStatus = onStatus;
     this.onChoreographyChange = onChoreographyChange;
+    this.onCostumeChange = typeof onCostumeChange === 'function' ? onCostumeChange : null;
+    this.onCameraModeChange = typeof onCameraModeChange === 'function' ? onCameraModeChange : null;
+    this._audioContextProvider = typeof audioContextProvider === 'function' ? audioContextProvider : null;
+    this._fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
+    this._live2dLoader = typeof live2dLoader === 'function' ? live2dLoader : null;
 
     this.app = null;
     this.model = null;
@@ -677,7 +2123,72 @@ export class MeguminLive2DStage {
     this._prevAppliedOpenY = 0;
     this._lipSyncWasActive = false;
 
-    this.framing = 'halfbody'; // 'closeup' | 'halfbody' | 'full'
+    this._cameraMode = initialCameraMode === 'full' ? 'full' : 'half';
+    this.framing = this._cameraMode === 'full' ? 'full' : 'halfbody'; // 'closeup' | 'halfbody' | 'full'
+    this._minYDefault = -1797.62;
+    this._floorAlignDy = -0.38;
+    // Pre-allocated scalar camera tween struct (strictly 0 heap allocations per frame)
+    this._camTween = {
+      active: false,
+      startMs: 0,
+      durationMs: 320,
+      fromX: 0,
+      fromY: 0,
+      fromScale: 1,
+      toX: 0,
+      toY: 0,
+      toScale: 1,
+    };
+
+    // Costume catalog, active outfit/carrier/slots, zero-GC masking tables & eyepatch companion cache
+    this._costumeCatalog = buildDefaultCostumeCatalog();
+    this._currentOutfit = 'school_outfit';
+    this._currentCarrierId = 'Megumin_School_Outfit';
+    this._standardSlots = { ...DEFAULT_STANDARD_SLOTS };
+    this._slotMaskState = {
+      hideHatPart: false,
+      hideCapeMeshes: false,
+      hideLeftEyeMeshes: false,
+      attachEyepatchMesh: false,
+    };
+    this._partsHatIdx = -1;
+    this._capeDrawableIdx = new Int16Array(CAPE_10_ARTMESH_IDS.length).fill(-1);
+    this._eyeLDrawableIdx = new Int16Array(EYE_L_13_ARTMESH_IDS.length).fill(-1);
+    this._faceFallbackIdx = -1;
+    this._bone11SrcIdx = new Int16Array(EYEPATCH_COMPANION_BONE_PARAM_IDS.length).fill(-1);
+    this._bone11Cache = new Float32Array(EYEPATCH_COMPANION_BONE_PARAM_IDS.length);
+    this._eyepatchCache = {
+      loading: false,
+      ready: false,
+      failed: false,
+      moc: null,
+      coreModel: null,
+      drawableIdx: -1,
+      bone11DstIdx: new Int16Array(EYEPATCH_COMPANION_BONE_PARAM_IDS.length).fill(-1),
+      texture: null,
+      textureUrl: '/models/Megumin_Standard_Eyepatch/textures/texture_00.png',
+      mocUrl: '/models/Megumin_Standard_Eyepatch/Megumin%20(Unknown).moc3',
+      mesh: null,
+      usingFullMesh: false,
+      vertices: new Float32Array(40),
+      uvs: new Float32Array(40),
+      indices: new Uint16Array(72),
+      fallbackVertices: new Float32Array(8),
+    };
+
+    // Serialized model hot-swap & zero-GC VFX state
+    this._switchSeq = 0;
+    this._switching = false;
+    this._lastCostumeAction = null;
+    this._activeModelCleanup = null;
+    this._vfxPreset = VALID_VFX_PRESET_IDS.has(initialVfxPreset)
+      ? initialVfxPreset
+      : 'crimson_magic_circle';
+    this._sfxEnabled = Boolean(initialSfxEnabled);
+    this._vfxPool = new CostumeVfxPool({ maxParticles: MAX_VFX_PARTICLES });
+    this._lastTickerMs = 0;
+    this._tickerBound = false;
+
     this.bgIndex = 0;
     this.followPointer = true;
     this.eyeBlinkEnabled = true;
@@ -772,7 +2283,7 @@ export class MeguminLive2DStage {
     };
   }
 
-  async init() {
+  async init(initOpts = {}) {
     if (
       typeof window === 'undefined' ||
       typeof window.Live2DCubismCore === 'undefined' ||
@@ -780,6 +2291,21 @@ export class MeguminLive2DStage {
       !window.PIXI.live2d
     ) {
       throw new Error('Live2D Cubism 4 运行时未加载（Live2DCubismCore / PIXI.live2d 缺失）');
+    }
+
+    if (initOpts && typeof initOpts === 'object') {
+      if (initOpts.catalog) {
+        this.setCostumeCatalog(initOpts.catalog);
+      }
+      if (initOpts.cameraMode === 'full' || initOpts.cameraMode === 'half' || initOpts.cameraMode === 'halfbody') {
+        this._cameraMode = initOpts.cameraMode === 'full' ? 'full' : 'half';
+        this.framing = this._cameraMode === 'full' ? 'full' : 'halfbody';
+      }
+      if (initOpts.vfxPreset || typeof initOpts.sfxEnabled === 'boolean') {
+        this.setCostumeVfxPreset(initOpts.vfxPreset || this._vfxPreset, {
+          sfxEnabled: typeof initOpts.sfxEnabled === 'boolean' ? initOpts.sfxEnabled : this._sfxEnabled,
+        });
+      }
     }
 
     this._emitStatus('正在初始化 WebGL 舞台...');
@@ -793,31 +2319,214 @@ export class MeguminLive2DStage {
       autoDensity: true,
     });
 
+    this._vfxPool.attachPixi(window.PIXI, this.app.stage);
+    this._bindStageTicker();
     this._bindStageInteractions();
 
-    this._emitStatus('正在获取校服模型配置...');
-    const resp = await fetch('/api/model', { cache: 'no-store' });
-    if (!resp.ok) {
-      throw new Error(`获取 /api/model 失败 (HTTP ${resp.status})`);
+    // Resolve initial outfit & carrier (default: school_outfit -> bare GET /api/model for 100% backward compat)
+    let targetOutfit = 'school_outfit';
+    let targetSlots = { ...DEFAULT_STANDARD_SLOTS };
+    if (initOpts && typeof initOpts.initialOutfit === 'string' && this._getOutfitMeta(initOpts.initialOutfit)) {
+      targetOutfit = initOpts.initialOutfit;
+      if (targetOutfit === 'standard') {
+        targetSlots = normalizeStandardSlots(initOpts.initialSlots);
+      }
     }
-    this.modelMeta = await resp.json();
+    let targetCarrier = 'Megumin_School_Outfit';
+    let maskInfo = {
+      hideHatPart: false,
+      hideCapeMeshes: false,
+      hideLeftEyeMeshes: false,
+      attachEyepatchMesh: false,
+      slots: targetSlots,
+    };
+    if (targetOutfit === 'standard') {
+      maskInfo = resolveStandardCarrierAndMask(targetSlots);
+      targetCarrier = maskInfo.carrierId;
+    } else {
+      const om = this._getOutfitMeta(targetOutfit);
+      if (om && om.default_carrier) targetCarrier = om.default_carrier;
+    }
 
-    const modelUrl = normalizeModelUrl(this.modelMeta.modelUrl);
-    this._emitStatus(`正在加载 ${this.modelMeta.name || '惠惠校服模型'}...`);
+    const fetchFn = this._getFetchFn();
+    const metaUrl =
+      targetOutfit === 'school_outfit' && targetCarrier === 'Megumin_School_Outfit'
+        ? '/api/model'
+        : `/api/model?costume=${encodeURIComponent(targetOutfit)}&carrier=${encodeURIComponent(targetCarrier)}`;
 
-    const model = await window.PIXI.live2d.Live2DModel.from(modelUrl, {
-      autoInteract: false,
-      motionPreload: 'NONE',
+    this._emitStatus('正在获取模型配置...');
+    const resp = await fetchFn(metaUrl, { cache: 'no-store' });
+    if (!resp.ok) {
+      throw new Error(`获取 ${metaUrl} 失败 (HTTP ${resp.status})`);
+    }
+    const meta = await resp.json();
+
+    const modelUrl = normalizeModelUrl(meta.modelUrl);
+    this._emitStatus(`正在加载 ${meta.name || '惠惠校服模型'}...`);
+
+    const model = await this._loadLive2DModelFromUrl(modelUrl);
+    this._mountLoadedModel(model, meta, {
+      outfitId: targetOutfit,
+      carrierId: targetCarrier,
+      slots: targetSlots,
+      maskState: maskInfo,
     });
-    this.model = model;
-    this.app.stage.addChild(model);
 
-    // Extract parameter metadata & role classification directly from loaded Cubism coreModel
-    const im = model.internalModel;
-    const cm = im.coreModel;
+    // Apply initial floor-aligned framing immediately and start idle motion
+    this._applyImmediateCameraForCurrentMode();
+
+    const idleName = this.modelMeta.idleMotion || '00_Wait_01';
+    const idleItem =
+      (this.modelMeta.motions || []).find((m) => m.name === idleName) ||
+      (this.modelMeta.motions || [])[0] ||
+      null;
+    if (idleItem) {
+      await this.playMotion(idleItem, { immediate: true });
+    }
+
+    if (typeof this.onModelLoaded === 'function') {
+      this.onModelLoaded(this.getModelInfo(), this.modelMeta);
+    }
+    this._emitCostumeChange();
+    this._emitStatus('');
+    return this.getModelInfo();
+  }
+
+  _getFetchFn() {
+    if (typeof this._fetchImpl === 'function') return this._fetchImpl;
+    if (typeof globalThis.fetch === 'function') return globalThis.fetch.bind(globalThis);
+    throw new Error('fetch API is unavailable in current runtime');
+  }
+
+  async _loadLive2DModelFromUrl(modelUrl) {
+    if (typeof this._live2dLoader === 'function') {
+      return await this._live2dLoader(modelUrl, {
+        autoInteract: false,
+        motionPreload: 'NONE',
+      });
+    }
+    if (typeof window !== 'undefined' && window.PIXI?.live2d?.Live2DModel?.from) {
+      return await window.PIXI.live2d.Live2DModel.from(modelUrl, {
+        autoInteract: false,
+        motionPreload: 'NONE',
+      });
+    }
+    throw new Error('PIXI.live2d.Live2DModel.from 不可用');
+  }
+
+  _bindStageTicker() {
+    if (this._tickerBound || !this.app || !this.app.ticker) return;
+    this._tickerBound = true;
+    this._lastTickerMs = nowClockMs();
+    this._onStageTick = () => {
+      const now = nowClockMs();
+      const dt = this._lastTickerMs ? clamp((now - this._lastTickerMs) / 1000, 1 / 240, 0.05) : 1 / 60;
+      this._lastTickerMs = now;
+      this.stepStageFrame(dt, now);
+    };
+    this.app.ticker.add(this._onStageTick);
+  }
+
+  stepStageFrame(dtSec = 1 / 60, nowMs = nowClockMs()) {
+    this._stepCameraTween(nowMs);
+    if (this._vfxPool && this._vfxPool.active) {
+      this._vfxPool.step(dtSec);
+    }
+  }
+
+  _stepCameraTween(nowMs) {
+    const tw = this._camTween;
+    if (!tw.active || !this.model) return;
+    const dur = tw.durationMs > 0 ? tw.durationMs : 1;
+    const u = clamp((nowMs - tw.startMs) / dur, 0, 1);
+    const e = easeInOutCubic(u);
+    const s = tw.fromScale + (tw.toScale - tw.fromScale) * e;
+    this.model.x = tw.fromX + (tw.toX - tw.fromX) * e;
+    this.model.y = tw.fromY + (tw.toY - tw.fromY) * e;
+    if (this.model.scale && typeof this.model.scale.set === 'function') {
+      this.model.scale.set(s);
+    } else if (this.model.scale) {
+      this.model.scale.x = s;
+      this.model.scale.y = s;
+    }
+    if (u >= 1) {
+      tw.active = false;
+      if (this.followPointer && this.gaze.pointerActive) {
+        this._updateGazeTargetFromClient(this.gaze.lastClientX, this.gaze.lastClientY);
+      }
+    }
+  }
+
+  _mountLoadedModel(model, meta, { outfitId, carrierId, slots, maskState } = {}) {
+    this.model = model;
+    this.modelMeta = meta || {};
+    this._currentOutfit = outfitId || 'school_outfit';
+    this._currentCarrierId = carrierId || meta?.id || 'Megumin_School_Outfit';
+    this._standardSlots =
+      this._currentOutfit === 'standard'
+        ? normalizeStandardSlots(slots)
+        : { ...DEFAULT_STANDARD_SLOTS };
+    this._slotMaskState = maskState
+      ? {
+          hideHatPart: Boolean(maskState.hideHatPart),
+          hideCapeMeshes: Boolean(maskState.hideCapeMeshes),
+          hideLeftEyeMeshes: Boolean(maskState.hideLeftEyeMeshes),
+          attachEyepatchMesh: Boolean(maskState.attachEyepatchMesh),
+        }
+      : {
+          hideHatPart: false,
+          hideCapeMeshes: false,
+          hideLeftEyeMeshes: false,
+          attachEyepatchMesh: false,
+        };
+
+    const carrierMeta = this._getCarrierMeta(this._currentCarrierId);
+    const rawMinY = Number(
+      meta?.min_y_default ?? meta?.minYDefault ?? carrierMeta?.min_y_default,
+    );
+    this._minYDefault = Number.isFinite(rawMinY) ? rawMinY : FLOOR_TARGET_WORLD_Y;
+    this._floorAlignDy = Number((FLOOR_TARGET_WORLD_Y - this._minYDefault).toFixed(4));
+
+    if (this.app && this.app.stage) {
+      if (typeof this.app.stage.addChildAt === 'function') {
+        this.app.stage.addChildAt(model, 0);
+      } else if (typeof this.app.stage.addChild === 'function') {
+        this.app.stage.addChild(model);
+      }
+      if (this._vfxPool?.container && typeof this.app.stage.setChildIndex === 'function') {
+        const lastIdx = Math.max(0, (this.app.stage.children?.length || 1) - 1);
+        try {
+          this.app.stage.setChildIndex(this._vfxPool.container, lastIdx);
+        } catch {}
+      }
+    }
+
+    const im = model?.internalModel;
+    const cm = im?.coreModel || null;
     this._lastCoreModel = cm;
     const gazeParams = this.bindCoreParameters(cm);
     const nParams = this.paramList.length;
+    this._bindModelMaskingIndices(cm);
+
+    // Sync 14-model physics profile & standard slot gates (pass fresh cm so masked params zero on new model, never stale oldCm)
+    if (this.physicsEngine && typeof this.physicsEngine.setProfile === 'function') {
+      this.physicsEngine.setProfile(this._currentCarrierId, this.paramMap, {
+        hideHatPart: this._slotMaskState.hideHatPart,
+        hideCapeMeshes: this._slotMaskState.hideCapeMeshes,
+        coreModel: cm,
+      });
+    } else if (this.physicsEngine && typeof this.physicsEngine.bindParamMap === 'function') {
+      this.physicsEngine.bindParamMap(this.paramMap);
+    }
+    if (this.physicsEngine && typeof this.physicsEngine.notifyPoseCut === 'function') {
+      this.physicsEngine.notifyPoseCut();
+    }
+
+    if (!im) {
+      this._activeModelCleanup = null;
+      return;
+    }
+
     if (gazeParams.angleX) im.idParamAngleX = gazeParams.angleX.id;
     if (gazeParams.angleY) im.idParamAngleY = gazeParams.angleY.id;
     if (gazeParams.angleZ) im.idParamAngleZ = gazeParams.angleZ.id;
@@ -827,15 +2536,18 @@ export class MeguminLive2DStage {
     if (im.focusController && typeof im.focusController.focus === 'function') {
       im.focusController.focus(0, 0, true);
     }
-    im.updateFocus = () => {};
 
+    const origUpdateFocus = im.updateFocus;
+    const origUpdateNaturalMovements = im.updateNaturalMovements;
+    const origImUpdate = im.update;
     const origEyeBlink = im.eyeBlink;
     const origPhysics = im.physics;
     this._origEyeBlink = origEyeBlink;
 
-    // Stage 1: beforeMotionUpdate — sync eyeBlink/physics flags & restore pure unblended motion state
-    // so Cubism's saveParameters() never recursively collapses fade curves across 60Hz/120Hz frames.
-    im.on('beforeMotionUpdate', () => {
+    im.updateFocus = () => {};
+
+    // Stage 1: beforeMotionUpdate
+    const onBeforeMotionUpdate = () => {
       const suppressBlink = this._isAutoEyeBlinkSuppressed();
       im.eyeBlink = this.eyeBlinkEnabled && !suppressBlink ? origEyeBlink : undefined;
       if (suppressBlink) {
@@ -862,11 +2574,10 @@ export class MeguminLive2DStage {
           cm.setParameterValueByIndex(i, clamped);
         }
       }
-    });
+    };
 
-    // Stage 2: afterMotionUpdate (runs right BEFORE cm.saveParameters())
-    // Captures pure motion output M(t) and evaluates S-curve / Spring-Inertialization pose blend.
-    im.on('afterMotionUpdate', () => {
+    // Stage 2: afterMotionUpdate
+    const onAfterMotionUpdate = () => {
       const now = nowClockMs();
       const dt = this._lastPoseMs ? clamp((now - this._lastPoseMs) / 1000, 1 / 240, 0.1) : 1 / 60;
       this._lastPoseMs = now;
@@ -884,11 +2595,9 @@ export class MeguminLive2DStage {
       }
       this._poseBuffersPrimed = true;
       this._applyPoseTransition(cm, dt, now);
-    });
+    };
 
-    // Stage 3: updateNaturalMovements (runs AFTER saveParameters() and BEFORE physics.evaluate())
-    // Injects continuous breathing, torso/head contrapposto sway, native wind.x, and pointer gaze
-    // so ALL 7 Verlet garment pendulums (hat, cloak, uniform tie, skirt, chest ribbon) swing!
+    // Stage 3: updateNaturalMovements
     im.updateNaturalMovements = () => {
       const now = nowClockMs();
       const dt = this._lastNaturalMs ? clamp((now - this._lastNaturalMs) / 1000, 1 / 240, 0.1) : 1 / 60;
@@ -919,13 +2628,7 @@ export class MeguminLive2DStage {
     };
 
     // Stage 4: beforeModelUpdate (runs AFTER physics.evaluate() and BEFORE cm.update())
-    // Priority order:
-    //   1. Animated expression overlays (multi-slot convex fader)
-    //   2. Post-physics eye micro-saccades + canon idle facials
-    //   3. Transition modulators (thinking anticipation + post-speech exhale sigh + soft blink mask)
-    //   4. 4-axis Lip-Sync mouth injection + subtle talking head rhythm (final authority on mouth)
-    //   5. 12-DOF coupled 2nd-order Hair, Wizard Hat & Clothing physics solver (captures 100% of head/body/stage kinematics)
-    im.on('beforeModelUpdate', () => {
+    const onBeforeModelUpdate = () => {
       const now = nowClockMs();
       const dt = this._lastUpdateMs ? clamp((now - this._lastUpdateMs) / 1000, 1 / 240, 0.1) : 1 / 60;
       this._lastUpdateMs = now;
@@ -943,25 +2646,398 @@ export class MeguminLive2DStage {
       physOpts.stageY = this.model ? this.model.y : 0;
       physOpts.stageWidth = this.model ? this.model.width : 500;
       this.physicsEngine.stepPostPhysics(cm, im, dt, physOpts);
-    });
 
-    // Apply initial framing and start idle motion immediately
-    this.setFraming(this.framing);
+      // Standard slot Part-level masking (PartsHat) + live 11-bone capture for Eyepatch companion
+      this._applyPreCoreUpdateMasksAndCapture(cm);
+    };
 
-    const idleName = this.modelMeta.idleMotion || '00_Wait_01';
-    const idleItem =
-      (this.modelMeta.motions || []).find((m) => m.name === idleName) ||
-      (this.modelMeta.motions || [])[0] ||
-      null;
-    if (idleItem) {
-      await this.playMotion(idleItem, { immediate: true });
+    if (typeof im.on === 'function') {
+      im.on('beforeMotionUpdate', onBeforeMotionUpdate);
+      im.on('afterMotionUpdate', onAfterMotionUpdate);
+      im.on('beforeModelUpdate', onBeforeModelUpdate);
     }
 
-    if (typeof this.onModelLoaded === 'function') {
-      this.onModelLoaded(this.getModelInfo(), this.modelMeta);
+    // Stage 5: Post-cm.update() / Pre-doDrawModel() zero-GC Drawable masking & Eyepatch SimpleMesh sync
+    if (typeof origImUpdate === 'function') {
+      im.update = (dt, now) => {
+        origImUpdate.call(im, dt, now);
+        this.applyPostCoreUpdateMasks(cm);
+      };
     }
-    this._emitStatus('');
-    return this.getModelInfo();
+
+    this._syncEyepatchOverlayAttachment();
+
+    this._activeModelCleanup = () => {
+      const detachEv = (ev, fn) => {
+        if (typeof im.off === 'function') im.off(ev, fn);
+        else if (typeof im.removeListener === 'function') im.removeListener(ev, fn);
+      };
+      detachEv('beforeMotionUpdate', onBeforeMotionUpdate);
+      detachEv('afterMotionUpdate', onAfterMotionUpdate);
+      detachEv('beforeModelUpdate', onBeforeModelUpdate);
+      im.updateFocus = origUpdateFocus;
+      im.updateNaturalMovements = origUpdateNaturalMovements;
+      im.update = origImUpdate;
+      im.eyeBlink = origEyeBlink;
+      im.physics = origPhysics;
+      this._detachEyepatchMeshFromModel(model);
+    };
+  }
+
+  _bindModelMaskingIndices(cm) {
+    this._partsHatIdx = -1;
+    this._capeDrawableIdx.fill(-1);
+    this._eyeLDrawableIdx.fill(-1);
+    this._faceFallbackIdx = -1;
+    this._bone11SrcIdx.fill(-1);
+
+    const raw = cm && cm._model;
+    if (raw && raw.parts && Array.isArray(raw.parts.ids)) {
+      this._partsHatIdx = raw.parts.ids.indexOf('PartsHat');
+    } else if (cm && typeof cm.getPartIndex === 'function') {
+      try {
+        const idx = cm.getPartIndex('PartsHat');
+        this._partsHatIdx = typeof idx === 'number' ? idx : -1;
+      } catch {
+        this._partsHatIdx = -1;
+      }
+    }
+
+    const dIds = raw && raw.drawables && raw.drawables.ids;
+    if (dIds && dIds.length > 0) {
+      for (let i = 0; i < CAPE_10_ARTMESH_IDS.length; i++) {
+        this._capeDrawableIdx[i] = dIds.indexOf(CAPE_10_ARTMESH_IDS[i]);
+      }
+      for (let i = 0; i < EYE_L_13_ARTMESH_IDS.length; i++) {
+        this._eyeLDrawableIdx[i] = dIds.indexOf(EYE_L_13_ARTMESH_IDS[i]);
+      }
+      this._faceFallbackIdx = dIds.indexOf('ArtMesh150');
+    }
+
+    for (let i = 0; i < EYEPATCH_COMPANION_BONE_PARAM_IDS.length; i++) {
+      const pIdx = this._paramIndexById.get(EYEPATCH_COMPANION_BONE_PARAM_IDS[i]);
+      this._bone11SrcIdx[i] = typeof pIdx === 'number' && pIdx >= 0 ? pIdx : -1;
+    }
+  }
+
+  _applyPreCoreUpdateMasksAndCapture(cm) {
+    if (!cm) return;
+    if (this._partsHatIdx >= 0) {
+      const hatOp = this._slotMaskState.hideHatPart ? 0.0 : 1.0;
+      if (typeof cm.setPartOpacityByIndex === 'function') {
+        cm.setPartOpacityByIndex(this._partsHatIdx, hatOp);
+      } else if (cm._model && cm._model.parts && cm._model.parts.opacities) {
+        cm._model.parts.opacities[this._partsHatIdx] = hatOp;
+      }
+    }
+    if (this._slotMaskState.attachEyepatchMesh) {
+      const vals = cm._model && cm._model.parameters && cm._model.parameters.values;
+      const srcIdx = this._bone11SrcIdx;
+      const cache = this._bone11Cache;
+      for (let i = 0; i < srcIdx.length; i++) {
+        const idx = srcIdx[i];
+        cache[i] = idx >= 0 ? this._readParamByCoreIndex(cm, vals, idx) : 0;
+      }
+    }
+  }
+
+  /**
+   * Zero-GC post-`cm.update()` / pre-`doDrawModel()` drawable masking & eyepatch SimpleMesh update.
+   * Exposed as a method for deterministic bare `jsc -m` verification against real Cubism Core models.
+   */
+  applyPostCoreUpdateMasks(cm = null) {
+    const core = cm || this._lastCoreModel;
+    const drawables = core && core._model && core._model.drawables;
+    if (drawables) {
+      const opacities = drawables.opacities;
+      const dFlags = drawables.dynamicFlags;
+      if (this._slotMaskState.hideCapeMeshes && opacities && dFlags) {
+        const capeIdx = this._capeDrawableIdx;
+        for (let i = 0; i < capeIdx.length; i++) {
+          const idx = capeIdx[i];
+          if (idx >= 0 && idx < opacities.length) {
+            opacities[idx] = 0;
+            dFlags[idx] &= ~1;
+          }
+        }
+      }
+      if (this._slotMaskState.hideLeftEyeMeshes && opacities && dFlags) {
+        const eyeIdx = this._eyeLDrawableIdx;
+        for (let i = 0; i < eyeIdx.length; i++) {
+          const idx = eyeIdx[i];
+          if (idx >= 0 && idx < opacities.length) {
+            opacities[idx] = 0;
+            dFlags[idx] &= ~1;
+          }
+        }
+      }
+    }
+    if (this._slotMaskState.attachEyepatchMesh) {
+      this._updateEyepatchOverlayMesh(core);
+    }
+  }
+
+  _detachEyepatchMeshFromModel(targetModel = null) {
+    const mesh = this._eyepatchCache.mesh;
+    if (!mesh) return;
+    mesh.visible = false;
+    const parent = targetModel || mesh.parent;
+    if (parent && mesh.parent === parent && typeof parent.removeChild === 'function') {
+      parent.removeChild(mesh);
+    }
+  }
+
+  _syncEyepatchOverlayAttachment() {
+    if (!this._slotMaskState.attachEyepatchMesh) {
+      this._detachEyepatchMeshFromModel();
+      return;
+    }
+    this._ensureEyepatchOverlayReady();
+    const ep = this._eyepatchCache;
+    if (ep.mesh && this.model && ep.mesh.parent !== this.model && typeof this.model.addChild === 'function') {
+      this.model.addChild(ep.mesh);
+      ep.mesh.visible = true;
+    }
+  }
+
+  _createIsolatedEyepatchTexture(PIXI, url) {
+    if (!PIXI) return null;
+    // Isolate BaseTexture from PIXI.utils.BaseTextureCache so destroying Megumin_Standard_Eyepatch
+    // carrier NEVER invalidates this cached overlay texture!
+    if (typeof Image === 'function' && PIXI.BaseTexture && PIXI.Texture) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = url;
+      const baseTex = new PIXI.BaseTexture(img);
+      return new PIXI.Texture(baseTex);
+    }
+    if (PIXI.Texture && typeof PIXI.Texture.from === 'function') {
+      return PIXI.Texture.from(url);
+    }
+    return null;
+  }
+
+  _ensureEyepatchOverlayReady() {
+    const ep = this._eyepatchCache;
+    const PIXI = typeof window !== 'undefined' ? window.PIXI : null;
+
+    if (PIXI && (!ep.texture || ep.texture.destroyed || ep.texture.baseTexture?.destroyed)) {
+      ep.texture = this._createIsolatedEyepatchTexture(PIXI, ep.textureUrl);
+      if (ep.mesh && ep.texture) {
+        ep.mesh.texture = ep.texture;
+      }
+    }
+
+    if (PIXI && !ep.mesh && ep.texture && typeof PIXI.SimpleMesh === 'function') {
+      // Build immediate 4-corner fallback mesh; upgrades cleanly to exact 20-vertex / 72-index
+      // companion Core ArtMesh144 geometry the instant Eyepatch .moc3 finishes loading.
+      const fv = ep.fallbackVertices;
+      for (let i = 0; i < 4; i++) {
+        fv[i * 2] = FALLBACK_EYE_CORNERS_WORLD[i][0] + CANVAS_ORIGIN_X;
+        fv[i * 2 + 1] = CANVAS_ORIGIN_Y - FALLBACK_EYE_CORNERS_WORLD[i][1];
+      }
+      const mesh = new PIXI.SimpleMesh(
+        ep.texture,
+        fv,
+        FALLBACK_EYE_QUAD_UVS,
+        FALLBACK_EYE_QUAD_INDICES,
+      );
+      mesh.autoUpdate = true;
+      mesh.visible = false;
+      ep.mesh = mesh;
+      ep.usingFullMesh = false;
+    }
+
+    if (ep.ready && ep.mesh && !ep.usingFullMesh && PIXI && typeof PIXI.SimpleMesh === 'function') {
+      this._upgradeEyepatchSimpleMeshToFull(PIXI);
+    }
+
+    if (ep.ready || ep.loading || ep.failed) return;
+    if (typeof window === 'undefined' || !window.Live2DCubismCore) return;
+
+    ep.loading = true;
+    const fetchFn = this._getFetchFn();
+    fetchFn(ep.mocUrl, { cache: 'force-cache' })
+      .then((resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.arrayBuffer();
+      })
+      .then((ab) => {
+        const Core = window.Live2DCubismCore;
+        const moc = Core.Moc.fromArrayBuffer(ab);
+        const coreModel = Core.Model.fromMoc(moc);
+        coreModel.update();
+        const dIdx = coreModel.drawables.ids.indexOf('ArtMesh144');
+        if (dIdx < 0) throw new Error('ArtMesh144 not found in companion Eyepatch moc3');
+        ep.moc = moc;
+        ep.coreModel = coreModel;
+        ep.drawableIdx = dIdx;
+
+        // Pre-bind 11 bone param destination indices
+        const dstIds = coreModel.parameters.ids;
+        for (let i = 0; i < EYEPATCH_COMPANION_BONE_PARAM_IDS.length; i++) {
+          ep.bone11DstIdx[i] = dstIds.indexOf(EYEPATCH_COMPANION_BONE_PARAM_IDS[i]);
+        }
+
+        // Copy UV (flip V = 1 - v to match PIXI top-down texture space vs Cubism OpenGL shader!) & indices
+        const rawUvs = coreModel.drawables.vertexUvs[dIdx];
+        const rawIdx = coreModel.drawables.indices[dIdx];
+        const rawPos = coreModel.drawables.vertexPositions[dIdx];
+        if (rawUvs.length !== ep.uvs.length) ep.uvs = new Float32Array(rawUvs.length);
+        if (rawPos.length !== ep.vertices.length) ep.vertices = new Float32Array(rawPos.length);
+        if (rawIdx.length !== ep.indices.length) ep.indices = new Uint16Array(rawIdx.length);
+        for (let i = 0; i < rawUvs.length; i += 2) {
+          ep.uvs[i] = rawUvs[i];
+          ep.uvs[i + 1] = 1.0 - rawUvs[i + 1];
+        }
+        for (let i = 0; i < rawPos.length; i += 2) {
+          ep.vertices[i] = rawPos[i] + CANVAS_ORIGIN_X;
+          ep.vertices[i + 1] = CANVAS_ORIGIN_Y - rawPos[i + 1];
+        }
+        ep.indices.set(rawIdx);
+        ep.ready = true;
+        ep.loading = false;
+
+        if (PIXI && typeof PIXI.SimpleMesh === 'function') {
+          this._upgradeEyepatchSimpleMeshToFull(PIXI);
+        }
+      })
+      .catch(() => {
+        ep.loading = false;
+        ep.failed = true;
+      });
+  }
+
+  _upgradeEyepatchSimpleMeshToFull(PIXI) {
+    const ep = this._eyepatchCache;
+    if (!ep.ready || !ep.texture) return;
+    const oldMesh = ep.mesh;
+    const wasParent = oldMesh ? oldMesh.parent : null;
+    if (oldMesh && wasParent && typeof wasParent.removeChild === 'function') {
+      wasParent.removeChild(oldMesh);
+    }
+    if (oldMesh && typeof oldMesh.destroy === 'function') {
+      try {
+        oldMesh.destroy({ children: false, texture: false, baseTexture: false });
+      } catch {}
+    }
+    const fullMesh = new PIXI.SimpleMesh(ep.texture, ep.vertices, ep.uvs, ep.indices);
+    fullMesh.autoUpdate = true;
+    fullMesh.visible = Boolean(this._slotMaskState.attachEyepatchMesh);
+    ep.mesh = fullMesh;
+    ep.usingFullMesh = true;
+    if (this._slotMaskState.attachEyepatchMesh && this.model && typeof this.model.addChild === 'function') {
+      this.model.addChild(fullMesh);
+    }
+  }
+
+  _updateEyepatchOverlayMesh(cm) {
+    const ep = this._eyepatchCache;
+    if (!ep.mesh && !ep.ready) {
+      this._ensureEyepatchOverlayReady();
+    }
+    if (ep.ready && ep.coreModel && ep.drawableIdx >= 0) {
+      const dstVals = ep.coreModel.parameters.values;
+      const dstIdx = ep.bone11DstIdx;
+      const cache = this._bone11Cache;
+      for (let i = 0; i < dstIdx.length; i++) {
+        const di = dstIdx[i];
+        if (di >= 0 && di < dstVals.length) {
+          dstVals[di] = cache[i];
+        }
+      }
+      ep.coreModel.update();
+      const srcVerts = ep.coreModel.drawables.vertexPositions[ep.drawableIdx];
+      const dstVerts = ep.mesh && ep.usingFullMesh ? ep.mesh.vertices : ep.vertices;
+      const len = Math.min(srcVerts.length, dstVerts.length);
+      for (let i = 0; i < len; i += 2) {
+        dstVerts[i] = srcVerts[i] + CANVAS_ORIGIN_X;
+        dstVerts[i + 1] = CANVAS_ORIGIN_Y - srcVerts[i + 1];
+      }
+      if (ep.mesh && ep.usingFullMesh) {
+        ep.mesh.visible = true;
+        const buf = ep.mesh.geometry && typeof ep.mesh.geometry.getBuffer === 'function'
+          ? ep.mesh.geometry.getBuffer('aVertexPosition')
+          : null;
+        if (buf && typeof buf.update === 'function') buf.update();
+      }
+      return;
+    }
+
+    // Instant PartHead affine fallback (ArtMesh150 v34, v35, v58) while companion .moc3 loads
+    if (ep.mesh && !ep.usingFullMesh && cm && cm._model?.drawables && this._faceFallbackIdx >= 0) {
+      const fv = cm._model.drawables.vertexPositions[this._faceFallbackIdx];
+      if (fv && fv.length >= 118) {
+        const x0 = fv[68];
+        const y0 = fv[69];
+        const x1 = fv[70];
+        const y1 = fv[71];
+        const x2 = fv[116];
+        const y2 = fv[117];
+        const out = ep.mesh.vertices;
+        const bary = FALLBACK_EYE_BARY;
+        for (let i = 0; i < 4; i++) {
+          const b0 = bary[i * 3];
+          const b1 = bary[i * 3 + 1];
+          const b2 = bary[i * 3 + 2];
+          const wx = b0 * x0 + b1 * x1 + b2 * x2;
+          const wy = b0 * y0 + b1 * y1 + b2 * y2;
+          out[i * 2] = wx + CANVAS_ORIGIN_X;
+          out[i * 2 + 1] = CANVAS_ORIGIN_Y - wy;
+        }
+        ep.mesh.visible = true;
+        const buf = ep.mesh.geometry && typeof ep.mesh.geometry.getBuffer === 'function'
+          ? ep.mesh.geometry.getBuffer('aVertexPosition')
+          : null;
+        if (buf && typeof buf.update === 'function') buf.update();
+      }
+    }
+  }
+
+  _destroyModelInstance(model, carrierId = null) {
+    if (!model) return;
+    this._detachEyepatchMeshFromModel(model);
+    if (typeof model.destroy === 'function') {
+      try {
+        model.destroy({ children: true, texture: true, baseTexture: true });
+      } catch {}
+    }
+
+    // Prune old carrier URLs from PIXI texture caches while preserving shared VFX & eyepatch textures
+    const PIXI = typeof window !== 'undefined' ? window.PIXI : null;
+    if (carrierId && PIXI && PIXI.utils) {
+      const prefixes = [`/models/${carrierId}/`, `/model/${carrierId}/`];
+      const keepTextures = new Set();
+      if (this._eyepatchCache.texture) {
+        keepTextures.add(this._eyepatchCache.texture);
+        if (this._eyepatchCache.texture.baseTexture) {
+          keepTextures.add(this._eyepatchCache.texture.baseTexture);
+        }
+      }
+      if (this._vfxPool?._texBundle) {
+        keepTextures.add(this._vfxPool._texBundle.atlasBase);
+        keepTextures.add(this._vfxPool._texBundle.ringBase);
+        keepTextures.add(this._vfxPool._texBundle.ringTexture);
+        for (const q of this._vfxPool._texBundle.quadrants) keepTextures.add(q);
+      }
+
+      const pruneMap = (cacheMap) => {
+        if (!cacheMap || typeof cacheMap !== 'object') return;
+        for (const key of Object.keys(cacheMap)) {
+          if (!prefixes.some((p) => key.includes(p))) continue;
+          const entry = cacheMap[key];
+          if (keepTextures.has(entry) || (entry && keepTextures.has(entry.baseTexture))) continue;
+          try {
+            if (entry && typeof entry.destroy === 'function' && !entry.destroyed) {
+              entry.destroy(true);
+            }
+          } catch {}
+          delete cacheMap[key];
+        }
+      };
+      pruneMap(PIXI.utils.TextureCache);
+      pruneMap(PIXI.utils.BaseTextureCache);
+    }
   }
 
   _rebuildParamTables(cm = null) {
@@ -1054,6 +3130,9 @@ export class MeguminLive2DStage {
     setHotGaze(HOT_GAZE_BREATH, gazeParams.breath);
     this._boundParamTables = nParams > 0;
 
+    if (this.idleChoreographer && typeof this.idleChoreographer.bindParamMap === 'function') {
+      this.idleChoreographer.bindParamMap(this.paramMap);
+    }
     if (this.physicsEngine && typeof this.physicsEngine.bindParamMap === 'function') {
       this.physicsEngine.bindParamMap(this.paramMap);
     }
@@ -1154,6 +3233,7 @@ export class MeguminLive2DStage {
       (e) => {
         if (!this.model) return;
         e.preventDefault();
+        this._camTween.active = false;
         const rect = canvas.getBoundingClientRect();
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
@@ -1173,6 +3253,7 @@ export class MeguminLive2DStage {
 
     canvas.addEventListener('pointerdown', (e) => {
       if (!this.model || e.button !== 0) return;
+      this._camTween.active = false;
       this._dragging = true;
       this._dragStart = {
         x: e.clientX,
@@ -1210,18 +3291,18 @@ export class MeguminLive2DStage {
     window.addEventListener('blur', clearGaze);
 
     canvas.addEventListener('dblclick', () => {
-      this.setFraming(this.framing);
+      this.setFraming(this.framing, { immediate: true });
     });
 
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         if (this.app) this.app.resize();
-        this.setFraming(this.framing);
+        this.setFraming(this.framing, { immediate: true });
       });
       this._resizeObserver.observe(this.stageArea);
     } else {
       window.addEventListener('resize', () => {
-        setTimeout(() => this.setFraming(this.framing), 60);
+        setTimeout(() => this.setFraming(this.framing, { immediate: true }), 60);
       });
     }
   }
@@ -1505,21 +3586,50 @@ export class MeguminLive2DStage {
     }
   }
 
+  _shouldPreserveNativeLight() {
+    const activeName =
+      (typeof this.playingMotion === 'string' ? this.playingMotion : this.playingMotion?.name) ||
+      (typeof this._desiredMotion === 'string' ? this._desiredMotion : this._desiredMotion?.name) ||
+      null;
+    const isExhausted =
+      this._lastDirectorPlan?.flavor === 'exhausted' || activeName === '00_Skill_02';
+    return !isExhausted && activeName === '102_めぐみん';
+  }
+
   _updateAndApplyOverlays(cm, dt) {
     this._lastCoreModel = cm || this._lastCoreModel || null;
-    if (this._boundParamTables && this.overlaySlots.size === 0 && this._readCoreParam === defaultReadCoreParam && this._writeCoreParam === defaultWriteCoreParam) {
+    const preserveNativeLight = this._shouldPreserveNativeLight();
+    if (
+      this._boundParamTables &&
+      this.overlaySlots.size === 0 &&
+      this._readCoreParam === defaultReadCoreParam &&
+      this._writeCoreParam === defaultWriteCoreParam
+    ) {
       const iLight = this._hotParamIdx[HOT_LIGHT];
       if (iLight >= 0) {
         const vals = cm && cm._model && cm._model.parameters && cm._model.parameters.values;
         const baseLight = this._readParamByCoreIndex(cm, vals, iLight);
         if (baseLight > 0) {
-          this._writeParamByCoreIndex(cm, vals, iLight, 0);
+          if (preserveNativeLight) {
+            const hi = Math.min(this._paramMaxs[iLight], PARAM_LIGHT_SAFE_MAX);
+            const lo = Math.max(0, this._paramMins[iLight]);
+            const clamped = clamp(baseLight, lo, hi);
+            if (clamped !== baseLight) {
+              this._writeParamByCoreIndex(cm, vals, iLight, clamped);
+            }
+          } else {
+            this._writeParamByCoreIndex(cm, vals, iLight, 0);
+          }
         }
       }
       return;
     }
     const rp = this._readCoreParam || defaultReadCoreParam;
     const wp = this._writeCoreParam || defaultWriteCoreParam;
+    const activeMotion =
+      (typeof this.playingMotion === 'string' ? this.playingMotion : this.playingMotion?.name) ||
+      (typeof this._desiredMotion === 'string' ? this._desiredMotion : this._desiredMotion?.name) ||
+      null;
     stepOverlaysAndLightGate({
       cm,
       dt,
@@ -1527,6 +3637,9 @@ export class MeguminLive2DStage {
       overlaySlots: this.overlaySlots,
       readParam: rp,
       writeParam: wp,
+      preserveNativeLight,
+      activeMotion,
+      isExhausted: this._lastDirectorPlan?.flavor === 'exhausted' || activeMotion === '00_Skill_02',
     });
   }
 
@@ -2139,42 +4252,159 @@ export class MeguminLive2DStage {
     return IDLE_MICRO_ACTIONS.map((x) => ({ ...x }));
   }
 
-  setFraming(preset = 'halfbody') {
-    this.framing = preset;
-    if (!this.model || !this.app) return;
-
-    const w = this.app.renderer.width / this.app.renderer.resolution;
-    const h = this.app.renderer.height / this.app.renderer.resolution;
-    const im = this.model.internalModel;
-    const fullScale = Math.min((w * 0.88) / im.originalWidth, (h * 0.92) / im.originalHeight);
-
-    let scale = fullScale;
-    let x = 0;
-    let y = 0;
-
-    if (preset === 'closeup') {
-      scale = Math.min((h * 2.18) / im.originalHeight, (w * 1.65) / im.originalWidth);
-      this.model.scale.set(scale);
-      x = (w - this.model.width) / 2;
-      y = h * 0.44 - this.model.height * 0.255;
-    } else if (preset === 'halfbody') {
-      scale = Math.min((h * 1.44) / im.originalHeight, (w * 1.18) / im.originalWidth);
-      this.model.scale.set(scale);
-      x = (w - this.model.width) / 2;
-      y = h * 0.36 - this.model.height * 0.25;
-    } else {
-      scale = fullScale;
-      this.model.scale.set(scale);
-      x = (w - this.model.width) / 2;
-      y = (h - this.model.height) / 2;
+  _getViewportSize() {
+    if (this.app && this.app.renderer) {
+      const res = this.app.renderer.resolution || 1;
+      const w = this.app.renderer.width / res;
+      const h = this.app.renderer.height / res;
+      if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+        return { w, h };
+      }
     }
+    if (this.stageArea && this.stageArea.clientWidth > 0 && this.stageArea.clientHeight > 0) {
+      return { w: this.stageArea.clientWidth, h: this.stageArea.clientHeight };
+    }
+    return { w: 900, h: 848 };
+  }
 
-    this.model.x = x;
-    this.model.y = y;
+  _applyTransformToModel(target) {
+    if (!this.model || !target) return;
+    if (this.model.scale && typeof this.model.scale.set === 'function') {
+      this.model.scale.set(target.scale);
+    } else if (this.model.scale) {
+      this.model.scale.x = target.scale;
+      this.model.scale.y = target.scale;
+    }
+    this.model.x = target.x;
+    this.model.y = target.y;
+  }
 
+  _applyImmediateCameraForCurrentMode() {
+    this._camTween.active = false;
+    const { w, h } = this._getViewportSize();
+    const effMode = this.framing === 'closeup' ? 'closeup' : this._cameraMode;
+    const target = computeNormalizedCameraTransform({
+      mode: effMode,
+      viewportW: w,
+      viewportH: h,
+      minYDefault: this._minYDefault,
+    });
+    this._applyTransformToModel(target);
     if (this.followPointer && this.gaze.pointerActive) {
       this._updateGazeTargetFromClient(this.gaze.lastClientX, this.gaze.lastClientY);
     }
+    return target;
+  }
+
+  getCameraMode() {
+    const { w, h } = this._getViewportSize();
+    const target = computeNormalizedCameraTransform({
+      mode: this._cameraMode,
+      viewportW: w,
+      viewportH: h,
+      minYDefault: this._minYDefault,
+    });
+    const curScale =
+      this.model && this.model.scale && Number.isFinite(this.model.scale.x)
+        ? this.model.scale.x
+        : target.scale;
+    const curX = this.model && Number.isFinite(this.model.x) ? this.model.x : target.x;
+    const curY = this.model && Number.isFinite(this.model.y) ? this.model.y : target.y;
+    return {
+      mode: this._cameraMode,
+      legacyFraming: this.framing,
+      scale: Number(curScale.toFixed(6)),
+      x: Number(curX.toFixed(3)),
+      y: Number(curY.toFixed(3)),
+      minYDefault: this._minYDefault,
+      floorAlignDy: Number((FLOOR_TARGET_WORLD_Y - this._minYDefault).toFixed(4)),
+      floorScreenY: target.floorScreenY !== null ? Number(target.floorScreenY.toFixed(3)) : null,
+      transitioning: Boolean(this._camTween.active),
+    };
+  }
+
+  setCameraMode(mode, opts = {}) {
+    const raw = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
+    const normMode = raw === 'full' ? 'full' : (raw === 'half' || raw === 'halfbody' ? 'half' : null);
+    if (!normMode) {
+      return this.getCameraMode();
+    }
+    this._cameraMode = normMode;
+    this.framing = normMode === 'full' ? 'full' : 'halfbody';
+
+    const { w, h } = this._getViewportSize();
+    const target = computeNormalizedCameraTransform({
+      mode: normMode,
+      viewportW: w,
+      viewportH: h,
+      minYDefault: this._minYDefault,
+    });
+
+    const immediate =
+      Boolean(opts && opts.immediate) ||
+      !this.model ||
+      (opts && Number(opts.durationMs) === 0);
+
+    if (immediate) {
+      this._camTween.active = false;
+      this._applyTransformToModel(target);
+      if (this.followPointer && this.gaze.pointerActive) {
+        this._updateGazeTargetFromClient(this.gaze.lastClientX, this.gaze.lastClientY);
+      }
+    } else {
+      const durMs =
+        opts && Number.isFinite(Number(opts.durationMs))
+          ? Math.max(250, Number(opts.durationMs))
+          : 320;
+      const curScale =
+        this.model.scale && Number.isFinite(this.model.scale.x)
+          ? this.model.scale.x
+          : target.scale;
+      const curX = Number.isFinite(this.model.x) ? this.model.x : target.x;
+      const curY = Number.isFinite(this.model.y) ? this.model.y : target.y;
+      const tw = this._camTween;
+      tw.active = true;
+      tw.startMs = nowClockMs();
+      tw.durationMs = durMs;
+      tw.fromX = curX;
+      tw.fromY = curY;
+      tw.fromScale = curScale;
+      tw.toX = target.x;
+      tw.toY = target.y;
+      tw.toScale = target.scale;
+    }
+
+    const snap = this.getCameraMode();
+    if (typeof this.onCameraModeChange === 'function') {
+      this.onCameraModeChange(snap);
+    }
+    return snap;
+  }
+
+  setFraming(preset = 'halfbody', opts = {}) {
+    const raw = typeof preset === 'string' ? preset.trim().toLowerCase() : 'halfbody';
+    if (raw === 'full' || raw === 'half' || raw === 'halfbody') {
+      const camMode = raw === 'full' ? 'full' : 'half';
+      return this.setCameraMode(camMode, {
+        immediate: opts && typeof opts.immediate === 'boolean' ? opts.immediate : true,
+        durationMs: opts?.durationMs,
+      });
+    }
+    this.framing = 'closeup';
+    this._camTween.active = false;
+    if (!this.model) return this.getCameraMode();
+    const { w, h } = this._getViewportSize();
+    const target = computeNormalizedCameraTransform({
+      mode: 'closeup',
+      viewportW: w,
+      viewportH: h,
+      minYDefault: this._minYDefault,
+    });
+    this._applyTransformToModel(target);
+    if (this.followPointer && this.gaze.pointerActive) {
+      this._updateGazeTargetFromClient(this.gaze.lastClientX, this.gaze.lastClientY);
+    }
+    return this.getCameraMode();
   }
 
   cycleBackground() {
@@ -2388,8 +4618,25 @@ export class MeguminLive2DStage {
 
     const idleName = this.modelMeta?.idleMotion || '00_Wait_01';
     const isSeamlessIdle = motionItem.category === 'idle' || motionItem.name === idleName;
+    const rawMotionDur = Number(
+      motionItem.duration ??
+        (cubismMotion && typeof cubismMotion.getDuration === 'function'
+          ? cubismMotion.getDuration()
+          : cubismMotion?._loopDurationSeconds),
+    );
+    const isSnapshotPose =
+      !isSeamlessIdle &&
+      (motionItem.name === '102_めぐみん' ||
+        (Number.isFinite(rawMotionDur) && rawMotionDur > 0 && rawMotionDur <= 0.25));
+    const effMode = isSnapshotPose && !immediate && mode === 'native' ? 'scurve' : mode;
+    const effCrossfadeMs =
+      isSnapshotPose && !immediate
+        ? (Number.isFinite(opts.crossfadeMs) ? Math.max(opts.crossfadeMs, 260) : 420)
+        : crossfadeMs;
     const useCustomPoseBlend =
-      !immediate && mode !== 'native' && (crossfadeMs > 0 || holdMs > 0) && this._poseBuffersPrimed;
+      !immediate &&
+      this._poseBuffersPrimed &&
+      (isSnapshotPose || (effMode !== 'native' && (effCrossfadeMs > 0 || holdMs > 0)));
 
     if (cubismMotion) {
       if (isSeamlessIdle) {
@@ -2398,12 +4645,12 @@ export class MeguminLive2DStage {
         if (typeof cubismMotion.setIsLoopFadeIn === 'function') cubismMotion.setIsLoopFadeIn(false);
         this.idleChoreographer.resetClockForWait01();
       } else {
-        // Non-cyclic entrance+hold motions hold their final pose naturally without snapping back to t=0
+        // Non-cyclic entrance+hold motions (incl. 102_めぐみん 0.10s Wink pose) hold their final pose
         if (typeof cubismMotion.setIsLoop === 'function') cubismMotion.setIsLoop(false);
         if (typeof cubismMotion.setFadeOutTime === 'function') cubismMotion.setFadeOutTime(0);
       }
       if (typeof cubismMotion.setFadeInTime === 'function') {
-        cubismMotion.setFadeInTime(useCustomPoseBlend ? 0 : clamp(crossfadeMs / 1000, 0, 2.5));
+        cubismMotion.setFadeInTime(useCustomPoseBlend ? 0 : clamp(effCrossfadeMs / 1000, 0, 2.5));
       }
     }
 
@@ -2426,7 +4673,7 @@ export class MeguminLive2DStage {
     } else if (useCustomPoseBlend) {
       const now = nowClockMs();
       const snapshot = new Float32Array(this._blendedPoseValues);
-      if (mode === 'spring') {
+      if (effMode === 'spring') {
         this._poseTransition = {
           mode: 'spring',
           snapshot,
@@ -2435,10 +4682,10 @@ export class MeguminLive2DStage {
           holdMs,
           bodyPreRelax: opts.bodyPreRelax || 0,
           facePreRelax: opts.facePreRelax || 0,
-          bodySettleMs: crossfadeMs,
-          headSettleMs: opts.headCrossfadeMs || Math.max(420, Math.round(crossfadeMs * 0.68)),
-          faceSettleMs: opts.faceCrossfadeMs || crossfadeMs,
-          discreteDurationMs: Math.min(Math.max(crossfadeMs, 500), 920),
+          bodySettleMs: effCrossfadeMs,
+          headSettleMs: opts.headCrossfadeMs || Math.max(420, Math.round(effCrossfadeMs * 0.68)),
+          faceSettleMs: opts.faceCrossfadeMs || effCrossfadeMs,
+          discreteDurationMs: Math.min(Math.max(effCrossfadeMs, 500), 920),
           stage2Triggered: holdMs <= 0,
           blinkOnRelease: suppressBlinkTarget ? null : (opts.blinkOnRelease || null),
           exhaleOnRelease: opts.exhaleOnRelease || null,
@@ -2451,9 +4698,9 @@ export class MeguminLive2DStage {
           holdMs,
           bodyPreRelax: opts.bodyPreRelax || 0,
           facePreRelax: opts.facePreRelax || 0,
-          bodyDurationMs: crossfadeMs,
-          headDurationMs: opts.headCrossfadeMs || crossfadeMs,
-          faceDurationMs: opts.faceCrossfadeMs || crossfadeMs,
+          bodyDurationMs: effCrossfadeMs,
+          headDurationMs: opts.headCrossfadeMs || effCrossfadeMs,
+          faceDurationMs: opts.faceCrossfadeMs || effCrossfadeMs,
           curve: opts.curve || 'quintic',
           stage2Triggered: holdMs <= 0,
           blinkOnRelease: suppressBlinkTarget ? null : (opts.blinkOnRelease || null),
@@ -3095,6 +5342,871 @@ export class MeguminLive2DStage {
     if (!this.app) return null;
     this.app.renderer.render(this.app.stage);
     return this.canvas.toDataURL('image/png');
+  }
+
+  // --- Task 7: Costume Catalog, Slot State Machine, SwitchSeq Hot-Swap & VFX Public API ---
+
+  setAudioContextProvider(fn) {
+    this._audioContextProvider = typeof fn === 'function' ? fn : null;
+  }
+
+  _getAudioContext() {
+    if (typeof this._audioContextProvider === 'function') {
+      try {
+        return this._audioContextProvider() || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  setLastCostumeAction(action) {
+    this._lastCostumeAction = action && typeof action === 'object' ? { ...action } : null;
+    return this._lastCostumeAction ? { ...this._lastCostumeAction } : null;
+  }
+
+  setCostumeCatalog(catalog) {
+    if (!catalog || typeof catalog !== 'object') return this.getCostumeCatalog();
+    const def = buildDefaultCostumeCatalog();
+    const outfits =
+      Array.isArray(catalog.outfits) && catalog.outfits.length > 0
+        ? catalog.outfits.map((o) => ({ ...o }))
+        : def.outfits;
+    const carriers =
+      catalog.carriers && typeof catalog.carriers === 'object' && Object.keys(catalog.carriers).length > 0
+        ? Object.fromEntries(Object.entries(catalog.carriers).map(([k, v]) => [k, { ...v }]))
+        : def.carriers;
+    const rawVfx = catalog.vfxPresets || catalog.vfx_presets;
+    const vfxPresets =
+      Array.isArray(rawVfx) && rawVfx.length > 0
+        ? rawVfx.map((p) => ({ ...p }))
+        : def.vfxPresets;
+    const defaultOutfit =
+      typeof (catalog.defaultOutfit || catalog.default_outfit) === 'string'
+        ? catalog.defaultOutfit || catalog.default_outfit
+        : 'school_outfit';
+    const standardDefaultSlots = normalizeStandardSlots(
+      catalog.standardDefaultSlots || catalog.standard_default_slots || DEFAULT_STANDARD_SLOTS,
+    );
+    this._costumeCatalog = {
+      outfits,
+      carriers,
+      vfxPresets,
+      defaultOutfit,
+      standardDefaultSlots,
+    };
+
+    const curCarrier = this._getCarrierMeta(this._currentCarrierId);
+    if (curCarrier && Number.isFinite(Number(curCarrier.min_y_default))) {
+      this._minYDefault = Number(curCarrier.min_y_default);
+      this._floorAlignDy = Number((FLOOR_TARGET_WORLD_Y - this._minYDefault).toFixed(4));
+    }
+    return this.getCostumeCatalog();
+  }
+
+  getCostumeCatalog() {
+    const c = this._costumeCatalog || buildDefaultCostumeCatalog();
+    return {
+      outfits: c.outfits.map((o) => ({ ...o })),
+      carriers: Object.fromEntries(Object.entries(c.carriers).map(([k, v]) => [k, { ...v }])),
+      vfxPresets: c.vfxPresets.map((p) => ({ ...p })),
+      defaultOutfit: c.defaultOutfit || 'school_outfit',
+      standardDefaultSlots: { ...DEFAULT_STANDARD_SLOTS },
+    };
+  }
+
+  _getOutfitMeta(outfitId) {
+    if (typeof outfitId !== 'string' || !outfitId.trim()) return null;
+    const key = outfitId.trim();
+    return (this._costumeCatalog?.outfits || []).find((o) => o.id === key) || null;
+  }
+
+  _getCarrierMeta(carrierId) {
+    if (typeof carrierId !== 'string' || !carrierId.trim()) return null;
+    return this._costumeCatalog?.carriers?.[carrierId.trim()] || null;
+  }
+
+  _getAvailableMotionNames() {
+    if (Array.isArray(this.modelMeta?.motions) && this.modelMeta.motions.length > 0) {
+      return this.modelMeta.motions.map((m) => (typeof m === 'string' ? m : m.name)).filter(Boolean);
+    }
+    const base19 = [
+      '00_Anger_01', '00_Anger_02', '00_Anger_03', '00_Appeal_01', '00_Cry_01',
+      '00_Doubt_01', '00_Excite_01', '00_Happy_01', '00_Happy_02', '00_Pride_01',
+      '00_Puzzle_01', '00_Sad_01', '00_Serious_01', '00_Shame_01', '00_Skill_01',
+      '00_Skill_02', '00_Surprise_01', '00_Upset_01', '00_Wait_01',
+    ];
+    const cm = this._getCarrierMeta(this._currentCarrierId);
+    const excl = Array.isArray(cm?.exclusive_motions) ? cm.exclusive_motions : [];
+    return excl.length > 0 ? [...base19, ...excl] : base19;
+  }
+
+  _getExclusiveMotionNames() {
+    const cm = this._getCarrierMeta(this._currentCarrierId);
+    if (Array.isArray(this.modelMeta?.exclusive_motions)) {
+      return [...this.modelMeta.exclusive_motions];
+    }
+    return Array.isArray(cm?.exclusive_motions) ? [...cm.exclusive_motions] : [];
+  }
+
+  _getPhysicsProfileInfo() {
+    if (this.physicsEngine && typeof this.physicsEngine.getActiveProfileInfo === 'function') {
+      const info = this.physicsEngine.getActiveProfileInfo();
+      if (info && typeof info === 'object') {
+        return {
+          profileId: info.profileId || this._currentCarrierId,
+          activeDofs: Number.isFinite(Number(info.activeDofs)) ? Number(info.activeDofs) : 0,
+        };
+      }
+    }
+    return {
+      profileId: this._currentCarrierId,
+      activeDofs: this.physicsEngine?._activeBodyCount ?? 12,
+    };
+  }
+
+  _emitCostumeChange() {
+    if (typeof this.onCostumeChange === 'function') {
+      this.onCostumeChange(this.getCostumeState(), this.modelMeta);
+    }
+  }
+
+  getCostumeState() {
+    const outfitMeta = this._getOutfitMeta(this._currentOutfit);
+    const carrierMeta = this._getCarrierMeta(this._currentCarrierId);
+    const lockedHeadgearOption =
+      this._currentOutfit === 'standard'
+        ? (this._standardSlots.headgear === 'wizard_hat'
+            ? 'beast_ears'
+            : (this._standardSlots.headgear === 'beast_ears' ? 'wizard_hat' : null))
+        : null;
+    const physInfo = this._getPhysicsProfileInfo();
+    return {
+      outfit: this._currentOutfit,
+      outfitName: outfitMeta?.name || this._currentOutfit,
+      carrierId: this._currentCarrierId,
+      modelUrl: this.modelMeta?.modelUrl || carrierMeta?.model_url || null,
+      slots: { ...this._standardSlots },
+      lockedHeadgearOption,
+      cameraMode: this._cameraMode,
+      legacyFraming: this.framing,
+      vfxPreset: this._vfxPreset,
+      sfxEnabled: this._sfxEnabled,
+      switching: Boolean(this._switching),
+      switchSeq: this._switchSeq,
+      availableMotions: this._getAvailableMotionNames(),
+      exclusiveMotions: this._getExclusiveMotionNames(),
+      physicsProfileId: physInfo.profileId,
+      activePhysicsDofs: physInfo.activeDofs,
+      lastCostumeAction: this._lastCostumeAction ? { ...this._lastCostumeAction } : null,
+    };
+  }
+
+  setCostumeVfxPreset(presetId, opts = {}) {
+    if (presetId !== null && presetId !== undefined) {
+      const key = typeof presetId === 'string' ? presetId.trim() : '';
+      if (!VALID_VFX_PRESET_IDS.has(key)) {
+        return {
+          ok: false,
+          vfxPreset: this._vfxPreset,
+          sfxEnabled: this._sfxEnabled,
+        };
+      }
+      this._vfxPreset = key;
+    }
+    if (opts && typeof opts.sfxEnabled === 'boolean') {
+      this._sfxEnabled = opts.sfxEnabled;
+    }
+    return {
+      ok: true,
+      vfxPreset: this._vfxPreset,
+      sfxEnabled: this._sfxEnabled,
+    };
+  }
+
+  _computeVfxAnchor(localizedSlot = null) {
+    const { w, h } = this._getViewportSize();
+    const scale =
+      this.model && this.model.scale && Number.isFinite(this.model.scale.x)
+        ? this.model.scale.x
+        : computeNormalizedCameraTransform({
+            mode: this._cameraMode,
+            viewportW: w,
+            viewportH: h,
+            minYDefault: this._minYDefault,
+          }).scale;
+    const mx =
+      this.model && Number.isFinite(this.model.x) ? this.model.x : w * 0.5 - scale * CANVAS_ORIGIN_X;
+    const my =
+      this.model && Number.isFinite(this.model.y) ? this.model.y : h * 0.5 - scale * CANVAS_ORIGIN_Y;
+
+    const toScreenX = (wx) => mx + scale * (wx + CANVAS_ORIGIN_X);
+    const toScreenY = (wy) => my + scale * (CANVAS_ORIGIN_Y - wy);
+
+    if (localizedSlot === 'headgear') {
+      return {
+        centerX: clamp(toScreenX(0), 60, w - 60),
+        centerY: clamp(toScreenY(1750), 60, h - 60),
+        radiusX: Math.max(70, 420 * scale),
+        radiusY: Math.max(60, 340 * scale),
+      };
+    }
+    if (localizedSlot === 'eyepatch') {
+      return {
+        centerX: clamp(toScreenX(110), 60, w - 60),
+        centerY: clamp(toScreenY(1395), 60, h - 60),
+        radiusX: Math.max(48, 220 * scale),
+        radiusY: Math.max(48, 220 * scale),
+      };
+    }
+    if (localizedSlot === 'cape') {
+      return {
+        centerX: clamp(toScreenX(0), 60, w - 60),
+        centerY: clamp(toScreenY(850), 60, h - 60),
+        radiusX: Math.max(95, 580 * scale),
+        radiusY: Math.max(85, 520 * scale),
+      };
+    }
+    return {
+      centerX: clamp(toScreenX(0), 80, w - 80),
+      centerY: clamp(this._cameraMode === 'full' ? toScreenY(220) : toScreenY(960), 80, h - 80),
+      radiusX: Math.max(120, 680 * scale),
+      radiusY: Math.max(170, (this._cameraMode === 'full' ? 1480 : 960) * scale),
+    };
+  }
+
+  async previewCostumeVfx(presetId = null, opts = {}) {
+    const targetId =
+      presetId !== null && presetId !== undefined ? String(presetId).trim() : this._vfxPreset;
+    if (!VALID_VFX_PRESET_IDS.has(targetId)) {
+      return {
+        ok: false,
+        presetId: this._vfxPreset,
+        mode: 'full',
+        durationMs: 0,
+        sfxPlayed: false,
+        activeParticlesPeak: 0,
+      };
+    }
+    const localizedSlot =
+      opts && typeof opts.localizedSlot === 'string' && opts.localizedSlot.trim()
+        ? opts.localizedSlot.trim()
+        : null;
+    const mode = localizedSlot ? 'localized' : 'full';
+    const anchor = this._computeVfxAnchor(localizedSlot);
+    const sfxFlag =
+      opts && typeof opts.sfxEnabled === 'boolean' ? opts.sfxEnabled : this._sfxEnabled;
+    const sfxPlayed = playCostumeChime(this._getAudioContext(), targetId, {
+      sfxEnabled: sfxFlag,
+      localized: mode === 'localized',
+    });
+
+    if (targetId === 'none') {
+      this._vfxPool.start({ presetId: 'none', mode });
+      return {
+        ok: true,
+        presetId: 'none',
+        mode,
+        durationMs: 0,
+        sfxPlayed: false,
+        activeParticlesPeak: 0,
+      };
+    }
+
+    const preset = VFX_PRESETS[targetId];
+    const durationMs = mode === 'localized' ? preset.localizedDurationMs : preset.durationMs;
+
+    if (!this.app || opts?.simulateSync === true) {
+      this._vfxPool.start({
+        presetId: targetId,
+        mode,
+        centerX: anchor.centerX,
+        centerY: anchor.centerY,
+        radiusX: anchor.radiusX,
+        radiusY: anchor.radiusY,
+        holdAtPeak: false,
+      });
+      let guard = 0;
+      while (this._vfxPool.active && guard < 240) {
+        this._vfxPool.step(1 / 60);
+        guard += 1;
+      }
+      return {
+        ok: true,
+        presetId: targetId,
+        mode,
+        durationMs,
+        sfxPlayed,
+        activeParticlesPeak: this._vfxPool.activeParticlesPeak,
+      };
+    }
+
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      this._vfxPool.start({
+        presetId: targetId,
+        mode,
+        centerX: anchor.centerX,
+        centerY: anchor.centerY,
+        radiusX: anchor.radiusX,
+        radiusY: anchor.radiusY,
+        holdAtPeak: false,
+        onComplete: finish,
+      });
+      if (typeof setTimeout === 'function') {
+        setTimeout(finish, durationMs + 420);
+      }
+    });
+
+    return {
+      ok: true,
+      presetId: targetId,
+      mode,
+      durationMs,
+      sfxPlayed,
+      activeParticlesPeak: this._vfxPool.activeParticlesPeak,
+    };
+  }
+
+  _delayMs(ms) {
+    const d = Math.max(0, Number(ms) || 0);
+    if (d === 0 || typeof setTimeout !== 'function') return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, d));
+  }
+
+  _applyStandardSlotMaskInPlace(resolved) {
+    this._standardSlots = { ...resolved.slots };
+    this._slotMaskState = {
+      hideHatPart: Boolean(resolved.hideHatPart),
+      hideCapeMeshes: Boolean(resolved.hideCapeMeshes),
+      hideLeftEyeMeshes: Boolean(resolved.hideLeftEyeMeshes),
+      attachEyepatchMesh: Boolean(resolved.attachEyepatchMesh),
+    };
+    const liveCm =
+      this._lastCoreModel &&
+      (!('_model' in this._lastCoreModel) || Boolean(this._lastCoreModel._model))
+        ? this._lastCoreModel
+        : null;
+    if (this.physicsEngine && typeof this.physicsEngine.setSlotMask === 'function') {
+      this.physicsEngine.setSlotMask(
+        {
+          hideHatPart: this._slotMaskState.hideHatPart,
+          hideCapeMeshes: this._slotMaskState.hideCapeMeshes,
+        },
+        liveCm,
+      );
+    }
+    this._syncEyepatchOverlayAttachment();
+    if (liveCm) {
+      this._applyPreCoreUpdateMasksAndCapture(liveCm);
+    }
+  }
+
+  async _loadAndMountCarrier({
+    outfitId,
+    carrierId,
+    slots,
+    maskState,
+    vfxPreset = null,
+    localizedSlot = null,
+    playDebut = true,
+    skipDebut = false,
+    fromAiTurn = false,
+    immediate = false,
+  }) {
+    const mySeq = ++this._switchSeq;
+    this._switching = true;
+
+    const effVfx =
+      immediate
+        ? 'none'
+        : (typeof vfxPreset === 'string' && VALID_VFX_PRESET_IDS.has(vfxPreset)
+            ? vfxPreset
+            : this._vfxPreset);
+    const vfxMode = localizedSlot ? 'localized' : 'full';
+    const anchor = this._computeVfxAnchor(localizedSlot);
+
+    if (effVfx !== 'none') {
+      playCostumeChime(this._getAudioContext(), effVfx, {
+        sfxEnabled: this._sfxEnabled,
+        localized: vfxMode === 'localized',
+      });
+    }
+
+    let peakPromise = Promise.resolve();
+    if (effVfx !== 'none') {
+      const preset = VFX_PRESETS[effVfx];
+      const peakMs = vfxMode === 'localized' ? preset.localizedPeakMs : preset.swapPeakMs;
+      if (this.app) {
+        peakPromise = new Promise((resolve) => {
+          let resolved = false;
+          const onPeak = () => {
+            if (resolved) return;
+            resolved = true;
+            resolve();
+          };
+          this._vfxPool.start({
+            presetId: effVfx,
+            mode: vfxMode,
+            centerX: anchor.centerX,
+            centerY: anchor.centerY,
+            radiusX: anchor.radiusX,
+            radiusY: anchor.radiusY,
+            holdAtPeak: true,
+            maxHoldMs: 1200,
+            onSwapPeak: onPeak,
+          });
+          if (typeof setTimeout === 'function') {
+            setTimeout(onPeak, peakMs + 60);
+          }
+        });
+      } else {
+        // Headless test mode (no PIXI ticker): start VFX deterministically without hanging
+        this._vfxPool.start({
+          presetId: effVfx,
+          mode: vfxMode,
+          centerX: anchor.centerX,
+          centerY: anchor.centerY,
+          radiusX: anchor.radiusX,
+          radiusY: anchor.radiusY,
+          holdAtPeak: false,
+        });
+      }
+    }
+
+    let newModel = null;
+    let nextMeta = null;
+    try {
+      const fetchFn = this._getFetchFn();
+      const metaUrl = `/api/model?costume=${encodeURIComponent(outfitId)}&carrier=${encodeURIComponent(carrierId)}`;
+      const resp = await fetchFn(metaUrl, { cache: 'no-store' });
+      if (mySeq !== this._switchSeq) {
+        return { ok: false, superseded: true, switchSeq: mySeq };
+      }
+      if (!resp || !resp.ok) {
+        throw new Error(`获取模型配置失败 (HTTP ${resp ? resp.status : 0})`);
+      }
+      nextMeta = await resp.json();
+      if (mySeq !== this._switchSeq) {
+        return { ok: false, superseded: true, switchSeq: mySeq };
+      }
+
+      const modelUrl = normalizeModelUrl(nextMeta.modelUrl || this._getCarrierMeta(carrierId)?.model_url);
+      newModel = await this._loadLive2DModelFromUrl(modelUrl);
+      if (mySeq !== this._switchSeq) {
+        this._destroyModelInstance(newModel, carrierId);
+        return { ok: false, superseded: true, switchSeq: mySeq };
+      }
+
+      await peakPromise;
+      if (mySeq !== this._switchSeq) {
+        this._destroyModelInstance(newModel, carrierId);
+        return { ok: false, superseded: true, switchSeq: mySeq };
+      }
+
+      // Atomic swap at peak veil: detach & destroy old model, mount new model
+      const oldModel = this.model;
+      const oldCarrierId = this._currentCarrierId;
+      const oldCleanup = this._activeModelCleanup;
+      this._activeModelCleanup = null;
+      if (typeof oldCleanup === 'function') {
+        try {
+          oldCleanup();
+        } catch {}
+      }
+      if (oldModel) {
+        if (this.app?.stage && typeof this.app.stage.removeChild === 'function') {
+          try {
+            this.app.stage.removeChild(oldModel);
+          } catch {}
+        }
+        this._destroyModelInstance(oldModel, oldCarrierId);
+      }
+      this._lastCoreModel = null;
+
+      // Clear stale motion/overlay/transition buffers while keeping lipSyncEngine untouched!
+      this._poseTransition = null;
+      this._poseBuffersPrimed = false;
+      this._exhaleMod = null;
+      this._blinkMask = null;
+      if (!fromAiTurn) {
+        this._lastDirectorPlan = null;
+        this.overlaySlots.clear();
+        this.activeOverlays.clear();
+      }
+
+      this._mountLoadedModel(newModel, nextMeta, {
+        outfitId,
+        carrierId,
+        slots,
+        maskState,
+      });
+
+      // Immediately snap floor-aligned camera so the new model never floats or slides in
+      this._applyImmediateCameraForCurrentMode();
+
+      if (effVfx !== 'none') {
+        this._vfxPool.releasePeakHold();
+      }
+
+      // Trigger debut motion (or preserve active AI director motion seamlessly)
+      const outfitMeta = this._getOutfitMeta(outfitId);
+      const motions = Array.isArray(nextMeta.motions) ? nextMeta.motions : [];
+      const idleName = nextMeta.idleMotion || '00_Wait_01';
+      let targetMotionName = idleName;
+      if (fromAiTurn && this._lastDirectorPlan?.motion) {
+        const hasPlanMotion = motions.some((m) => m.name === this._lastDirectorPlan.motion);
+        targetMotionName = hasPlanMotion ? this._lastDirectorPlan.motion : idleName;
+      } else if (playDebut && !skipDebut) {
+        const cand =
+          (carrierId === 'Megumin_Standard_BeastEars_Variant' ? '00_Excite_02' : null) ||
+          nextMeta.debut_motion ||
+          outfitMeta?.debut_motion ||
+          idleName;
+        targetMotionName = motions.some((m) => m.name === cand) ? cand : idleName;
+      }
+      const motionItem =
+        motions.find((m) => m.name === targetMotionName) ||
+        motions.find((m) => m.name === idleName) ||
+        motions[0] ||
+        null;
+      if (motionItem) {
+        this.playMotion(motionItem, {
+          immediate: targetMotionName === idleName,
+          _preserveDirectorPlan: Boolean(fromAiTurn),
+        }).catch(() => {});
+      }
+
+      if (mySeq === this._switchSeq) {
+        this._switching = false;
+      }
+      this._emitCostumeChange();
+      return {
+        ok: true,
+        outfit: this._currentOutfit,
+        carrierId: this._currentCarrierId,
+        slots: { ...this._standardSlots },
+        switchSeq: mySeq,
+        vfxPreset: effVfx,
+        availableMotions: this._getAvailableMotionNames(),
+      };
+    } catch (err) {
+      if (newModel && newModel !== this.model) {
+        this._destroyModelInstance(newModel, carrierId);
+      }
+      this._vfxPool.fadeOutCleanly();
+      if (mySeq === this._switchSeq) {
+        this._switching = false;
+      }
+      this._emitStatus('');
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        switchSeq: mySeq,
+      };
+    }
+  }
+
+  async setCostume(outfitId, opts = {}) {
+    const key = typeof outfitId === 'string' ? outfitId.trim() : '';
+    const outfitMeta = this._getOutfitMeta(key);
+    if (!outfitMeta) {
+      return { ok: false, reason: 'unknown_outfit' };
+    }
+
+    const effVfx =
+      opts && typeof opts.vfxPreset === 'string' && VALID_VFX_PRESET_IDS.has(opts.vfxPreset)
+        ? opts.vfxPreset
+        : this._vfxPreset;
+
+    // Handle standard outfit (default bare base unless opts.slots explicitly provided)
+    if (key === 'standard') {
+      const targetSlots = opts && opts.slots ? normalizeStandardSlots(opts.slots) : { ...DEFAULT_STANDARD_SLOTS };
+
+      // Honor two-step via_none headgear rule even when invoked through setCostume()
+      if (this._currentOutfit === 'standard') {
+        const hgPlan = planSlotTransition(this._standardSlots, 'headgear', targetSlots.headgear);
+        if (hgPlan.ok && hgPlan.reason === 'via_none') {
+          const midSlots = { ...this._standardSlots, headgear: 'none' };
+          const midRes = resolveStandardCarrierAndMask(midSlots);
+          if (midRes.carrierId === this._currentCarrierId && this.model) {
+            this._applyStandardSlotMaskInPlace(midRes);
+            this._emitCostumeChange();
+          } else {
+            const rMid = await this._loadAndMountCarrier({
+              outfitId: 'standard',
+              carrierId: midRes.carrierId,
+              slots: midSlots,
+              maskState: midRes,
+              vfxPreset: effVfx,
+              localizedSlot: 'headgear',
+              playDebut: false,
+              fromAiTurn: Boolean(opts.fromAiTurn),
+              immediate: Boolean(opts.immediate),
+            });
+            if (!rMid.ok) return rMid;
+          }
+          if (!opts.immediate) {
+            await this._delayMs(Number.isFinite(Number(opts.stepBeatMs)) ? Number(opts.stepBeatMs) : 220);
+          }
+        }
+      }
+
+      const resolved = resolveStandardCarrierAndMask(targetSlots);
+      if (this._currentOutfit === 'standard' && this._currentCarrierId === resolved.carrierId && this.model) {
+        const seq = ++this._switchSeq;
+        this._applyStandardSlotMaskInPlace(resolved);
+        if (effVfx !== 'none' && !opts.immediate) {
+          const anchor = this._computeVfxAnchor('headgear');
+          playCostumeChime(this._getAudioContext(), effVfx, {
+            sfxEnabled: this._sfxEnabled,
+            localized: true,
+          });
+          this._vfxPool.start({
+            presetId: effVfx,
+            mode: 'localized',
+            centerX: anchor.centerX,
+            centerY: anchor.centerY,
+            radiusX: anchor.radiusX,
+            radiusY: anchor.radiusY,
+            holdAtPeak: false,
+          });
+        }
+        this._emitCostumeChange();
+        return {
+          ok: true,
+          interrupted: Boolean(opts.interrupted),
+          outfit: this._currentOutfit,
+          carrierId: this._currentCarrierId,
+          slots: { ...this._standardSlots },
+          switchSeq: seq,
+          vfxPreset: effVfx,
+          availableMotions: this._getAvailableMotionNames(),
+        };
+      }
+
+      const res = await this._loadAndMountCarrier({
+        outfitId: 'standard',
+        carrierId: resolved.carrierId,
+        slots: resolved.slots,
+        maskState: resolved,
+        vfxPreset: effVfx,
+        playDebut: !opts.skipDebut,
+        skipDebut: Boolean(opts.skipDebut),
+        fromAiTurn: Boolean(opts.fromAiTurn),
+        immediate: Boolean(opts.immediate),
+      });
+      if (!res.ok) return res;
+      return {
+        ...res,
+        interrupted: Boolean(opts.interrupted),
+      };
+    }
+
+    // Non-standard 1:1 outfit
+    const targetCarrier = outfitMeta.default_carrier;
+    if (this._currentOutfit === key && this._currentCarrierId === targetCarrier && this.model) {
+      return {
+        ok: true,
+        interrupted: Boolean(opts.interrupted),
+        outfit: this._currentOutfit,
+        carrierId: this._currentCarrierId,
+        slots: { ...this._standardSlots },
+        switchSeq: this._switchSeq,
+        vfxPreset: effVfx,
+        availableMotions: this._getAvailableMotionNames(),
+      };
+    }
+
+    const res = await this._loadAndMountCarrier({
+      outfitId: key,
+      carrierId: targetCarrier,
+      slots: { ...DEFAULT_STANDARD_SLOTS },
+      maskState: {
+        hideHatPart: false,
+        hideCapeMeshes: false,
+        hideLeftEyeMeshes: false,
+        attachEyepatchMesh: false,
+      },
+      vfxPreset: effVfx,
+      playDebut: !opts.skipDebut,
+      skipDebut: Boolean(opts.skipDebut),
+      fromAiTurn: Boolean(opts.fromAiTurn),
+      immediate: Boolean(opts.immediate),
+    });
+    if (!res.ok) return res;
+    return {
+      ...res,
+      interrupted: Boolean(opts.interrupted),
+    };
+  }
+
+  async setStandardSlot(slot, target, opts = {}) {
+    const startSlots =
+      this._currentOutfit === 'standard' ? this._standardSlots : DEFAULT_STANDARD_SLOTS;
+    const plan = planSlotTransition(startSlots, slot, target);
+    if (!plan.ok) {
+      return {
+        ok: false,
+        reason: plan.reason,
+        steps: [],
+        carrierReloaded: false,
+        carrierId: this._currentCarrierId,
+        slots: { ...this._standardSlots },
+      };
+    }
+
+    const effVfx =
+      opts && typeof opts.vfxPreset === 'string' && VALID_VFX_PRESET_IDS.has(opts.vfxPreset)
+        ? opts.vfxPreset
+        : this._vfxPreset;
+
+    // If not currently in 'standard', enter standard directly at target slots (carrierReloaded = true)
+    if (this._currentOutfit !== 'standard') {
+      const resolved = resolveStandardCarrierAndMask(plan.nextState);
+      const loadRes = await this._loadAndMountCarrier({
+        outfitId: 'standard',
+        carrierId: resolved.carrierId,
+        slots: resolved.slots,
+        maskState: resolved,
+        vfxPreset: effVfx,
+        localizedSlot: null,
+        playDebut: !opts.skipDebut,
+        skipDebut: Boolean(opts.skipDebut),
+        fromAiTurn: Boolean(opts.fromAiTurn),
+        immediate: Boolean(opts.immediate),
+      });
+      if (!loadRes.ok) {
+        return {
+          ok: false,
+          reason: loadRes.superseded ? 'superseded' : 'load_failed',
+          steps: plan.steps,
+          carrierReloaded: false,
+          carrierId: this._currentCarrierId,
+          slots: { ...this._standardSlots },
+        };
+      }
+      return {
+        ok: true,
+        reason: plan.reason,
+        steps: plan.steps,
+        carrierReloaded: true,
+        carrierId: this._currentCarrierId,
+        slots: { ...this._standardSlots },
+      };
+    }
+
+    if (plan.reason === 'noop') {
+      return {
+        ok: true,
+        reason: 'noop',
+        steps: [],
+        carrierReloaded: false,
+        carrierId: this._currentCarrierId,
+        slots: { ...this._standardSlots },
+      };
+    }
+
+    let carrierReloaded = false;
+    let workingSlots = { ...this._standardSlots };
+    const beatMs = opts && opts.immediate ? 0 : (Number.isFinite(Number(opts.stepBeatMs)) ? Number(opts.stepBeatMs) : 220);
+
+    for (let i = 0; i < plan.steps.length; i++) {
+      const step = plan.steps[i];
+      workingSlots = { ...workingSlots, [step.slot]: step.to };
+      const resolved = resolveStandardCarrierAndMask(workingSlots);
+
+      if (resolved.carrierId === this._currentCarrierId && this.model) {
+        // Same-carrier zero-reload toggle!
+        const seqAfterMask = ++this._switchSeq;
+        if (effVfx !== 'none' && !opts.immediate) {
+          const anchor = this._computeVfxAnchor(step.slot);
+          playCostumeChime(this._getAudioContext(), effVfx, {
+            sfxEnabled: this._sfxEnabled,
+            localized: true,
+          });
+          this._vfxPool.start({
+            presetId: effVfx,
+            mode: 'localized',
+            centerX: anchor.centerX,
+            centerY: anchor.centerY,
+            radiusX: anchor.radiusX,
+            radiusY: anchor.radiusY,
+            holdAtPeak: false,
+          });
+        }
+        this._applyStandardSlotMaskInPlace(resolved);
+        this._emitCostumeChange();
+
+        if (i < plan.steps.length - 1 && beatMs > 0) {
+          await this._delayMs(beatMs);
+          if (this._switchSeq !== seqAfterMask) {
+            return {
+              ok: false,
+              reason: 'superseded',
+              steps: plan.steps.slice(0, i + 1),
+              carrierReloaded,
+              carrierId: this._currentCarrierId,
+              slots: { ...this._standardSlots },
+            };
+          }
+        }
+      } else {
+        // Cross-carrier hot-swap with localized VFX
+        const loadRes = await this._loadAndMountCarrier({
+          outfitId: 'standard',
+          carrierId: resolved.carrierId,
+          slots: resolved.slots,
+          maskState: resolved,
+          vfxPreset: effVfx,
+          localizedSlot: step.slot,
+          playDebut: i === plan.steps.length - 1 && !opts.skipDebut,
+          skipDebut: i < plan.steps.length - 1 || Boolean(opts.skipDebut),
+          fromAiTurn: Boolean(opts.fromAiTurn),
+          immediate: Boolean(opts.immediate),
+        });
+        if (!loadRes.ok) {
+          return {
+            ok: false,
+            reason: loadRes.superseded ? 'superseded' : 'load_failed',
+            steps: plan.steps.slice(0, i + 1),
+            carrierReloaded,
+            carrierId: this._currentCarrierId,
+            slots: { ...this._standardSlots },
+          };
+        }
+        carrierReloaded = true;
+        const seqAfterLoad = loadRes.switchSeq;
+        if (i < plan.steps.length - 1 && beatMs > 0) {
+          await this._delayMs(beatMs);
+          if (this._switchSeq !== seqAfterLoad) {
+            return {
+              ok: false,
+              reason: 'superseded',
+              steps: plan.steps.slice(0, i + 1),
+              carrierReloaded,
+              carrierId: this._currentCarrierId,
+              slots: { ...this._standardSlots },
+            };
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      reason: plan.reason,
+      steps: plan.steps,
+      carrierReloaded,
+      carrierId: this._currentCarrierId,
+      slots: { ...this._standardSlots },
+    };
   }
 
   getModelInfo() {

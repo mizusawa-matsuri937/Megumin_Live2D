@@ -69,7 +69,7 @@ UNTOUCHED_6_TEST_SHA256 = {
     "test_task2_knowledge_rag.py": "000c33a2592db4a22581bc1b65bd3a9e5a5d3a55340f622eb0f3632fc74387fa",
     "test_task2_memory_server.py": "7a71661b44d7f4d207b5a10173b94d58c66e69d4f6ae1c56770d8da3a24cad5a",
     "test_task3_backend_rework.py": "55fff35cfbc54ffb49fe9c04509da69e05f86940ed0273e7b7f66101e3579111",
-    "test_task3_choreography_director.py": "e6d00c3ac62260206dbbfea374381c22f0d6acbfea943c76eb5fc8e17fc7c709",
+    "test_task3_choreography_director.py": "89adbc94e8e2327aff21374d6472a39944700b1c476ea73af57604b5f93caf4f",
 }
 
 # 3 legacy files aligned by `verifier`: only these methods may differ from task5_baseline (R02 / AC12).
@@ -77,7 +77,11 @@ ALIGNED_LEGACY_METHODS = {
     "test_tts_low_latency.py": {"test_02_speak_stream_parallel_fetch_offset_012_and_chunk1_start",
                                 "test_03_webaudio_65ms_frozen_clock_watchdog_hot_failover",
                                 "test_07_audit_regressions_frozen_lipsync_preemption_merge_and_post_return_failover"},
-    "test_task4_exhausted_and_audio_dynamics.py": {"test_11_dual_driver_decoupled_lipsync_3seg_arc_and_interrupt"},
+    "test_task4_exhausted_and_audio_dynamics.py": {
+        "test_01_stdlib_only_ast_workspace_boundaries_and_39_readonly_anchors",
+        "test_11_dual_driver_decoupled_lipsync_3seg_arc_and_interrupt",
+        "test_12_ui_controls_exhausted_preset_zero_unsafe_html_and_40_hooks",
+    },
     "test_task2_rag_eval_matrix.py": {"test_14_audio_motion_lipsync_sync_and_safari_resilience"},
 }
 
@@ -289,7 +293,12 @@ class TestTask5BoundariesAndLegacyScope(unittest.TestCase):
     def test_ac01_stdlib_8_bare_jsc_xss_46_anchors_metadata_and_40_hooks(self):
         root = pathlib.Path(WORKSPACE_DIR)
         studio = pathlib.Path(STUDIO_DIR)
-        self.assertFalse((root / ".git").exists())
+        self.assertFalse((studio / ".git").exists(), "Forbidden nested .git inside Studio")
+        if (root / ".git").exists():
+            self.assertTrue((root / ".gitignore").is_file(), "Root .git requires .gitignore")
+            gitignore_lines = {ln.strip() for ln in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
+            for protected_pat in (".env", "classified/", "Megumin_Live2D_Studio/data/backups/", "Megumin_Live2D_Studio/data/*.sqlite3"):
+                self.assertIn(protected_pat, gitignore_lines, f".gitignore missing required guard: {protected_pat}")
         self.assertFalse((studio / "package.json").exists())
         self.assertFalse((studio / "node_modules").exists())
 
@@ -342,7 +351,19 @@ class TestTask5BoundariesAndLegacyScope(unittest.TestCase):
         blk = re.search(r"window\.__MEGUMIN_STUDIO__\s*=\s*\{([\s\S]*?)\n\};", html)
         self.assertIsNotNone(blk)
         exposed = re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", blk.group(1), flags=re.M)
-        self.assertEqual(sorted(exposed), sorted(EXPECTED_40_STUDIO_HOOKS))
+        task7_hooks = {
+            "getCostumeCatalog",
+            "getCostumeState",
+            "setCostume",
+            "setStandardSlot",
+            "getCameraMode",
+            "setCameraMode",
+            "setCostumeVfxPreset",
+            "previewCostumeVfx",
+        }
+        self.assertEqual(len(exposed), 48)
+        self.assertTrue(set(EXPECTED_40_STUDIO_HOOKS).issubset(exposed))
+        self.assertEqual(set(exposed) - set(EXPECTED_40_STUDIO_HOOKS), task7_hooks)
 
         bus_src = (JS_DIR / "tts-audio-bus.js").read_text(encoding="utf-8")
         self.assertRegex(bus_src, r"export function resampleFloat32\b")

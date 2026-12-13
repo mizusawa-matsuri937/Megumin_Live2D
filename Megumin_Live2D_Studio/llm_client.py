@@ -64,6 +64,69 @@ VALID_RAG_INJECT_MODES = frozenset({"trailing_system", "merge_system"})
 VALID_MEMORY_BACKENDS = frozenset({"sqlite", "memory"})
 DYNAMIC_CONTEXT_MERGE_HEADER = "\n\n--- [运行时动态记忆与原著参考] ---\n"
 
+VALID_11_OUTFITS = frozenset(
+    {
+        "standard",
+        "school_outfit",
+        "winter_outfit",
+        "swimsuit",
+        "bath",
+        "pajamas",
+        "cafe_worker",
+        "evening_dress",
+        "legendary_adventurer",
+        "maid",
+        "new_year_kimono",
+    }
+)
+
+VALID_5_VFX_PRESETS = frozenset(
+    {
+        "crimson_magic_circle",
+        "starry_smoke",
+        "flame_burst",
+        "petal_swirl",
+        "none",
+    }
+)
+
+VALID_TRIGGERS = frozenset({"user_request", "autonomous"})
+VALID_COMPLIANCE_MODES = frozenset(
+    {
+        "comply_shy",
+        "comply_tsundere",
+        "comply_proud",
+        "autonomous_context",
+        "refuse_tsundere",
+    }
+)
+
+VALID_STANDARD_HEADGEAR = frozenset({"none", "wizard_hat", "beast_ears"})
+VALID_BINARY_SLOT = frozenset({"off", "on"})
+
+DEFAULT_STANDARD_SLOTS_PY = {
+    "headgear": "none",
+    "cape": "off",
+    "eyepatch": "off",
+}
+
+OUTFIT_ZH_NAMES_PY: dict[str, str] = {
+    "standard": "红魔冒险者常服",
+    "school_outfit": "红魔之里校服",
+    "winter_outfit": "冬日白斗篷雪地靴装",
+    "swimsuit": "夏日荷叶边泳装",
+    "bath": "温泉浴巾装",
+    "pajamas": "居家宽松睡衣",
+    "cafe_worker": "咖啡厅侍者制服",
+    "evening_dress": "星夜舞台晚礼服",
+    "legendary_adventurer": "传说大魔法师盛装",
+    "maid": "红魔哥特女仆装",
+    "new_year_kimono": "新年振袖行灯袴和服",
+}
+
+AUTONOMOUS_COOLDOWN_SECONDS = 600.0
+AUTONOMOUS_COOLDOWN_TURNS = 3
+
 PLACEHOLDER_API_KEYS = frozenset(
     {"", "sk-your-api-key-here", "sk-xxx", "your-api-key-here", "CHANGE_ME"}
 )
@@ -365,6 +428,7 @@ class ChatTurnResult:
     model: str
     segments: list[dict[str, str]]
     latency_ms: int
+    costume_action: dict[str, Any] | None = None
 
     def to_response_dict(self, turn_count: int) -> dict[str, Any]:
         return {
@@ -376,6 +440,9 @@ class ChatTurnResult:
             "segments": [dict(seg) for seg in self.segments],
             "turn_count": turn_count,
             "latency_ms": self.latency_ms,
+            "costume_action": copy.deepcopy(self.costume_action)
+            if self.costume_action is not None
+            else None,
         }
 
 
@@ -1012,6 +1079,439 @@ def parse_and_validate_segments(
     return normalized, ""
 
 
+def normalize_costume_state_py(raw_state: Any) -> dict[str, Any]:
+    """Normalize optional client costume_state; missing/invalid silently falls back to school_outfit."""
+    if not isinstance(raw_state, Mapping):
+        return {"outfit": "school_outfit", "slots": None}
+    raw_outfit = str(raw_state.get("outfit") or "").strip().lower()
+    outfit = raw_outfit if raw_outfit in VALID_11_OUTFITS else "school_outfit"
+    if outfit != "standard":
+        return {"outfit": outfit, "slots": None}
+    raw_slots = raw_state.get("slots")
+    slots = dict(DEFAULT_STANDARD_SLOTS_PY)
+    if isinstance(raw_slots, Mapping):
+        hg = str(raw_slots.get("headgear") or "").strip().lower()
+        if hg in VALID_STANDARD_HEADGEAR:
+            slots["headgear"] = hg
+        cp = str(raw_slots.get("cape") or "").strip().lower()
+        if cp in VALID_BINARY_SLOT:
+            slots["cape"] = cp
+        ep = str(raw_slots.get("eyepatch") or "").strip().lower()
+        if ep in VALID_BINARY_SLOT:
+            slots["eyepatch"] = ep
+    return {"outfit": "standard", "slots": slots}
+
+
+def plan_slot_transition_py(
+    cur_slots: Mapping[str, str] | None, slot: str, target: str
+) -> dict[str, Any]:
+    """Mirror frontend planSlotTransition() 1:1 in Python stdlib."""
+    src = cur_slots if isinstance(cur_slots, Mapping) else DEFAULT_STANDARD_SLOTS_PY
+    cur = {
+        "headgear": src.get("headgear", "none")
+        if src.get("headgear") in ("none", "wizard_hat", "beast_ears")
+        else "none",
+        "cape": "on" if src.get("cape") == "on" else "off",
+        "eyepatch": "on" if src.get("eyepatch") == "on" else "off",
+    }
+    if slot == "headgear":
+        if target not in ("none", "wizard_hat", "beast_ears"):
+            return {"ok": False, "steps": [], "next_state": cur, "reason": "invalid_target"}
+        if cur["headgear"] == target:
+            return {"ok": True, "steps": [], "next_state": cur, "reason": "noop"}
+        if cur["headgear"] == "none" or target == "none":
+            nxt = {**cur, "headgear": target}
+            return {
+                "ok": True,
+                "steps": [{"slot": "headgear", "from": cur["headgear"], "to": target}],
+                "next_state": nxt,
+                "reason": "direct",
+            }
+        nxt = {**cur, "headgear": target}
+        return {
+            "ok": True,
+            "steps": [
+                {"slot": "headgear", "from": cur["headgear"], "to": "none"},
+                {"slot": "headgear", "from": "none", "to": target},
+            ],
+            "next_state": nxt,
+            "reason": "via_none",
+        }
+    if slot in ("cape", "eyepatch"):
+        if target not in ("off", "on"):
+            return {"ok": False, "steps": [], "next_state": cur, "reason": "invalid_target"}
+        if cur[slot] == target:
+            return {"ok": True, "steps": [], "next_state": cur, "reason": "noop"}
+        nxt = {**cur, slot: target}
+        return {
+            "ok": True,
+            "steps": [{"slot": slot, "from": cur[slot], "to": target}],
+            "next_state": nxt,
+            "reason": "direct",
+        }
+    return {"ok": False, "steps": [], "next_state": cur, "reason": "unknown_slot"}
+
+
+def validate_and_normalize_costume_action(
+    raw_action: Any,
+    current_state: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Validate top-level costume_action; return normalized dict or None (silent degradation)."""
+    if not isinstance(raw_action, Mapping):
+        return None
+    act_type = str(raw_action.get("type") or "").strip().lower()
+    if act_type not in ("change", "slot_update", "keep"):
+        return None
+
+    cur_outfit = "school_outfit"
+    cur_slots = dict(DEFAULT_STANDARD_SLOTS_PY)
+    if isinstance(current_state, Mapping):
+        cand_outfit = str(current_state.get("outfit") or "").strip().lower()
+        if cand_outfit in VALID_11_OUTFITS:
+            cur_outfit = cand_outfit
+        raw_cur_slots = current_state.get("slots")
+        if isinstance(raw_cur_slots, Mapping):
+            for k, allowed in (
+                ("headgear", ("none", "wizard_hat", "beast_ears")),
+                ("cape", ("off", "on")),
+                ("eyepatch", ("off", "on")),
+            ):
+                v = str(raw_cur_slots.get(k) or "").strip().lower()
+                if v in allowed:
+                    cur_slots[k] = v
+
+    compliance = str(raw_action.get("compliance") or "comply_shy").strip().lower()
+    if compliance not in VALID_COMPLIANCE_MODES:
+        compliance = "comply_shy"
+
+    trigger = str(raw_action.get("trigger") or "user_request").strip().lower()
+    if trigger not in VALID_TRIGGERS:
+        trigger = "user_request"
+
+    vfx = str(raw_action.get("vfx") or "").strip().lower()
+    vfx_out = vfx if vfx in VALID_5_VFX_PRESETS else None
+
+    if act_type == "keep" or compliance == "refuse_tsundere":
+        target_hint = str(raw_action.get("outfit") or cur_outfit).strip().lower()
+        return {
+            "type": "keep",
+            "outfit": target_hint if target_hint in VALID_11_OUTFITS else cur_outfit,
+            "slots": dict(cur_slots) if cur_outfit == "standard" else None,
+            "transition_steps": [],
+            "trigger": trigger,
+            "compliance": "refuse_tsundere" if compliance == "refuse_tsundere" else compliance,
+            "vfx": None,
+        }
+
+    if act_type == "slot_update":
+        outfit = "standard"
+        base_slots = cur_slots if cur_outfit == "standard" else dict(DEFAULT_STANDARD_SLOTS_PY)
+    else:
+        outfit = str(raw_action.get("outfit") or "").strip().lower()
+        if outfit not in VALID_11_OUTFITS:
+            return None
+        base_slots = (
+            cur_slots
+            if (outfit == "standard" and cur_outfit == "standard")
+            else dict(DEFAULT_STANDARD_SLOTS_PY)
+        )
+
+    steps: list[dict[str, str]] = []
+    final_slots: dict[str, str] | None = None
+    if outfit == "standard":
+        working = dict(base_slots)
+        raw_slots = raw_action.get("slots")
+        if raw_slots is not None:
+            if not isinstance(raw_slots, Mapping):
+                return None
+            valid_slot_keys = ("headgear", "cape", "eyepatch")
+            for k in raw_slots.keys():
+                if k not in valid_slot_keys:
+                    return None
+            applied_any = False
+            for slot_key in valid_slot_keys:
+                if slot_key in raw_slots and raw_slots[slot_key] is not None:
+                    t_val = str(raw_slots[slot_key]).strip().lower()
+                    plan = plan_slot_transition_py(working, slot_key, t_val)
+                    if not plan["ok"]:
+                        return None
+                    steps.extend(plan["steps"])
+                    working = dict(plan["next_state"])
+                    applied_any = True
+            if act_type == "slot_update" and not applied_any:
+                return None
+        elif act_type == "slot_update":
+            return None
+        final_slots = working
+
+    return {
+        "type": "slot_update"
+        if (cur_outfit == "standard" and outfit == "standard" and act_type == "slot_update")
+        else "change",
+        "outfit": outfit,
+        "slots": final_slots,
+        "transition_steps": steps,
+        "trigger": trigger,
+        "compliance": compliance,
+        "vfx": vfx_out,
+    }
+
+
+def extract_costume_action_from_json(
+    raw_text: str,
+    current_state: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Safely extract and validate optional top-level costume_action from a full JSON response."""
+    cleaned = strip_think_and_fences(raw_text)
+    if not cleaned:
+        return None
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or "costume_action" not in data:
+        return None
+    return validate_and_normalize_costume_action(
+        data.get("costume_action"), current_state=current_state
+    )
+
+
+_COSTUME_CHANGE_VERB_RE = re.compile(
+    r"(?:换上|穿上|戴上|摘下|摘掉|脱下|脱掉|披上|卸下|取下|去掉|换成|换回|换件|换套|换装|变装|切到|切换|试穿|试试|穿一下|换一下|换个|穿个|给我看|想看你穿|想看你戴|能穿|能换|快换|快穿|把.{0,8}(?:换|穿|戴|摘|脱|披|取|去))"
+)
+_COSTUME_SHORT_VERB_RE = re.compile(r"(?:^|[，。！？、\s请帮来想再快就给要能])(?:换|穿|戴|摘|脱|披)")
+_COSTUME_REMOVE_VERB_RE = re.compile(r"(?:摘下|摘掉|摘了|脱下|脱掉|脱了|取下|去掉|卸下|别戴|不要戴|不戴|别穿|不要穿|别披|不要披|脱帽)")
+_COSTUME_EQUIP_VERB_RE = re.compile(r"(?:戴上|戴着|戴|穿上|穿|披上|披|换上|换成|装上|加上)")
+_COSTUME_INQUIRY_RE = re.compile(
+    r"(?:现在穿(?:的|着)?(?:什么|啥|哪)|身上穿(?:的|着)?(?:什么|啥|哪)|穿着(?:什么|啥|哪)|穿的(?:什么|啥|哪)|这身(?:衣服|装扮|造型)|今天穿(?:的|着)?(?:什么|啥|哪)|戴着(?:什么|啥|哪)|头上戴|有没有戴|有没有穿|穿没穿|戴没戴)"
+)
+_COSTUME_PERSISTENCE_RE = re.compile(
+    r"(?:快换|快穿|拜托|求你|求求你|就穿一下|就换一下|就看一眼|别害羞|答应我|好不好嘛|换嘛|穿嘛|真的想看|给我看看嘛|就一次|别推脱|别嘴硬|快点换|快点穿)"
+)
+
+_OUTFIT_REQUEST_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("winter_outfit", ("冬日白斗篷雪地靴装", "冬日白斗篷", "雪地靴装", "白斗篷", "冬装", "冬季服装", "winter_outfit")),
+    ("swimsuit", ("夏日荷叶边泳装", "荷叶边泳装", "泳装", "泳衣", "比基尼", "水着", "swimsuit")),
+    ("bath", ("温泉浴巾装", "浴巾装", "泡澡装", "浴巾", "bath")),
+    ("pajamas", ("居家宽松睡衣", "宽松睡衣", "睡衣", "居家服", "pajamas")),
+    ("cafe_worker", ("咖啡厅侍者制服", "咖啡店员制服", "咖啡厅制服", "咖啡店员装", "侍者制服", "咖啡店员", "咖啡侍者", "cafe_worker")),
+    ("evening_dress", ("星夜舞台晚礼服", "星夜晚礼服", "舞台晚礼服", "晚礼服", "礼服", "evening_dress")),
+    ("legendary_adventurer", ("传说大魔法师盛装", "传说冒险者盛装", "大魔法师盛装", "传说冒险者", "传说盛装", "legendary_adventurer")),
+    ("maid", ("红魔哥特女仆装", "哥特女仆装", "女仆装", "女仆服", "女仆", "maid")),
+    ("new_year_kimono", ("新年振袖行灯袴和服", "新年和服", "振袖和服", "行灯袴", "振袖", "和服", "new_year_kimono")),
+    ("school_outfit", ("红魔之里校服", "红魔校服", "学园制服", "校服", "制服", "school_outfit")),
+    ("standard", ("红魔冒险者常服", "冒险者常服", "标准常服", "日常冒险服", "常服", "standard")),
+)
+
+_AUTONOMOUS_CONTEXT_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("new_year_kimono", "新年参拜/神社打歌牌", ("新年参拜", "初诣", "神社打歌牌", "打歌牌", "羽子板", "除夕夜", "去神社", "新年快乐")),
+    ("pajamas", "深夜准备入睡", ("深夜睡觉", "晚安熄灯", "熄灯睡觉", "准备睡觉", "该睡了", "去睡啦", "钻被窝", "好困想睡")),
+    ("swimsuit", "去海边沙滩游泳", ("去海边", "海边玩", "沙滩游泳", "去沙滩", "海滩晒太阳", "夏日海滩", "游泳去")),
+    ("bath", "泡温泉出浴", ("泡温泉", "温泉旅馆", "去泡澡", "刚洗完澡", "洗完澡了")),
+    ("winter_outfit", "暴风雪严寒出门", ("暴风雪", "下大雪", "严寒出门", "冰天雪地", "雪地里玩")),
+    ("evening_dress", "庆典晚宴星夜登台", ("庆典晚宴", "星夜舞台", "登台演出", "参加舞会", "晚宴登台")),
+    ("cafe_worker", "咖啡厅打工帮忙", ("咖啡厅打工", "去咖啡店帮忙", "帮忙端咖啡", "咖啡厅值班")),
+)
+
+
+def is_costume_inquiry(user_msg: str) -> bool:
+    """Return True if the user is asking about Megumin's current outfit/accessories."""
+    msg = (user_msg or "").strip()
+    if not msg:
+        return False
+    return bool(_COSTUME_INQUIRY_RE.search(msg))
+
+
+def is_costume_persistence_followup(user_msg: str) -> bool:
+    """Return True if the user is persisting on a previously refused costume request."""
+    msg = (user_msg or "").strip()
+    if not msg:
+        return False
+    return bool(_COSTUME_PERSISTENCE_RE.search(msg))
+
+
+def detect_user_costume_request(
+    user_msg: str,
+    current_state: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Detect explicit user request to change outfit or toggle standard 3-slot accessories.
+
+    Returns a target spec dict `{"type": "change"|"slot_update", "outfit": str, "slots": dict|None, "summary": str}`
+    or None when the message is not an explicit change request (e.g., asking what Megumin is currently wearing).
+    """
+    msg = (user_msg or "").strip()
+    if not msg:
+        return None
+    msg_lower = msg.lower()
+
+    has_change_verb = bool(
+        _COSTUME_CHANGE_VERB_RE.search(msg)
+        or _COSTUME_REMOVE_VERB_RE.search(msg)
+        or _COSTUME_SHORT_VERB_RE.search(msg)
+    )
+    if not has_change_verb:
+        return None
+
+    # Exclude pure current-attire questions like "你现在穿的是什么衣服？" unless an explicit change verb is present
+    if is_costume_inquiry(msg) and not _COSTUME_CHANGE_VERB_RE.search(msg) and not _COSTUME_REMOVE_VERB_RE.search(msg):
+        return None
+
+    # 1) Check non-standard & standard outfit aliases first (before generic slot words like 斗篷)
+    matched_outfit: str | None = None
+    for outfit_id, aliases in _OUTFIT_REQUEST_ALIASES:
+        for kw in aliases:
+            if kw in msg or kw in msg_lower:
+                matched_outfit = outfit_id
+                break
+        if matched_outfit is not None:
+            break
+
+    # 2) Detect standard 3-slot directives (headgear, cape, eyepatch)
+    slot_updates: dict[str, str] = {}
+    is_remove = bool(_COSTUME_REMOVE_VERB_RE.search(msg))
+    is_equip = bool(_COSTUME_EQUIP_VERB_RE.search(msg))
+
+    has_beast_ears = any(k in msg_lower for k in ("兽耳", "猫耳", "动物耳", "beast_ears"))
+    has_wizard_hat = any(k in msg_lower for k in ("魔导帽", "巫师帽", "尖顶帽", "法师帽", "wizard_hat"))
+    has_generic_hat = ("帽子" in msg or "脱帽" in msg or "摘帽" in msg or "戴帽" in msg)
+    has_cape = (
+        matched_outfit != "winter_outfit"
+        and any(k in msg_lower for k in ("披风", "斗篷", "cape"))
+    )
+    has_eyepatch = any(k in msg_lower for k in ("封印眼罩", "眼罩", "eyepatch"))
+
+    # Headgear slot
+    if has_beast_ears:
+        if re.search(r"(?:摘下|摘掉|摘了|脱下|脱掉|取下|去掉|卸下|别戴|不戴).{0,4}(?:兽耳|猫耳|beast_ears)", msg_lower):
+            slot_updates["headgear"] = "none"
+        elif re.search(r"(?:兽耳|猫耳|beast_ears).{0,4}(?:摘|脱|取下|去掉|卸)", msg_lower):
+            slot_updates["headgear"] = "none"
+        else:
+            slot_updates["headgear"] = "beast_ears"
+    elif has_wizard_hat or has_generic_hat:
+        if (
+            "脱帽" in msg
+            or "摘帽" in msg
+            or re.search(r"(?:摘下|摘掉|摘了|脱下|脱掉|取下|去掉|卸下|别戴|不戴).{0,4}(?:魔导帽|巫师帽|尖顶帽|法师帽|帽子|帽|wizard_hat)", msg_lower)
+            or re.search(r"(?:魔导帽|巫师帽|尖顶帽|法师帽|帽子|wizard_hat).{0,4}(?:摘|脱|取下|去掉|卸)", msg_lower)
+        ):
+            slot_updates["headgear"] = "none"
+        elif is_equip or "戴帽" in msg or "换" in msg:
+            slot_updates["headgear"] = "wizard_hat"
+        elif is_remove:
+            slot_updates["headgear"] = "none"
+
+    # Cape slot
+    if has_cape:
+        if (
+            re.search(r"(?:摘下|摘掉|脱下|脱掉|脱了|取下|去掉|卸下|别穿|不穿|别披|不披).{0,4}(?:披风|斗篷|cape)", msg_lower)
+            or re.search(r"(?:披风|斗篷|cape).{0,4}(?:摘|脱|取下|去掉|卸)", msg_lower)
+        ):
+            slot_updates["cape"] = "off"
+        else:
+            slot_updates["cape"] = "on"
+
+    # Eyepatch slot
+    if has_eyepatch:
+        if (
+            re.search(r"(?:摘下|摘掉|摘了|脱下|脱掉|取下|去掉|卸下|别戴|不戴).{0,4}(?:封印眼罩|眼罩|eyepatch)", msg_lower)
+            or re.search(r"(?:封印眼罩|眼罩|eyepatch).{0,4}(?:摘|脱|取下|去掉|卸)", msg_lower)
+        ):
+            slot_updates["eyepatch"] = "off"
+        else:
+            slot_updates["eyepatch"] = "on"
+
+    if matched_outfit is not None and matched_outfit != "standard":
+        return {
+            "type": "change",
+            "outfit": matched_outfit,
+            "slots": None,
+            "summary": OUTFIT_ZH_NAMES_PY.get(matched_outfit, matched_outfit),
+        }
+
+    if slot_updates:
+        cur_outfit = (
+            str(current_state.get("outfit") or "school_outfit").strip().lower()
+            if isinstance(current_state, Mapping)
+            else "school_outfit"
+        )
+        act_type = "slot_update" if (matched_outfit is None and cur_outfit == "standard") else (
+            "slot_update" if matched_outfit is None else "change"
+        )
+        desc_parts = []
+        if "headgear" in slot_updates:
+            desc_parts.append(
+                {"none": "摘下头饰", "wizard_hat": "佩戴魔导帽", "beast_ears": "佩戴兽耳"}[
+                    slot_updates["headgear"]
+                ]
+            )
+        if "cape" in slot_updates:
+            desc_parts.append("穿上披风" if slot_updates["cape"] == "on" else "脱下披风")
+        if "eyepatch" in slot_updates:
+            desc_parts.append("佩戴封印眼罩" if slot_updates["eyepatch"] == "on" else "摘下封印眼罩")
+        return {
+            "type": act_type,
+            "outfit": "standard",
+            "slots": slot_updates,
+            "summary": "红魔冒险者常服（" + "、".join(desc_parts) + "）",
+        }
+
+    if matched_outfit == "standard":
+        return {
+            "type": "change",
+            "outfit": "standard",
+            "slots": None,
+            "summary": OUTFIT_ZH_NAMES_PY["standard"],
+        }
+
+    return None
+
+
+def detect_autonomous_costume_context(
+    user_msg: str,
+    current_outfit: str = "school_outfit",
+) -> dict[str, Any] | None:
+    """Detect strong situational topic matching an outfit different from current_outfit."""
+    msg = (user_msg or "").strip()
+    if not msg:
+        return None
+    cur = (current_outfit or "school_outfit").strip().lower()
+    for outfit_id, scene_label, keywords in _AUTONOMOUS_CONTEXT_RULES:
+        if outfit_id == cur:
+            continue
+        if any(kw in msg for kw in keywords):
+            return {
+                "outfit": outfit_id,
+                "scene": scene_label,
+                "summary": OUTFIT_ZH_NAMES_PY.get(outfit_id, outfit_id),
+            }
+    return None
+
+
+def is_autonomous_costume_ready(
+    ledger: Mapping[str, Any] | None,
+    *,
+    effective_turn_seq: int | None = None,
+    now_mono: float | None = None,
+) -> bool:
+    """Return True if autonomous costume change cooldown (>=600s and >=3 turns) is satisfied."""
+    if not isinstance(ledger, Mapping):
+        return True
+    last_ts = float(ledger.get("last_auto_ts", 0.0) or 0.0)
+    last_turn = int(ledger.get("last_auto_turn", -999))
+    cur_turn = (
+        int(effective_turn_seq)
+        if effective_turn_seq is not None
+        else int(ledger.get("turn_seq", 0))
+    )
+    if last_ts <= 0.0 and last_turn < 0:
+        return True
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    return (now - last_ts >= AUTONOMOUS_COOLDOWN_SECONDS) and (
+        cur_turn - last_turn >= AUTONOMOUS_COOLDOWN_TURNS
+    )
+
+
 class IncrementalSegmentStreamParser:
     """Streaming incremental parser emitting validated Megumin segments as each `{...}` closes.
 
@@ -1026,15 +1526,19 @@ class IncrementalSegmentStreamParser:
         self,
         max_segments: int = 6,
         valid_emotions: frozenset[str] | None = VALID_EMOTIONS,
+        current_costume_state: Mapping[str, Any] | None = None,
     ) -> None:
         self.max_segments = max(1, int(max_segments))
         self.valid_emotions = (
             VALID_EMOTIONS if valid_emotions is None else valid_emotions
         )
+        self._current_costume_state = current_costume_state
         self._raw_chunks: list[str] = []
         self._segments: list[dict[str, str]] = []
         self._errors: list[str] = []
         self._seen_segment_objs = 0
+        self._costume_action: dict[str, Any] | None = None
+        self._costume_action_errors: list[str] = []
 
         # Streaming <think>...</think> stripper state
         self._in_think = False
@@ -1043,7 +1547,8 @@ class IncrementalSegmentStreamParser:
         # JSON state machine:
         # 0=SEEK_ROOT, 1=SEEK_KEY, 2=READ_KEY, 3=SEEK_COLON, 4=SEEK_VALUE,
         # 5=SKIP_VALUE, 6=IN_SEGMENTS_ARRAY, 7=IN_SEGMENT_OBJ,
-        # 8=SKIP_BAD_SEG_ITEM, 9=DONE
+        # 8=SKIP_BAD_SEG_ITEM, 9=DONE, 10=DRAIN_SEGMENTS_ARRAY,
+        # 11=IN_COSTUME_ACTION_OBJ
         self._state = 0
         self._key_buf: list[str] = []
         self._key_escape = False
@@ -1058,6 +1563,15 @@ class IncrementalSegmentStreamParser:
         self._seg_in_str = False
         self._seg_escape = False
 
+        self._drain_depth = 0
+        self._drain_in_str = False
+        self._drain_escape = False
+
+        self._ca_buf: list[str] = []
+        self._ca_depth = 0
+        self._ca_in_str = False
+        self._ca_escape = False
+
     @property
     def raw_text(self) -> str:
         return "".join(self._raw_chunks)
@@ -1069,6 +1583,14 @@ class IncrementalSegmentStreamParser:
     @property
     def errors(self) -> list[str]:
         return list(self._errors)
+
+    @property
+    def costume_action(self) -> dict[str, Any] | None:
+        return copy.deepcopy(self._costume_action) if self._costume_action is not None else None
+
+    @property
+    def costume_action_errors(self) -> list[str]:
+        return list(self._costume_action_errors)
 
     def feed(self, delta_text: str) -> list[dict[str, str]]:
         if not isinstance(delta_text, str) or not delta_text:
@@ -1194,9 +1716,25 @@ class IncrementalSegmentStreamParser:
                 return
             if self._current_key == "segments":
                 if ch == "[":
-                    self._state = 6
+                    if len(self._segments) >= self.max_segments:
+                        self._drain_depth = 0
+                        self._drain_in_str = False
+                        self._drain_escape = False
+                        self._state = 10
+                    else:
+                        self._state = 6
                     return
                 self._errors.append("segments is not a list")
+            elif self._current_key == "costume_action":
+                if ch == "{":
+                    self._ca_buf = ["{"]
+                    self._ca_depth = 1
+                    self._ca_in_str = False
+                    self._ca_escape = False
+                    self._state = 11
+                    return
+                if ch != "n":
+                    self._costume_action_errors.append("costume_action is not an object")
             self._skip_depth = 0
             self._skip_in_str = False
             self._skip_escape = False
@@ -1212,7 +1750,7 @@ class IncrementalSegmentStreamParser:
             if ch in (" ", "\t", "\r", "\n", ","):
                 return
             if ch == "]":
-                self._state = 9
+                self._state = 1
                 return
             if ch == "{":
                 self._seg_buf = ["{"]
@@ -1233,6 +1771,65 @@ class IncrementalSegmentStreamParser:
 
         if st == 8:  # SKIP_BAD_SEG_ITEM
             self._feed_skip_char(ch, is_array_item=True)
+            return
+
+        if st == 10:  # DRAIN_SEGMENTS_ARRAY
+            if self._drain_in_str:
+                if self._drain_escape:
+                    self._drain_escape = False
+                elif ch == "\\":
+                    self._drain_escape = True
+                elif ch == '"':
+                    self._drain_in_str = False
+                return
+            if ch == '"':
+                self._drain_in_str = True
+            elif ch in ("{", "["):
+                self._drain_depth += 1
+            elif ch in ("}", "]"):
+                if self._drain_depth > 0:
+                    self._drain_depth -= 1
+                elif ch == "]":
+                    self._state = 1
+            return
+
+        if st == 11:  # IN_COSTUME_ACTION_OBJ
+            self._ca_buf.append(ch)
+            if self._ca_in_str:
+                if self._ca_escape:
+                    self._ca_escape = False
+                elif ch == "\\":
+                    self._ca_escape = True
+                elif ch == '"':
+                    self._ca_in_str = False
+                return
+            if ch == '"':
+                self._ca_in_str = True
+            elif ch == "{":
+                self._ca_depth += 1
+            elif ch == "}":
+                self._ca_depth -= 1
+                if self._ca_depth == 0:
+                    raw_ca = "".join(self._ca_buf)
+                    self._ca_buf.clear()
+                    try:
+                        parsed_ca = json.loads(raw_ca)
+                    except json.JSONDecodeError as exc:
+                        self._costume_action = None
+                        self._costume_action_errors.append(
+                            f"costume_action json decode error: {exc.msg}"
+                        )
+                    else:
+                        norm_ca = validate_and_normalize_costume_action(
+                            parsed_ca,
+                            current_state=self._current_costume_state,
+                        )
+                        self._costume_action = norm_ca
+                        if norm_ca is None:
+                            self._costume_action_errors.append(
+                                "costume_action failed validation"
+                            )
+                    self._state = 1
             return
 
         if st == 7:  # IN_SEGMENT_OBJ
@@ -1275,7 +1872,10 @@ class IncrementalSegmentStreamParser:
                             else:
                                 self._errors.append(err)
                     if len(self._segments) >= self.max_segments:
-                        self._state = 9
+                        self._drain_depth = 0
+                        self._drain_in_str = False
+                        self._drain_escape = False
+                        self._state = 10
                     else:
                         self._state = 6
             return
@@ -1304,7 +1904,7 @@ class IncrementalSegmentStreamParser:
                 if self._skip_depth == 0:
                     self._state = return_state
             elif ch == end_delim:
-                self._state = 9
+                self._state = 1 if is_array_item else 9
             else:
                 self._state = return_state
         elif ch == "," and self._skip_depth == 0:
@@ -1640,6 +2240,201 @@ def generate_mock_segments(
             "flavor": "smug",
         },
     ]
+
+
+def generate_mock_costume_turn(
+    user_message: str,
+    costume_state: Mapping[str, Any] | None = None,
+    ledger: Mapping[str, Any] | None = None,
+    *,
+    dynamic_context: str = "",
+) -> tuple[list[dict[str, str]], dict[str, Any] | None]:
+    """Deterministic offline mock helper for costume awareness, explicit/refusal/autonomous changes.
+
+    Preserves 100% identical output from `generate_mock_segments` for all historical non-costume messages.
+    """
+    msg = (user_message or "").strip()
+    norm_state = normalize_costume_state_py(costume_state)
+    cur_outfit = norm_state["outfit"]
+    cur_slots = norm_state["slots"]
+
+    # Preserve historical highest-priority mixed-bilingual mock test untouched
+    if any(k in msg for k in ("双语混测", "中日混语", "双语混合")):
+        return generate_mock_segments(user_message, dynamic_context=dynamic_context), None
+
+    refuse_once_flag = "[MOCK_REFUSE_ONCE]" in msg
+    clean_msg = msg.replace("[MOCK_REFUSE_ONCE]", "").strip()
+    prior_refusal = bool(
+        (isinstance(ledger, Mapping) and ledger.get("last_refusal_active"))
+        or "【连续换装请求强制妥协】" in (dynamic_context or "")
+    )
+    prior_target = (
+        ledger.get("last_requested_target")
+        if isinstance(ledger, Mapping) and isinstance(ledger.get("last_requested_target"), Mapping)
+        else None
+    )
+
+    explicit_req = detect_user_costume_request(clean_msg, current_state=norm_state)
+    if explicit_req is None and prior_refusal and prior_target is not None:
+        if is_costume_persistence_followup(clean_msg) or refuse_once_flag:
+            explicit_req = dict(prior_target)
+
+    if explicit_req is not None:
+        target_outfit = str(explicit_req.get("outfit") or cur_outfit)
+        target_slots = explicit_req.get("slots")
+        target_type = str(explicit_req.get("type") or "change")
+        target_zh = OUTFIT_ZH_NAMES_PY.get(target_outfit, target_outfit)
+
+        if refuse_once_flag and not prior_refusal:
+            action = validate_and_normalize_costume_action(
+                {
+                    "type": "keep",
+                    "outfit": target_outfit,
+                    "trigger": "user_request",
+                    "compliance": "refuse_tsundere",
+                    "vfx": None,
+                },
+                current_state=norm_state,
+            )
+            segs = [
+                {
+                    "ja": "ちょ、ちょっと待ってください！急にそんな衣装に着替えろだなんて、今日はまだ心の準備ができていませんよ！",
+                    "zh": "等、等一下啦！突然让人家换上那种衣服什么的，我今天可还没做好心理准备呢！",
+                    "emotion": "shy",
+                    "lang": "ja",
+                    "intensity": "mid",
+                    "flavor": "bluff",
+                }
+            ]
+            return segs, action
+
+        compliance = "comply_tsundere" if prior_refusal else (
+            "comply_shy"
+            if target_outfit in ("swimsuit", "bath", "maid", "pajamas")
+            else "comply_tsundere"
+        )
+        vfx = "starry_smoke" if target_outfit in ("swimsuit", "evening_dress", "pajamas") else "crimson_magic_circle"
+        action = validate_and_normalize_costume_action(
+            {
+                "type": target_type,
+                "outfit": target_outfit,
+                "slots": target_slots,
+                "trigger": "user_request",
+                "compliance": compliance,
+                "vfx": vfx,
+            },
+            current_state=norm_state,
+        )
+        if prior_refusal:
+            segs = [
+                {
+                    "ja": "うう……そこまで言われたら仕方ありませんね！今回だけ特別に着替えますから、あまりジロジロ見ないでくださいよ！",
+                    "zh": f"呜呜……被你说到这份上真拿你没办法呢！就这一次特别为你换上{target_zh}啦，不许一直盯着我看哦！",
+                    "emotion": "shy",
+                    "lang": "ja",
+                    "intensity": "mid",
+                    "flavor": "flustered",
+                }
+            ]
+        elif target_type == "slot_update":
+            segs = [
+                {
+                    "ja": "ふ、ふふん、装備の調整くらい紅魔族随一の天才には造作もありませんよ！ほら、似合っていますか？",
+                    "zh": f"哼、哼哼，调整这点配饰对红魔族第一天才来说小菜一碟啦！你看，这样是不是很相配呀？",
+                    "emotion": "shy",
+                    "lang": "ja",
+                    "intensity": "mid",
+                    "flavor": "bluff",
+                }
+            ]
+        else:
+            segs = [
+                {
+                    "ja": "ちょ、ちょっと待ってください！仕方ありませんね、今すぐ着替えますからあまりジロジロ見ないでくださいよ……！",
+                    "zh": f"等、等一下啦！真拿你没办法，我现在就换上{target_zh}啦，可不许一直盯着我看哦……！",
+                    "emotion": "shy",
+                    "lang": "ja",
+                    "intensity": "mid",
+                    "flavor": "flustered",
+                }
+            ]
+        return segs, action
+
+    # Situational autonomous costume trigger (gated by cooldown)
+    auto_ctx = detect_autonomous_costume_context(clean_msg, current_outfit=cur_outfit)
+    if auto_ctx is not None:
+        cooldown_blocked = (
+            "【自主换装冷却中】" in (dynamic_context or "")
+            or (
+                isinstance(ledger, Mapping)
+                and not is_autonomous_costume_ready(
+                    ledger,
+                    effective_turn_seq=int(ledger.get("turn_seq", 0)) + 1,
+                )
+            )
+        )
+        target_outfit = auto_ctx["outfit"]
+        target_zh = auto_ctx["summary"]
+        if cooldown_blocked:
+            segs = [
+                {
+                    "ja": "ふふん、そのお話は楽しそうですね！今の衣装のままでも、紅魔族の私ならいつでも付き合いますよ！",
+                    "zh": "哼哼，那个提议听起来很有趣呢！就算穿着现在这身，红魔族的我随时都奉陪哦！",
+                    "emotion": "happy",
+                    "lang": "ja",
+                    "intensity": "mid",
+                    "flavor": "default",
+                }
+            ]
+            return segs, None
+        vfx = "petal_swirl" if target_outfit == "new_year_kimono" else "starry_smoke"
+        action = validate_and_normalize_costume_action(
+            {
+                "type": "change",
+                "outfit": target_outfit,
+                "slots": None,
+                "trigger": "autonomous",
+                "compliance": "autonomous_context",
+                "vfx": vfx,
+            },
+            current_state=norm_state,
+        )
+        segs = [
+            {
+                "ja": "ふふん、せっかくの雰囲気ですから私から衣装を着替えてみましたよ！どうですか、ばっちり決まっていますよね！",
+                "zh": f"哼哼，难得有这么应景的气氛，我主动换上{target_zh}啦！怎么样，是不是超级应景呀！",
+                "emotion": "happy",
+                "lang": "ja",
+                "intensity": "mid",
+                "flavor": "smug",
+            }
+        ]
+        return segs, action
+
+    # Current-attire inquiry awareness in mock mode (non-destructive, zero collision with legacy tests)
+    if is_costume_inquiry(clean_msg):
+        cur_zh = OUTFIT_ZH_NAMES_PY.get(cur_outfit, cur_outfit)
+        slot_zh = ""
+        if cur_outfit == "standard" and isinstance(cur_slots, Mapping):
+            hg_zh = {"none": "没戴头饰", "wizard_hat": "戴着魔导帽", "beast_ears": "戴着兽耳"}.get(
+                str(cur_slots.get("headgear", "none")), "没戴头饰"
+            )
+            cp_zh = "披着披风" if cur_slots.get("cape") == "on" else "没穿披风"
+            ep_zh = "戴着眼罩" if cur_slots.get("eyepatch") == "on" else "没戴眼罩"
+            slot_zh = f"（{hg_zh}、{cp_zh}、{ep_zh}）"
+        segs = [
+            {
+                "ja": "ふふん、今の装いが気になりますか？紅魔族随一の天才に一番よく似合う、とっておきの一着を着ていますよ！",
+                "zh": f"哼哼，你在意我现在的打扮吗？我现在正穿着{cur_zh}{slot_zh}呢，是不是和红魔族第一天才很相配呀！",
+                "emotion": "proud",
+                "lang": "ja",
+                "intensity": "mid",
+                "flavor": "smug",
+            }
+        ]
+        return segs, None
+
+    return generate_mock_segments(user_message, dynamic_context=dynamic_context), None
 
 
 def _is_timeout_exception(exc: BaseException) -> bool:
@@ -2563,14 +3358,19 @@ class StatelessLLMClient:
         config: LLMRuntimeConfig | None = None,
         persona_text: str | None = None,
         dynamic_context: str = "",
+        costume_state: Mapping[str, Any] | None = None,
+        costume_ledger: Mapping[str, Any] | None = None,
     ) -> ChatTurnResult:
         """Execute one chat turn and return validated segments or safe fallback."""
         t0 = time.monotonic()
         cfg = config if config is not None else self.get_runtime_config()
 
         if cfg.provider == "mock":
-            segments = generate_mock_segments(
-                user_message, dynamic_context=dynamic_context
+            segments, costume_action = generate_mock_costume_turn(
+                user_message,
+                costume_state=costume_state,
+                ledger=costume_ledger,
+                dynamic_context=dynamic_context,
             )
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
             return ChatTurnResult(
@@ -2581,6 +3381,7 @@ class StatelessLLMClient:
                 model="mock-megumin",
                 segments=segments,
                 latency_ms=elapsed_ms,
+                costume_action=costume_action,
             )
 
         endpoint = self._validate_openai_preflight(cfg)
@@ -2606,6 +3407,9 @@ class StatelessLLMClient:
             raw_text_1, max_segments=cfg.max_segments
         )
         if segments_1 is not None:
+            costume_action_1 = extract_costume_action_from_json(
+                raw_text_1, current_state=costume_state
+            )
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
             return ChatTurnResult(
                 ok=True,
@@ -2615,6 +3419,7 @@ class StatelessLLMClient:
                 model=cfg.model,
                 segments=segments_1,
                 latency_ms=elapsed_ms,
+                costume_action=costume_action_1,
             )
 
         # Attempt 2 (at most 1 correction retry on HTTP 200 valid outer JSON with empty choices / invalid segments)
@@ -2630,6 +3435,9 @@ class StatelessLLMClient:
             raw_text_2, max_segments=cfg.max_segments
         )
         if segments_2 is not None:
+            costume_action_2 = extract_costume_action_from_json(
+                raw_text_2, current_state=costume_state
+            )
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
             return ChatTurnResult(
                 ok=True,
@@ -2639,6 +3447,7 @@ class StatelessLLMClient:
                 model=cfg.model,
                 segments=segments_2,
                 latency_ms=elapsed_ms,
+                costume_action=costume_action_2,
             )
 
         # Double failure -> safe plain-text fallback (never stored in MemoryStore)
@@ -2652,6 +3461,7 @@ class StatelessLLMClient:
             model=cfg.model,
             segments=[fallback_seg],
             latency_ms=elapsed_ms,
+            costume_action=None,
         )
 
     def chat_stream(
@@ -2664,6 +3474,8 @@ class StatelessLLMClient:
         abort_check: Callable[[], bool] | None = None,
         on_upstream_ready: Callable[[], None] | None = None,
         client_conn: Any = None,
+        costume_state: Mapping[str, Any] | None = None,
+        costume_ledger: Mapping[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream validated segments incrementally as `segment` events followed by terminal `done`.
 
@@ -2680,9 +3492,13 @@ class StatelessLLMClient:
         if cfg.provider == "mock":
             if on_upstream_ready is not None:
                 on_upstream_ready()
-            segments = generate_mock_segments(
-                user_message, dynamic_context=dynamic_context
-            )[: cfg.max_segments]
+            raw_segments, costume_action = generate_mock_costume_turn(
+                user_message,
+                costume_state=costume_state,
+                ledger=costume_ledger,
+                dynamic_context=dynamic_context,
+            )
+            segments = raw_segments[: cfg.max_segments]
             for idx, seg in enumerate(segments):
                 if _is_aborted():
                     return
@@ -2698,6 +3514,7 @@ class StatelessLLMClient:
                 "provider": "mock",
                 "model": "mock-megumin",
                 "segments": [dict(seg) for seg in segments],
+                "costume_action": costume_action,
                 "latency_ms": elapsed_ms,
             }
             return
@@ -2757,7 +3574,10 @@ class StatelessLLMClient:
                 detail=detail,
             ) from e
 
-        parser = IncrementalSegmentStreamParser(max_segments=cfg.max_segments)
+        parser = IncrementalSegmentStreamParser(
+            max_segments=cfg.max_segments,
+            current_costume_state=costume_state,
+        )
         emitted_idx = 0
         aborted = False
         reusable_stream = False
@@ -2973,6 +3793,7 @@ class StatelessLLMClient:
                 "provider": cfg.provider,
                 "model": cfg.model,
                 "segments": parser.segments,
+                "costume_action": parser.costume_action,
                 "latency_ms": elapsed_ms,
             }
             return
@@ -2994,6 +3815,9 @@ class StatelessLLMClient:
             raw_text_2, max_segments=cfg.max_segments
         )
         if segments_2 is not None:
+            costume_action_2 = extract_costume_action_from_json(
+                raw_text_2, current_state=costume_state
+            )
             for idx, seg in enumerate(segments_2):
                 if _is_aborted():
                     return
@@ -3009,6 +3833,7 @@ class StatelessLLMClient:
                 "provider": cfg.provider,
                 "model": cfg.model,
                 "segments": [dict(seg) for seg in segments_2],
+                "costume_action": costume_action_2,
                 "latency_ms": elapsed_ms,
             }
             return
@@ -3024,5 +3849,6 @@ class StatelessLLMClient:
             "provider": cfg.provider,
             "model": cfg.model,
             "segments": [fallback_seg],
+            "costume_action": None,
             "latency_ms": elapsed_ms,
         }

@@ -1,0 +1,86 @@
+{
+  "02_Casual_Seasonal/Megumin_Winter_Outfit": {
+    "ArtMesh27": {
+      "slot": [96, 80, 300, 1280],
+      "world_bbox": [-430.0, -1810.0, 20.0, 130.0],
+      "target_min_y": -1798.0
+    },
+    "ArtMesh57": {
+      "slot": [496, 80, 300, 1280],
+      "world_bbox": [-20.0, -1810.0, 430.0, 130.0],
+      "target_min_y": -1798.0
+    }
+  },
+  "02_Casual_Seasonal/Megumin_Swimsuit": {
+    "ArtMesh27": {
+      "slot": [96, 80, 290, 1240],
+      "world_bbox": [-430.0, -1810.0, 10.0, 65.0],
+      "target_min_y": -1798.0
+    },
+    "ArtMesh33": {
+      "slot": [496, 80, 290, 1240],
+      "world_bbox": [-10.0, -1810.0, 430.0, 65.0],
+      "target_min_y": -1798.0
+    }
+  },
+  "02_Casual_Seasonal/Megumin_Bath": {
+    "ArtMesh27": {
+      "slot": [96, 80, 290, 1240],
+      "world_bbox": [-430.0, -1810.0, 10.0, 70.0],
+      "target_min_y": -1798.0
+    },
+    "ArtMesh63": {
+      "slot": [496, 80, 290, 1240],
+      "world_bbox": [-10.0, -1810.0, 430.0, 70.0],
+      "target_min_y": -1798.0
+    }
+  },
+  "03_Event_Limited/Megumin_New_Year_Kimono": {
+    "ArtMesh208": {
+      "slot": [64, 64, 252, 1120],
+      "world_bbox": [-470.0, -1810.0, 76.0, 720.0],
+      "target_min_y": -1787.2
+    },
+    "ArtMesh209": {
+      "slot": [384, 64, 264, 1140],
+      "world_bbox": [-85.0, -1805.0, 470.0, 750.0],
+      "target_min_y": -1787.2
+    },
+    "ArtMesh210": {
+      "slot": [712, 64, 224, 990],
+      "world_bbox": [-230.0, -1480.0, 260.0, 740.0],
+      "target_min_y": -1422.0,
+      "is_back_hem": true
+    },
+    "ArtMesh53": {
+      "slot": [1024, 64, 360, 860],
+      "world_bbox": [-500.0, 130.0, -140.0, 990.0],
+      "is_kimono_arm": true
+    },
+    "ArtMesh54": {
+      "slot": [1448, 64, 360, 860],
+      "world_bbox": [140.0, 130.0, 500.0, 990.0],
+      "is_kimono_arm": true
+    },
+    "ArtMesh34": {
+      "slot": [128, 1344, 384, 512],
+      "is_kimono_forearm": true,
+      "sign_x": 1.0
+    },
+    "ArtMesh21": {
+      "slot": [576, 1344, 384, 512],
+      "is_kimono_forearm": true,
+      "sign_x": -1.0
+    },
+    "ArtMesh18": {
+      "slot": [1024, 1344, 320, 288],
+      "is_kimono_cuff": true,
+      "sign_x": 1.0
+    },
+    "ArtMesh86": {
+      "slot": [1408, 1344, 320, 288],
+      "is_kimono_cuff": true,
+      "sign_x": -1.0
+    }
+  }
+}

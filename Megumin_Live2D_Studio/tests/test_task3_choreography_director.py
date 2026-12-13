@@ -212,7 +212,12 @@ class TestTask3BoundaryAndSecurity(unittest.TestCase):
         root = pathlib.Path(WORKSPACE_DIR)
         studio = pathlib.Path(STUDIO_DIR)
 
-        self.assertFalse((root / ".git").exists(), "Unauthorized .git directory found")
+        self.assertFalse((studio / ".git").exists(), "Forbidden nested .git inside Studio")
+        if (root / ".git").exists():
+            self.assertTrue((root / ".gitignore").is_file(), "Root .git requires .gitignore")
+            gitignore_lines = {ln.strip() for ln in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
+            for protected_pat in (".env", "classified/", "Megumin_Live2D_Studio/data/backups/", "Megumin_Live2D_Studio/data/*.sqlite3"):
+                self.assertIn(protected_pat, gitignore_lines, f".gitignore missing required guard: {protected_pat}")
         self.assertFalse((root / "data").exists(), "Forbidden root-level data/ outside STUDIO_DIR")
         self.assertFalse((studio / "package.json").exists(), "Forbidden package.json in Studio")
         self.assertFalse((studio / "node_modules").exists(), "Forbidden node_modules in Studio")

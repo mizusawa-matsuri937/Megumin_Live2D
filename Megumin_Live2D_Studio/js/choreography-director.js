@@ -48,6 +48,49 @@ const CLIMAX_RELEASE_MOTIONS = new Set([
   '00_Surprise_01',
 ]);
 
+export const STANDARD_19_MOTION_NAMES = Object.freeze([
+  '00_Anger_01',
+  '00_Anger_02',
+  '00_Anger_03',
+  '00_Appeal_01',
+  '00_Cry_01',
+  '00_Doubt_01',
+  '00_Excite_01',
+  '00_Happy_01',
+  '00_Happy_02',
+  '00_Pride_01',
+  '00_Puzzle_01',
+  '00_Sad_01',
+  '00_Serious_01',
+  '00_Shame_01',
+  '00_Skill_01',
+  '00_Skill_02',
+  '00_Surprise_01',
+  '00_Upset_01',
+  '00_Wait_01',
+]);
+
+const EXCLUSIVE_MOTION_NAMES = new Set(['00_Excite_02', '102_めぐみん']);
+
+function mixExclusiveMotion(baseCandidates, motionName, targetWeight) {
+  const list = Array.isArray(baseCandidates) ? baseCandidates : [];
+  const w = clampNum(Number(targetWeight) || 0, 0, 0.95);
+  if (w <= 0 || list.some((c) => c && c.name === motionName)) {
+    return list;
+  }
+  const scale = 1 - w;
+  const out = [{ name: motionName, weight: w }];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (!item) continue;
+    out.push({
+      name: item.name,
+      weight: Number((Math.max(0, Number(item.weight) || 0) * scale).toFixed(4)),
+    });
+  }
+  return out;
+}
+
 export const DEFAULT_DIRECTOR_CONFIG = Object.freeze({
   neutral: {
     label: '平静待机',
@@ -666,6 +709,7 @@ export function shouldHoldBodyAcrossSegments({
   emotion = 'neutral',
   intensity = 'mid',
   flavor = 'default',
+  climaxReleaseMotions = null,
 } = {}) {
   if (segmentIndex <= 0 || !prevMotion) return false;
   if (prevMotion === '00_Skill_02' && (flavor !== 'exhausted' || emotion !== prevEmotion)) {
@@ -691,7 +735,14 @@ export function shouldHoldBodyAcrossSegments({
   ) {
     return false;
   }
-  if (CLIMAX_RELEASE_MOTIONS.has(prevMotion) && emotion !== prevEmotion) {
+  const activeClimaxSet =
+    climaxReleaseMotions && typeof climaxReleaseMotions.has === 'function'
+      ? climaxReleaseMotions
+      : CLIMAX_RELEASE_MOTIONS;
+  if (
+    (activeClimaxSet.has(prevMotion) || prevMotion === '00_Excite_02') &&
+    emotion !== prevEmotion
+  ) {
     return false;
   }
   if (intensity === 'low') return true;
@@ -742,6 +793,7 @@ export class ChoreographyDirector {
     seed = null,
     antiRepeatWindow = 3,
     maxRedEyePerTurn = 2,
+    availableMotions = null,
   } = {}) {
     this.antiRepeatWindow = Math.max(1, Number(antiRepeatWindow) || 3);
     this.maxRedEyePerTurn = Math.max(1, Number(maxRedEyePerTurn) || 2);
@@ -750,9 +802,64 @@ export class ChoreographyDirector {
     this._seed = null;
     this._rng = () => Math.random();
     this._recentMotions = [];
+    this._explicitAvailableMotions = null;
+    this._hasExcite02 = false;
+    this._hasEveningWink = false;
+    this._climaxReleaseMotions = new Set(CLIMAX_RELEASE_MOTIONS);
     this.resetTurnState({ keepCooldown: false });
     if (emotionMap) this.setEmotionMap(emotionMap);
+    if (availableMotions) this.setAvailableMotions(availableMotions);
     if (seed !== null && seed !== undefined) this.setSeed(seed);
+  }
+
+  setAvailableMotions(motionNames) {
+    const collected = new Set();
+    if (motionNames && typeof motionNames[Symbol.iterator] === 'function' && typeof motionNames !== 'string') {
+      for (const item of motionNames) {
+        const name =
+          typeof item === 'string'
+            ? item.trim()
+            : item && typeof item.name === 'string'
+              ? item.name.trim()
+              : '';
+        if (name) collected.add(name);
+      }
+    }
+    this._explicitAvailableMotions = collected.size > 0 ? collected : null;
+    this._hasExcite02 = Boolean(this._explicitAvailableMotions && this._explicitAvailableMotions.has('00_Excite_02'));
+    this._hasEveningWink = Boolean(
+      this._explicitAvailableMotions && this._explicitAvailableMotions.has('102_めぐみん'),
+    );
+
+    const climax = new Set(CLIMAX_RELEASE_MOTIONS);
+    if (this._hasExcite02) climax.add('00_Excite_02');
+    if (this._hasEveningWink) climax.add('102_めぐみん');
+    this._climaxReleaseMotions = climax;
+
+    // Prune any dangling exclusive motions no longer supported by the active carrier
+    const isMotionStillValid = (m) => {
+      if (!m) return false;
+      if (m === '00_Excite_02') return this._hasExcite02;
+      if (m === '102_めぐみん') return this._hasEveningWink;
+      if (EXCLUSIVE_MOTION_NAMES.has(m)) {
+        return Boolean(this._explicitAvailableMotions && this._explicitAvailableMotions.has(m));
+      }
+      return true;
+    };
+    if (this._recentMotions.length > 0) {
+      this._recentMotions = this._recentMotions.filter(isMotionStillValid);
+    }
+    if (this._activeBodyMotion && !isMotionStillValid(this._activeBodyMotion)) {
+      this._activeBodyMotion = null;
+    }
+    return this.getAvailableMotions();
+  }
+
+  getAvailableMotions() {
+    if (this._explicitAvailableMotions) {
+      return Array.from(this._explicitAvailableMotions);
+    }
+    return STANDARD_19_MOTION_NAMES.slice();
   }
 
   setEmotionMap(map) {
@@ -819,12 +926,30 @@ export class ChoreographyDirector {
     );
     const recipe = recipeEligible ? rawRecipe : null;
 
-    const motionCandidates =
+    let motionCandidates =
       (recipe &&
         ((recipe.motionsByEmotion && (recipe.motionsByEmotion[emotion] || recipe.motionsByEmotion.default)) ||
           recipe.motions)) ||
       tierPool.motions ||
       [{ name: (this._config[emotion] && this._config[emotion].motion) || '00_Wait_01', weight: 1.0 }];
+
+    // Dynamic carrier-specific exclusive motion unlocking (never mutates DEFAULT_DIRECTOR_CONFIG)
+    if (this._hasExcite02 && !recipe) {
+      if (emotion === 'excited' && intensity === 'mid') {
+        motionCandidates = mixExclusiveMotion(motionCandidates, '00_Excite_02', 0.34);
+      } else if (emotion === 'excited' && intensity === 'high') {
+        motionCandidates = mixExclusiveMotion(motionCandidates, '00_Excite_02', 0.42);
+      } else if (emotion === 'happy' && intensity === 'high') {
+        motionCandidates = mixExclusiveMotion(motionCandidates, '00_Excite_02', 0.26);
+      }
+    }
+    if (this._hasEveningWink) {
+      if (!recipe && emotion === 'proud' && intensity === 'high') {
+        motionCandidates = mixExclusiveMotion(motionCandidates, '102_めぐみん', 0.45);
+      } else if (recipe && flavor === 'smug' && (emotion === 'proud' || emotion === 'excited')) {
+        motionCandidates = mixExclusiveMotion(motionCandidates, '102_めぐみん', 0.36);
+      }
+    }
 
     let exprCandidates =
       (recipe &&
@@ -924,6 +1049,7 @@ export class ChoreographyDirector {
             emotion,
             intensity,
             flavor: effectiveFlavor,
+            climaxReleaseMotions: this._climaxReleaseMotions,
           });
 
       let chosenMotion = '00_Wait_01';
@@ -1151,6 +1277,7 @@ export class ChoreographyDirector {
       eyeGlowWeight: this._eyeGlowWeight,
       bodyHeld: this._bodyHeld,
       turnRedEyeCount: this._turnRedEyeCount,
+      availableMotions: this.getAvailableMotions(),
       lastPlan: this._lastPlan ? { ...this._lastPlan } : null,
     };
   }
