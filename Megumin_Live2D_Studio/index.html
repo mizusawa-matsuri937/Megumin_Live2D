@@ -216,8 +216,36 @@
           </label>
         </div>
         <div class="chat-toolbar-right">
-          <span class="turn-badge" id="chatTurnBadge" title="滑动上下文对话轮数">0/10 轮</span>
+          <span class="turn-badge" id="chatTurnBadge" title="滑动上下文对话轮数">0/25 轮</span>
           <button class="btn" id="btnClearChat" type="button" title="清空短期对话滑窗（保留长期记忆画像）">🗑 清空历史</button>
+        </div>
+      </div>
+
+      <div class="llm-model-row" id="llmModelRow">
+        <span class="llm-model-label">🧠 对话模型</span>
+        <div class="llm-model-seg" id="llmModelSeg" role="group" aria-label="AI 对话模型切换">
+          <button
+            type="button"
+            id="btnModelDeepSeek"
+            data-model-profile="deepseek"
+            class="active"
+            aria-pressed="true"
+            title="DeepSeek (deepseek-chat) · 默认稳定对话模型 · 需在 Megumin_Live2D_Studio/.env 配置 DEEPSEEK_API_KEY"
+          ><span class="model-key-dot" id="dotModelDeepSeek" aria-hidden="true"></span><span class="model-btn-label">DeepSeek</span></button>
+          <button
+            type="button"
+            id="btnModelGeminiFlash"
+            data-model-profile="gemini_flash"
+            aria-pressed="false"
+            title="Gemini 3.6 Flash (gemini-3.6-flash) · 微思考档位 (reasoning_effort=minimal，极速近零思考) · 需在 Megumin_Live2D_Studio/.env 配置 GEMINI_API_KEY"
+          ><span class="model-key-dot" id="dotModelGeminiFlash" aria-hidden="true"></span><span class="model-btn-label">3.6 Flash</span></button>
+          <button
+            type="button"
+            id="btnModelGeminiHydrogen"
+            data-model-profile="gemini_hydrogen"
+            aria-pressed="false"
+            title="Gemini 4 Hydrogen (gemini-4-hydrogen) · 低思考档位 (reasoning_effort=low，最低思考开销) · 需在 Megumin_Live2D_Studio/.env 配置 GEMINI_API_KEY"
+          ><span class="model-key-dot" id="dotModelGeminiHydrogen" aria-hidden="true"></span><span class="model-btn-label">4 Hydrogen</span></button>
         </div>
       </div>
 
@@ -251,23 +279,113 @@
 
       <details class="memory-details" id="memoryProfileDetails">
         <summary class="memory-summary">
-          <span>🧠 长期记忆画像 (L1)</span>
+          <span>🧠 长期记忆画像</span>
           <span class="memory-badge" id="memoryProfileBadge">读取中...</span>
         </summary>
         <div class="memory-panel-body">
           <div class="memory-meta-row" id="memoryProfileMeta">后端: 读取中...</div>
+          <div class="memory-ltm-status-row" id="memoryLtmStatusRow">长期记忆状态读取中...</div>
+
+          <div class="memory-consolidate-actions">
+            <button class="btn gold" id="btnConsolidateMemory" type="button" title="立即执行后台睡眠记忆整理">✨ 立即整理记忆</button>
+            <button class="btn" id="btnUndoMemory" type="button" disabled title="撤销最近一次睡眠整理快照（保留快照后手填项）">↩ 撤销上次整理</button>
+            <button class="btn" id="btnToggleAddMemoryForm" type="button" aria-expanded="false" aria-controls="memoryAddForm" title="展开手动录入记忆轻表单">+ 手动添加</button>
+          </div>
+
           <div class="memory-actions">
-            <button class="btn" id="btnRefreshMemory" type="button" title="从服务端重新读取 L1 长期记忆画像">🔄 刷新画像</button>
-            <button class="btn" id="btnClearSessionMem" type="button" title="仅清空短期对话滑窗，保留 L1 长期画像与打分">🗑 清空短期</button>
-            <button class="btn danger" id="btnClearAllMem" type="button" title="清空全部短期对话、长期画像与爆裂打分">💣 清空全部</button>
+            <button class="btn" id="btnRefreshMemory" type="button" title="从服务端重新读取长期记忆画像与三视图">🔄 刷新画像</button>
+            <button class="btn" id="btnClearSessionMem" type="button" title="仅清空短期 25 轮对话滑窗，完整保留长期记忆与待整理归档">🗑 清空短期</button>
+            <button class="btn danger" id="btnClearAllMem" type="button" title="清空全部短期对话、长期画像、共同回忆、未完约定与快照">💣 清空全部</button>
           </div>
-          <div class="memory-section-label">用户长期画像</div>
-          <div class="memory-list" id="memoryFactsList">
-            <div class="mem-empty">暂无持久化的用户长期画像</div>
+
+          <form class="memory-add-form hidden" id="memoryAddForm" novalidate>
+            <div class="memory-add-head">
+              <span class="memory-add-title">✍️ 手动录入长期记忆</span>
+              <span class="memory-add-hint">默认置顶防睡眠整理误覆盖</span>
+            </div>
+            <div class="memory-add-grid">
+              <label class="memory-add-field">
+                <span>记忆层级</span>
+                <select id="memAddTierSelect" aria-label="记忆层级">
+                  <option value="core" selected>核心画像 (core)</option>
+                  <option value="loop">未完约定 (loop)</option>
+                  <option value="episodic">共同回忆 (episodic)</option>
+                </select>
+              </label>
+              <label class="memory-add-field" id="memAddCategoryWrap">
+                <span id="memAddCategoryLabel">画像分类</span>
+                <select id="memAddCategorySelect" aria-label="子分类">
+                  <option value="identity">身份称呼 (identity)</option>
+                  <option value="preference" selected>喜好偏好 (preference)</option>
+                  <option value="habit">习惯作息 (habit)</option>
+                  <option value="constraint">相处边界 (constraint)</option>
+                  <option value="rapport">默契共鸣 (rapport)</option>
+                </select>
+              </label>
+            </div>
+            <label class="memory-add-field">
+              <span id="memAddPrimaryLabel">显示标签</span>
+              <input id="memAddPrimaryInput" type="text" maxlength="60" placeholder="例如：深夜饮品偏好" autocomplete="off" />
+            </label>
+            <label class="memory-add-field">
+              <span id="memAddSecondaryLabel">记忆内容</span>
+              <textarea id="memAddSecondaryInput" rows="2" maxlength="200" placeholder="例如：深夜写代码喜欢喝无糖热可可"></textarea>
+            </label>
+            <div class="memory-add-grid">
+              <label class="memory-add-field hidden" id="memAddDateWrap">
+                <span id="memAddDateLabel">目标日期 (可选)</span>
+                <input id="memAddDateInput" type="date" />
+              </label>
+              <label class="memory-add-field hidden" id="memAddKeywordsWrap">
+                <span>检索关键词 (逗号分隔)</span>
+                <input id="memAddKeywordsInput" type="text" maxlength="120" placeholder="例如：烤红薯, 阿克塞尔城墙" autocomplete="off" />
+              </label>
+            </div>
+            <div class="memory-add-foot">
+              <label class="chat-toggle memory-add-pin-toggle" title="勾选后 L2 睡眠整理不会删除、关闭或覆写此条记忆">
+                <input type="checkbox" id="memAddPinnedCheckbox" checked />
+                <span>📌 置顶保护 (pinned)</span>
+              </label>
+              <div class="memory-add-btns">
+                <button class="btn" id="btnCancelAddMemory" type="button">收起</button>
+                <button class="btn gold" id="btnSubmitAddMemory" type="submit">保存记忆</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="memory-view-tabs" id="memoryViewTabs" role="tablist" aria-label="长期记忆三视图切换">
+            <button type="button" class="memory-tab active" id="btnMemTabCore" role="tab" aria-selected="true" aria-controls="memoryTabCorePanel" data-memory-tab="core">核心画像</button>
+            <button type="button" class="memory-tab" id="btnMemTabEpisodic" role="tab" aria-selected="false" aria-controls="memoryTabEpisodicPanel" data-memory-tab="episodic">共同回忆</button>
+            <button type="button" class="memory-tab" id="btnMemTabLoops" role="tab" aria-selected="false" aria-controls="memoryTabLoopsPanel" data-memory-tab="loops">未完约定</button>
           </div>
-          <div class="memory-section-label">爆裂魔法打分史</div>
-          <div class="memory-list" id="memoryScoresList">
-            <div class="mem-empty">暂无爆裂魔法打分记录</div>
+
+          <div class="memory-tab-panel" id="memoryTabCorePanel" role="tabpanel" aria-labelledby="btnMemTabCore">
+            <div class="memory-budget-row" id="memoryCoreBudgetRow">
+              <span class="memory-budget-label" id="memoryCoreBudgetText">核心画像预算: 0 / 450 tok</span>
+              <div class="memory-budget-track"><div class="memory-budget-fill" id="memoryCoreBudgetFill"></div></div>
+            </div>
+            <div class="memory-section-label">用户核心长期画像</div>
+            <div class="memory-list memory-list-core" id="memoryFactsList">
+              <div class="mem-empty">暂无持久化的用户长期画像</div>
+            </div>
+            <div class="memory-section-label">爆裂魔法打分史</div>
+            <div class="memory-list memory-list-scores" id="memoryScoresList">
+              <div class="mem-empty">暂无爆裂魔法打分记录</div>
+            </div>
+          </div>
+
+          <div class="memory-tab-panel hidden" id="memoryTabEpisodicPanel" role="tabpanel" aria-labelledby="btnMemTabEpisodic">
+            <div class="memory-section-label">共同回忆卡片（按需 BM25 召回）</div>
+            <div class="memory-list memory-list-episodic" id="memoryEpisodicList">
+              <div class="mem-empty">暂无共同回忆卡片</div>
+            </div>
+          </div>
+
+          <div class="memory-tab-panel hidden" id="memoryTabLoopsPanel" role="tabpanel" aria-labelledby="btnMemTabLoops">
+            <div class="memory-section-label">未完约定与待办跟进</div>
+            <div class="memory-list memory-list-loops" id="memoryLoopsList">
+              <div class="mem-empty">暂无未完约定或待办</div>
+            </div>
           </div>
         </div>
       </details>
@@ -809,6 +927,7 @@ const uiState = {
   prevNonLabMode: 'chat',
   lang: 'zh',
   voiceLangMode: 'auto', // 'auto' | 'ja' | 'zh'
+  selectedModelProfile: 'deepseek',
   busy: false,
   historyCount: 0,
   desiredLipMode: 'wlipsync',
@@ -816,11 +935,14 @@ const uiState = {
   wlipsyncReady: false,
   wlipsyncError: null,
   showJa: true,
-  maxHistoryTurns: 10,
+  maxHistoryTurns: 25,
   llmConfig: null,
   hasLiveChatActivity: false,
   profileReqSeq: 0,
   memoryProfile: null,
+  activeMemoryTab: 'core',
+  memoryActionBusy: false,
+  memoryAddFormOpen: false,
   costumeCatalog: null,
 };
 
@@ -1288,6 +1410,7 @@ const MASTER_VOLUME_STORAGE_KEY = 'megumin_master_volume_v1';
 const COSTUME_STATE_STORAGE_KEY = 'megumin_costume_state_v1';
 const CAMERA_MODE_STORAGE_KEY = 'megumin_camera_mode_v1';
 const COSTUME_VFX_STORAGE_KEY = 'megumin_costume_vfx_v1';
+const LLM_MODEL_PROFILE_STORAGE_KEY = 'megumin_studio_llm_model_profile_v1';
 
 const DEFAULT_OUTFIT_ID = 'school_outfit';
 const DEFAULT_SLOTS_FALLBACK = Object.freeze({
@@ -1474,6 +1597,33 @@ function loadInitialMasterVolume() {
     }
   } catch {}
   return 1.0;
+}
+
+function loadSavedModelProfile() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(LLM_MODEL_PROFILE_STORAGE_KEY);
+      if (typeof raw === 'string' && raw.trim()) {
+        return raw.trim();
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function persistModelProfile(profileId) {
+  if (typeof profileId !== 'string' || !profileId.trim()) return;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LLM_MODEL_PROFILE_STORAGE_KEY, profileId.trim());
+    }
+  } catch {}
+}
+
+const KNOWN_MODEL_PROFILES = ['deepseek', 'gemini_flash', 'gemini_hydrogen'];
+const initialSavedModelProfile = loadSavedModelProfile();
+if (KNOWN_MODEL_PROFILES.includes(initialSavedModelProfile)) {
+  uiState.selectedModelProfile = initialSavedModelProfile;
 }
 
 const initialDynamicAudioEnabled = loadInitialDynamicAudioEnabled();
@@ -1979,17 +2129,70 @@ function updateTurnBadge(count) {
   $('chatTurnBadge').textContent = `${n}/${uiState.maxHistoryTurns} 轮`;
 }
 
-// Strict XSS-safe L1 Memory Profile renderer (createElement + textContent ONLY)
+// Strict XSS-safe Long-Term Memory Profile renderer (createElement + textContent ONLY)
+const VALID_MEMORY_TABS = new Set(['core', 'episodic', 'loops']);
+const MANUAL_CORE_CATEGORY_OPTIONS = [
+  { value: 'identity', label: '身份称呼 (identity)' },
+  { value: 'preference', label: '喜好偏好 (preference)' },
+  { value: 'habit', label: '习惯作息 (habit)' },
+  { value: 'constraint', label: '相处边界 (constraint)' },
+  { value: 'rapport', label: '默契共鸣 (rapport)' },
+];
+const MANUAL_LOOP_KIND_OPTIONS = [
+  { value: 'todo', label: '待办事项 (todo)' },
+  { value: 'promise', label: '共同约定 (promise)' },
+  { value: 'milestone', label: '重要节点 (milestone)' },
+  { value: 'followup', label: '后续跟进 (followup)' },
+];
+
+function tabIdToTier(tabId) {
+  if (tabId === 'loops') return 'loop';
+  if (tabId === 'episodic') return 'episodic';
+  return 'core';
+}
+
+function tierToTabId(tier) {
+  if (tier === 'loop') return 'loops';
+  if (tier === 'episodic') return 'episodic';
+  return 'core';
+}
+
 function formatFactCategoryLabel(category) {
   const map = {
     address_name: '称呼',
+    identity: '身份',
     voice_lang: '语音偏好',
     preference: '偏好',
+    habit: '习惯',
+    constraint: '边界',
+    rapport: '默契',
     schedule: '作息',
     milestone: '事项',
   };
-  const key = typeof category === 'string' ? category.trim() : '';
+  const key = typeof category === 'string' ? category.trim().toLowerCase() : '';
   return map[key] || key || '画像';
+}
+
+function formatLoopKindLabel(kind) {
+  const map = {
+    todo: '待办',
+    promise: '约定',
+    milestone: '节点',
+    followup: '跟进',
+  };
+  const key = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+  return map[key] || key || '待办';
+}
+
+function formatLoopStatusLabel(status) {
+  const map = {
+    open: '进行中',
+    completed: '已完成',
+    expired: '已过期',
+    cancelled: '已取消',
+  };
+  const key = typeof status === 'string' ? status.trim().toLowerCase() : 'open';
+  return map[key] || key || '进行中';
 }
 
 function formatMemoryBackendLabel(backend, degraded) {
@@ -2005,11 +2208,364 @@ function formatMemoryBackendLabel(backend, degraded) {
   return String(backend || 'unknown');
 }
 
+function formatRelativeTimestamp(tsSec) {
+  const n = Number(tsSec);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - n));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
+  return `${Math.floor(diffSec / 86400)}天前`;
+}
+
+function formatRelativeIsoDate(isoStr, { isDueLoop = false } = {}) {
+  const raw = typeof isoStr === 'string' ? isoStr.trim().slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return { label: raw || '近期', isOverdue: false };
+  }
+  const [y, m, d] = raw.split('-').map((x) => Number.parseInt(x, 10));
+  const target = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const delta = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (delta === 0) return { label: `今天 · ${raw}`, isOverdue: false };
+  if (isDueLoop && delta < 0) {
+    return { label: `已过期${-delta}天 · ${raw}`, isOverdue: true };
+  }
+  if (delta === -1) return { label: `昨天 · ${raw}`, isOverdue: false };
+  if (delta === -2) return { label: `前天 · ${raw}`, isOverdue: false };
+  if (delta < 0 && delta >= -6) return { label: `${-delta}天前 · ${raw}`, isOverdue: false };
+  if (delta < -6 && delta >= -29) return { label: `${Math.floor(-delta / 7)}周前 · ${raw}`, isOverdue: false };
+  if (delta < -29) return { label: raw, isOverdue: false };
+  if (delta === 1) return { label: `明天 · ${raw}`, isOverdue: false };
+  if (delta === 2) return { label: `后天 · ${raw}`, isOverdue: false };
+  if (delta <= 14) return { label: `${delta}天后 · ${raw}`, isOverdue: false };
+  return { label: raw, isOverdue: false };
+}
+
+function buildEmptyLtmState(overrides = {}) {
+  const srcStatus =
+    overrides && overrides.status && typeof overrides.status === 'object'
+      ? overrides.status
+      : {};
+  return {
+    enabled: overrides.enabled !== undefined ? Boolean(overrides.enabled) : true,
+    architecture_mode:
+      typeof overrides.architecture_mode === 'string' && overrides.architecture_mode
+        ? overrides.architecture_mode
+        : 'l0_l2',
+    core_profile: Array.isArray(overrides.core_profile) ? overrides.core_profile : [],
+    core_token_estimate: Number.isFinite(Number(overrides.core_token_estimate))
+      ? Math.max(0, Number(overrides.core_token_estimate))
+      : 0,
+    core_token_budget: Number.isFinite(Number(overrides.core_token_budget))
+      ? Math.max(1, Number(overrides.core_token_budget))
+      : 450,
+    open_loops_token_budget: Number.isFinite(Number(overrides.open_loops_token_budget))
+      ? Math.max(1, Number(overrides.open_loops_token_budget))
+      : 200,
+    episodic_recall_top_k: Number.isFinite(Number(overrides.episodic_recall_top_k))
+      ? Math.max(1, Number(overrides.episodic_recall_top_k))
+      : 5,
+    episodic_token_budget: Number.isFinite(Number(overrides.episodic_token_budget))
+      ? Math.max(1, Number(overrides.episodic_token_budget))
+      : 550,
+    open_loops: Array.isArray(overrides.open_loops) ? overrides.open_loops : [],
+    episodic_memories: Array.isArray(overrides.episodic_memories)
+      ? overrides.episodic_memories
+      : [],
+    status: {
+      state: 'idle',
+      pending_turns: 0,
+      last_consolidated_turn_id: 0,
+      consolidate_every_n_turns: 30,
+      consolidate_idle_seconds: 1800,
+      last_consolidated_at: null,
+      last_run_id: null,
+      last_service_tier: '',
+      tier_fallback_used: false,
+      last_error: '',
+      memory_epoch: 0,
+      ...srcStatus,
+    },
+    can_undo: Boolean(overrides.can_undo),
+    last_snapshot_id: overrides.last_snapshot_id ?? null,
+  };
+}
+
+function normalizeLtmPayload(rawLtm) {
+  if (!rawLtm || typeof rawLtm !== 'object') {
+    return buildEmptyLtmState({ enabled: false });
+  }
+  const normCore = (Array.isArray(rawLtm.core_profile) ? rawLtm.core_profile : []).map((item) => {
+    const itemId = String(item?.item_id || item?.profile_key || item?.id || '');
+    return {
+      ...item,
+      item_id: itemId,
+      id: itemId,
+      profile_key: String(item?.profile_key || itemId),
+      pinned: Boolean(item?.pinned),
+    };
+  });
+  const normLoops = (Array.isArray(rawLtm.open_loops) ? rawLtm.open_loops : []).map((item) => {
+    const itemId = String(item?.item_id || item?.loop_id || item?.id || '');
+    return {
+      ...item,
+      item_id: itemId,
+      id: itemId,
+      loop_id: String(item?.loop_id || itemId),
+      pinned: Boolean(item?.pinned),
+    };
+  });
+  const normEpisodic = (Array.isArray(rawLtm.episodic_memories) ? rawLtm.episodic_memories : []).map(
+    (item) => {
+      const itemId = String(item?.item_id || item?.episode_id || item?.id || '');
+      return {
+        ...item,
+        item_id: itemId,
+        id: itemId,
+        episode_id: String(item?.episode_id || itemId),
+        pinned: Boolean(item?.pinned),
+        keywords: Array.isArray(item?.keywords) ? item.keywords : [],
+      };
+    },
+  );
+  return buildEmptyLtmState({
+    ...rawLtm,
+    core_profile: normCore,
+    open_loops: normLoops,
+    episodic_memories: normEpisodic,
+  });
+}
+
+function syncMemoryActionButtons() {
+  const ltm = uiState.memoryProfile?.ltm ? normalizeLtmPayload(uiState.memoryProfile.ltm) : null;
+  const busy = Boolean(uiState.memoryActionBusy);
+  const enabled = !ltm || ltm.enabled !== false;
+  const canUndo = Boolean(ltm && ltm.can_undo);
+
+  const btnConsolidate = $('btnConsolidateMemory');
+  const btnUndo = $('btnUndoMemory');
+  const btnAddToggle = $('btnToggleAddMemoryForm');
+
+  if (btnConsolidate) {
+    btnConsolidate.disabled = busy || !enabled;
+  }
+  if (btnUndo) {
+    btnUndo.disabled = busy || !canUndo;
+  }
+  if (btnAddToggle) {
+    btnAddToggle.disabled = !enabled;
+  }
+}
+
+function setMemoryPanelTabUI(tabId) {
+  const key = typeof tabId === 'string' ? tabId.trim().toLowerCase() : '';
+  if (VALID_MEMORY_TABS.has(key)) {
+    uiState.activeMemoryTab = key;
+  }
+  const active = uiState.activeMemoryTab;
+  const tabPairs = [
+    ['core', $('btnMemTabCore'), $('memoryTabCorePanel')],
+    ['episodic', $('btnMemTabEpisodic'), $('memoryTabEpisodicPanel')],
+    ['loops', $('btnMemTabLoops'), $('memoryTabLoopsPanel')],
+  ];
+  for (const [id, btn, panel] of tabPairs) {
+    const isActive = id === active;
+    if (btn) {
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', String(isActive));
+    }
+    if (panel) {
+      panel.classList.toggle('hidden', !isActive);
+    }
+  }
+  return uiState.activeMemoryTab;
+}
+
+function syncMemoryAddFormFields() {
+  const tierSel = $('memAddTierSelect');
+  const catWrap = $('memAddCategoryWrap');
+  const catLabel = $('memAddCategoryLabel');
+  const catSel = $('memAddCategorySelect');
+  const priLabel = $('memAddPrimaryLabel');
+  const priInput = $('memAddPrimaryInput');
+  const secLabel = $('memAddSecondaryLabel');
+  const secInput = $('memAddSecondaryInput');
+  const dateWrap = $('memAddDateWrap');
+  const dateLabel = $('memAddDateLabel');
+  const kwWrap = $('memAddKeywordsWrap');
+  if (!tierSel || !catSel) return;
+
+  const tier = tierSel.value || 'core';
+  const prevCat = catSel.value;
+
+  if (tier === 'core') {
+    catWrap.classList.remove('hidden');
+    catLabel.textContent = '画像分类';
+    catSel.replaceChildren();
+    for (const opt of MANUAL_CORE_CATEGORY_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      catSel.appendChild(o);
+    }
+    catSel.value = MANUAL_CORE_CATEGORY_OPTIONS.some((x) => x.value === prevCat)
+      ? prevCat
+      : 'preference';
+    priLabel.textContent = '显示标签';
+    priInput.placeholder = '例如：深夜饮品偏好';
+    secLabel.textContent = '记忆内容';
+    secInput.placeholder = '例如：深夜写代码喜欢喝无糖热可可';
+    dateWrap.classList.add('hidden');
+    kwWrap.classList.add('hidden');
+  } else if (tier === 'loop') {
+    catWrap.classList.remove('hidden');
+    catLabel.textContent = '约定类型';
+    catSel.replaceChildren();
+    for (const opt of MANUAL_LOOP_KIND_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      catSel.appendChild(o);
+    }
+    catSel.value = MANUAL_LOOP_KIND_OPTIONS.some((x) => x.value === prevCat) ? prevCat : 'todo';
+    priLabel.textContent = '约定标题';
+    priInput.placeholder = '例如：周五晚上看流星雨';
+    secLabel.textContent = '补充详情 (可选)';
+    secInput.placeholder = '例如：记得提前准备烤红薯';
+    dateWrap.classList.remove('hidden');
+    dateLabel.textContent = '截止日期 due_date (可选)';
+    kwWrap.classList.add('hidden');
+  } else {
+    catWrap.classList.add('hidden');
+    priLabel.textContent = '回忆主题';
+    priInput.placeholder = '例如：阿克塞尔冬夜烤红薯之约';
+    secLabel.textContent = '回忆摘要';
+    secInput.placeholder = '例如：在城墙边分吃热腾腾的黄油烤红薯，约好下次下雪再去';
+    dateWrap.classList.remove('hidden');
+    dateLabel.textContent = '发生日期 event_date (可选)';
+    kwWrap.classList.remove('hidden');
+  }
+}
+
+function setMemoryAddFormOpenUI(open, { syncTierToTab = false } = {}) {
+  const nextOpen = Boolean(open);
+  uiState.memoryAddFormOpen = nextOpen;
+  const formEl = $('memoryAddForm');
+  const toggleBtn = $('btnToggleAddMemoryForm');
+  if (nextOpen && syncTierToTab) {
+    $('memAddTierSelect').value = tabIdToTier(uiState.activeMemoryTab);
+    syncMemoryAddFormFields();
+  }
+  if (formEl) {
+    formEl.classList.toggle('hidden', !nextOpen);
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+    toggleBtn.classList.toggle('active', nextOpen);
+  }
+  return nextOpen;
+}
+
+function createMemoryItemActionButtons(tier, itemId, isPinned) {
+  const box = document.createElement('div');
+  box.className = 'mem-item-actions';
+
+  const pinBtn = document.createElement('button');
+  pinBtn.type = 'button';
+  pinBtn.className = isPinned ? 'mem-icon-btn active' : 'mem-icon-btn';
+  pinBtn.textContent = '📌';
+  pinBtn.dataset.memoryTier = tier;
+  pinBtn.dataset.memoryId = itemId;
+  pinBtn.dataset.memoryAction = 'pin';
+  pinBtn.title = isPinned ? '取消置顶保护' : '置顶保护（L2 睡眠整理不删除或覆盖）';
+  pinBtn.addEventListener('click', () => {
+    setMemoryItemPinnedUI(tier, itemId, !isPinned);
+  });
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'mem-icon-btn danger';
+  delBtn.textContent = '✕';
+  delBtn.dataset.memoryTier = tier;
+  delBtn.dataset.memoryId = itemId;
+  delBtn.dataset.memoryAction = 'delete';
+  delBtn.title = '删除该条记忆';
+  delBtn.addEventListener('click', () => {
+    deleteMemoryItemUI(tier, itemId);
+  });
+
+  box.appendChild(pinBtn);
+  box.appendChild(delBtn);
+  return box;
+}
+
+function renderMemoryLtmStatusRow(ltm) {
+  const rowEl = $('memoryLtmStatusRow');
+  if (!rowEl) return;
+  rowEl.classList.remove('is-running', 'is-warn');
+  rowEl.title = '';
+
+  if (!ltm || ltm.enabled === false) {
+    rowEl.textContent = '智能长期记忆未启用（当前仅使用 L0 实时规则）';
+    return;
+  }
+
+  const st = ltm.status || {};
+  const pending = Math.max(0, Number(st.pending_turns) || 0);
+  const everyN = Math.max(1, Number(st.consolidate_every_n_turns) || 30);
+  const isMock =
+    String(uiState.llmConfig?.provider || '') === 'mock' ||
+    String(st.last_service_tier || '').toLowerCase() === 'mock';
+  const lastAtText = formatRelativeTimestamp(st.last_consolidated_at);
+  const rawTier = String(st.last_service_tier || '').trim().toLowerCase();
+  let tierLabel = '';
+  if (rawTier === 'flex') tierLabel = 'Flex';
+  else if (rawTier === 'standard') tierLabel = st.tier_fallback_used ? 'Standard(降级)' : 'Standard';
+  else if (rawTier === 'mock') tierLabel = 'Mock';
+
+  if (uiState.memoryActionBusy || st.state === 'running') {
+    rowEl.classList.add('is-running');
+    rowEl.textContent = `✨ 睡眠记忆整理中... · 待整理 ${pending}/${everyN} 轮`;
+    return;
+  }
+
+  if (isMock) {
+    const suffix = lastAtText ? ` · 上次整理 ${lastAtText}` : '';
+    rowEl.textContent = `Mock 本地规则整理 · 待整理 ${pending}/${everyN} 轮${suffix}`;
+    return;
+  }
+
+  if (st.state === 'skipped_no_gemini_key') {
+    rowEl.classList.add('is-warn');
+    rowEl.textContent = `待整理 ${pending}/${everyN} 轮 · 未配置 GEMINI_API_KEY（当前使用 L0 实时记忆）`;
+    return;
+  }
+
+  const parts = [`待整理 ${pending}/${everyN} 轮`, `上次整理 ${lastAtText || '尚未整理'}`];
+  if (tierLabel) {
+    parts.push(tierLabel);
+  }
+  if (st.state === 'degraded') {
+    rowEl.classList.add('is-warn');
+    parts.push('降级');
+    if (st.last_error) {
+      rowEl.title = String(st.last_error);
+    }
+  }
+  rowEl.textContent = parts.join(' · ');
+}
+
 function renderMemoryProfile(profile) {
   const badgeEl = $('memoryProfileBadge');
   const metaEl = $('memoryProfileMeta');
   const factsEl = $('memoryFactsList');
   const scoresEl = $('memoryScoresList');
+  const episodicEl = $('memoryEpisodicList');
+  const loopsEl = $('memoryLoopsList');
+  const budgetTextEl = $('memoryCoreBudgetText');
+  const budgetFillEl = $('memoryCoreBudgetFill');
 
   if (!profile || profile.ok === false) {
     renderMemoryProfileError(profile?.error || '长期记忆未就绪');
@@ -2022,16 +2578,106 @@ function renderMemoryProfile(profile) {
   const voicePref = profile.default_voice_lang === 'zh' ? '中文 (zh)' : '日语 (ja)';
   const backendLabel = formatMemoryBackendLabel(profile.backend, Boolean(profile.degraded));
 
-  badgeEl.textContent = `${facts.length} 画像 · ${scores.length} 打分 · ${tokEst} tok`;
-  metaEl.textContent = `后端: ${backendLabel} · 默认语音: ${voicePref} · L1 估算: ${tokEst}/350 tok`;
+  const hasLtm = Boolean(profile.ltm && typeof profile.ltm === 'object');
+  const ltm = hasLtm ? normalizeLtmPayload(profile.ltm) : buildEmptyLtmState({ enabled: false });
+  const ltmActive = Boolean(hasLtm && ltm.enabled !== false);
+  const coreItems = ltm.core_profile;
+  const epItems = ltm.episodic_memories;
+  const loopItems = ltm.open_loops;
+  const activeLoopCount = loopItems.filter((lp) => !lp?.status || lp.status === 'open').length;
 
-  factsEl.replaceChildren();
-  if (facts.length === 0) {
-    const emptyDiv = document.createElement('div');
-    emptyDiv.className = 'mem-empty';
-    emptyDiv.textContent = '暂无持久化的用户长期画像';
-    factsEl.appendChild(emptyDiv);
+  if (ltmActive) {
+    badgeEl.textContent = `核心 ${coreItems.length} · 回忆 ${epItems.length} · 约定 ${activeLoopCount}`;
+    metaEl.textContent = `后端: ${backendLabel} · 默认语音: ${voicePref} · 核心 ${ltm.core_token_estimate}/${ltm.core_token_budget} tok`;
   } else {
+    badgeEl.textContent = `${facts.length} 画像 · ${scores.length} 打分 · ${tokEst} tok`;
+    metaEl.textContent = `后端: ${backendLabel} · 默认语音: ${voicePref} · L1 估算: ${tokEst}/350 tok`;
+  }
+
+  renderMemoryLtmStatusRow(ltm);
+  syncMemoryActionButtons();
+
+  $('btnMemTabCore').textContent = `核心画像 (${ltmActive ? coreItems.length : facts.length})`;
+  $('btnMemTabEpisodic').textContent = `共同回忆 (${epItems.length})`;
+  $('btnMemTabLoops').textContent = `未完约定 (${loopItems.length})`;
+
+  const coreBudget = Math.max(1, Number(ltm.core_token_budget) || 450);
+  const coreUsed = Math.max(0, ltmActive ? (Number(ltm.core_token_estimate) || 0) : tokEst);
+  const budgetPct = Math.min(100, Math.round((coreUsed / coreBudget) * 100));
+  if (budgetTextEl) {
+    budgetTextEl.textContent = `核心画像预算: ${coreUsed} / ${coreBudget} tok`;
+  }
+  if (budgetFillEl) {
+    budgetFillEl.style.width = `${budgetPct}%`;
+    budgetFillEl.classList.toggle('is-high', budgetPct >= 85);
+  }
+
+  // 1. Core Profile list (when LTM is active, ltm.core_profile is authoritative so deleted/tombstoned L0 facts never resurrect)
+  factsEl.replaceChildren();
+  if (ltmActive) {
+    if (coreItems.length === 0) {
+      const emptyDiv = document.createElement('div');
+      emptyDiv.className = 'mem-empty';
+      emptyDiv.textContent = '暂无持久化的用户长期画像';
+      factsEl.appendChild(emptyDiv);
+    } else {
+      for (const item of coreItems) {
+        const card = document.createElement('div');
+        card.className = item.pinned ? 'mem-card is-pinned' : 'mem-card';
+
+        const head = document.createElement('div');
+        head.className = 'mem-card-head';
+
+        const meta = document.createElement('div');
+        meta.className = 'mem-card-meta';
+
+        const catPill = document.createElement('span');
+        catPill.className = 'mem-cat-pill';
+        catPill.textContent = formatFactCategoryLabel(item.category);
+        meta.appendChild(catPill);
+
+        if (item.display_label) {
+          const lblSpan = document.createElement('span');
+          lblSpan.className = 'mem-item-title';
+          lblSpan.textContent = String(item.display_label);
+          lblSpan.title = String(item.item_id || item.profile_key || '');
+          meta.appendChild(lblSpan);
+        }
+
+        if (item.pinned) {
+          const pinTag = document.createElement('span');
+          pinTag.className = 'mem-mini-tag pinned';
+          pinTag.textContent = '置顶';
+          meta.appendChild(pinTag);
+        }
+        if (item.source_turn_range === 'manual') {
+          const manTag = document.createElement('span');
+          manTag.className = 'mem-mini-tag manual';
+          manTag.textContent = '手动';
+          meta.appendChild(manTag);
+        }
+        if (Number.isFinite(Number(item.confidence))) {
+          const confTag = document.createElement('span');
+          confTag.className = 'mem-mini-tag conf';
+          confTag.textContent = `${Math.round(Number(item.confidence) * 100)}%`;
+          meta.appendChild(confTag);
+        }
+
+        head.appendChild(meta);
+        if (item.item_id) {
+          head.appendChild(createMemoryItemActionButtons('core', item.item_id, Boolean(item.pinned)));
+        }
+        card.appendChild(head);
+
+        const valDiv = document.createElement('div');
+        valDiv.className = 'mem-card-body';
+        valDiv.textContent = String(item.value_text ?? '');
+        card.appendChild(valDiv);
+
+        factsEl.appendChild(card);
+      }
+    }
+  } else if (facts.length > 0) {
     for (const f of facts) {
       const row = document.createElement('div');
       row.className = 'mem-item';
@@ -2052,8 +2698,14 @@ function renderMemoryProfile(profile) {
       row.appendChild(valSpan);
       factsEl.appendChild(row);
     }
+  } else {
+    const emptyDiv = document.createElement('div');
+    emptyDiv.className = 'mem-empty';
+    emptyDiv.textContent = '暂无持久化的用户长期画像';
+    factsEl.appendChild(emptyDiv);
   }
 
+  // 2. Explosion Scores list
   scoresEl.replaceChildren();
   if (scores.length === 0) {
     const emptyDiv = document.createElement('div');
@@ -2071,9 +2723,10 @@ function renderMemoryProfile(profile) {
 
       const noteSpan = document.createElement('span');
       noteSpan.className = 'mem-score-note';
-      const noteText = typeof s?.note === 'string' && s.note.trim()
-        ? s.note
-        : (typeof s?.source_user_text === 'string' ? s.source_user_text : '');
+      const noteText =
+        typeof s?.note === 'string' && s.note.trim()
+          ? s.note
+          : (typeof s?.source_user_text === 'string' ? s.source_user_text : '');
       noteSpan.textContent = String(noteText);
 
       const timeSpan = document.createElement('span');
@@ -2088,11 +2741,199 @@ function renderMemoryProfile(profile) {
       scoresEl.appendChild(row);
     }
   }
+
+  // 3. Episodic Memories list
+  if (episodicEl) {
+    episodicEl.replaceChildren();
+    if (epItems.length === 0) {
+      const emptyDiv = document.createElement('div');
+      emptyDiv.className = 'mem-empty';
+      emptyDiv.textContent = '暂无共同回忆卡片（对话整理或手动添加后呈现）';
+      episodicEl.appendChild(emptyDiv);
+    } else {
+      for (const ep of epItems) {
+        const card = document.createElement('div');
+        card.className = ep.pinned ? 'mem-card is-pinned' : 'mem-card';
+
+        const head = document.createElement('div');
+        head.className = 'mem-card-head';
+
+        const meta = document.createElement('div');
+        meta.className = 'mem-card-meta';
+
+        const dateInfo = formatRelativeIsoDate(ep.event_date, { isDueLoop: false });
+        const datePill = document.createElement('span');
+        datePill.className = 'mem-date-pill';
+        datePill.textContent = dateInfo.label;
+        meta.appendChild(datePill);
+
+        if (ep.emotion_tone) {
+          const toneTag = document.createElement('span');
+          toneTag.className = 'mem-mini-tag tone';
+          toneTag.textContent = String(ep.emotion_tone);
+          meta.appendChild(toneTag);
+        }
+
+        const imp = Math.max(1, Math.min(5, Number.parseInt(ep.importance, 10) || 3));
+        const stars = document.createElement('span');
+        stars.className = 'mem-stars';
+        stars.textContent = '★'.repeat(imp);
+        stars.title = `重要度 ${imp}/5`;
+        meta.appendChild(stars);
+
+        if (ep.pinned) {
+          const pinTag = document.createElement('span');
+          pinTag.className = 'mem-mini-tag pinned';
+          pinTag.textContent = '置顶';
+          meta.appendChild(pinTag);
+        }
+        if (ep.source_turn_range === 'manual') {
+          const manTag = document.createElement('span');
+          manTag.className = 'mem-mini-tag manual';
+          manTag.textContent = '手动';
+          meta.appendChild(manTag);
+        }
+
+        head.appendChild(meta);
+        if (ep.item_id) {
+          head.appendChild(createMemoryItemActionButtons('episodic', ep.item_id, Boolean(ep.pinned)));
+        }
+        card.appendChild(head);
+
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'mem-card-title';
+        titleDiv.textContent = String(ep.topic || '共同回忆');
+        card.appendChild(titleDiv);
+
+        if (ep.summary) {
+          const sumDiv = document.createElement('div');
+          sumDiv.className = 'mem-card-body';
+          sumDiv.textContent = String(ep.summary);
+          card.appendChild(sumDiv);
+        }
+
+        const kws = Array.isArray(ep.keywords) ? ep.keywords.filter(Boolean) : [];
+        if (kws.length > 0) {
+          const kwRow = document.createElement('div');
+          kwRow.className = 'mem-kw-row';
+          for (const kw of kws.slice(0, 8)) {
+            const chip = document.createElement('span');
+            chip.className = 'mem-kw-chip';
+            chip.textContent = `#${String(kw)}`;
+            kwRow.appendChild(chip);
+          }
+          card.appendChild(kwRow);
+        }
+
+        episodicEl.appendChild(card);
+      }
+    }
+  }
+
+  // 4. Open Loops list
+  if (loopsEl) {
+    loopsEl.replaceChildren();
+    if (loopItems.length === 0) {
+      const emptyDiv = document.createElement('div');
+      emptyDiv.className = 'mem-empty';
+      emptyDiv.textContent = '暂无进行中的未完约定或待办';
+      loopsEl.appendChild(emptyDiv);
+    } else {
+      for (const lp of loopItems) {
+        const statusKey = String(lp.status || 'open').toLowerCase();
+        const isClosed = statusKey !== 'open';
+        const dueInfo = lp.due_date
+          ? formatRelativeIsoDate(lp.due_date, { isDueLoop: !isClosed })
+          : null;
+        const isOverdue = Boolean(dueInfo && dueInfo.isOverdue && !isClosed);
+
+        const card = document.createElement('div');
+        card.className = [
+          'mem-card',
+          lp.pinned ? 'is-pinned' : '',
+          isOverdue ? 'is-overdue' : '',
+          isClosed ? 'is-closed' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const head = document.createElement('div');
+        head.className = 'mem-card-head';
+
+        const meta = document.createElement('div');
+        meta.className = 'mem-card-meta';
+
+        const kindPill = document.createElement('span');
+        kindPill.className = 'mem-cat-pill';
+        kindPill.textContent = formatLoopKindLabel(lp.kind);
+        meta.appendChild(kindPill);
+
+        const statusPill = document.createElement('span');
+        statusPill.className = isClosed ? 'mem-status-pill closed' : 'mem-status-pill';
+        statusPill.textContent = formatLoopStatusLabel(statusKey);
+        meta.appendChild(statusPill);
+
+        if (dueInfo) {
+          const duePill = document.createElement('span');
+          duePill.className = isOverdue ? 'mem-date-pill overdue' : 'mem-date-pill';
+          duePill.textContent = dueInfo.label;
+          meta.appendChild(duePill);
+        }
+
+        if (lp.pinned) {
+          const pinTag = document.createElement('span');
+          pinTag.className = 'mem-mini-tag pinned';
+          pinTag.textContent = '置顶';
+          meta.appendChild(pinTag);
+        }
+        if (lp.source_turn_range === 'manual') {
+          const manTag = document.createElement('span');
+          manTag.className = 'mem-mini-tag manual';
+          manTag.textContent = '手动';
+          meta.appendChild(manTag);
+        }
+
+        head.appendChild(meta);
+        if (lp.item_id) {
+          head.appendChild(createMemoryItemActionButtons('loop', lp.item_id, Boolean(lp.pinned)));
+        }
+        card.appendChild(head);
+
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'mem-card-title';
+        titleDiv.textContent = String(lp.title || '未命名约定');
+        card.appendChild(titleDiv);
+
+        if (lp.detail) {
+          const detailDiv = document.createElement('div');
+          detailDiv.className = 'mem-card-body';
+          detailDiv.textContent = String(lp.detail);
+          card.appendChild(detailDiv);
+        }
+
+        if (lp.resolution_note) {
+          const noteDiv = document.createElement('div');
+          noteDiv.className = 'mem-loop-note';
+          noteDiv.textContent = `备注: ${String(lp.resolution_note)}`;
+          card.appendChild(noteDiv);
+        }
+
+        loopsEl.appendChild(card);
+      }
+    }
+  }
 }
 
 function renderMemoryProfileError(errMsg) {
   $('memoryProfileBadge').textContent = '未连接';
   $('memoryProfileMeta').textContent = `记忆接口异常: ${String(errMsg || '未知错误')}`;
+  const statusRow = $('memoryLtmStatusRow');
+  if (statusRow) {
+    statusRow.classList.remove('is-running');
+    statusRow.classList.add('is-warn');
+    statusRow.textContent = `长期记忆暂不可用: ${String(errMsg || '未知错误')}`;
+  }
+  syncMemoryActionButtons();
 }
 
 function updateChatStatusLine(chatSt) {
@@ -2124,6 +2965,31 @@ function updateChatStatusLine(chatSt) {
   }
 }
 
+function resolveSelectedModelEntry(cfg, profileId = uiState.selectedModelProfile) {
+  if (!cfg || typeof cfg !== 'object') return null;
+  const models = Array.isArray(cfg.available_models) ? cfg.available_models : [];
+  if (models.length > 0) {
+    const exact = models.find((m) => m && m.id === profileId);
+    if (exact) return exact;
+    const cfgDefault = typeof cfg.model_profile === 'string' ? cfg.model_profile.trim() : '';
+    if (cfgDefault) {
+      const byDefault = models.find((m) => m && m.id === cfgDefault);
+      if (byDefault) return byDefault;
+    }
+  }
+  return {
+    id: typeof cfg.model_profile === 'string' && cfg.model_profile.trim() ? cfg.model_profile.trim() : 'deepseek',
+    label: String(cfg.model || 'deepseek-chat'),
+    short_label: String(cfg.model || 'deepseek-chat'),
+    provider: String(cfg.provider || 'openai_compatible'),
+    model: String(cfg.model || 'deepseek-chat'),
+    base_url: String(cfg.base_url || ''),
+    reasoning_effort: cfg.reasoning_effort ?? null,
+    api_key_configured: Boolean(cfg.api_key_configured),
+    missing_api_key_hint: String(cfg.missing_api_key_hint || 'DEEPSEEK_API_KEY'),
+  };
+}
+
 function updateLlmStatusPill(cfg, errMsg) {
   const pill = $('llmStatusPill');
   const dot = $('llmStatusDot');
@@ -2139,30 +3005,59 @@ function updateLlmStatusPill(cfg, errMsg) {
     return;
   }
 
-  const provider = String(cfg.provider || 'openai_compatible');
-  const model = String(cfg.model || 'deepseek-chat');
+  const topProvider = String(cfg.provider || 'openai_compatible');
+  if (topProvider === 'mock') {
+    dot.className = 'status-dot on';
+    pill.classList.add('mock');
+    txt.textContent = 'Mock 离线模式';
+    pill.title = `provider=mock · persona=${cfg.persona_file || 'prompts/persona.txt'}`;
+    return;
+  }
 
+  const entry = resolveSelectedModelEntry(cfg, uiState.selectedModelProfile) || {};
+  const provider = String(entry.provider || topProvider || 'openai_compatible');
   if (provider === 'mock') {
     dot.className = 'status-dot on';
     pill.classList.add('mock');
     txt.textContent = 'Mock 离线模式';
     pill.title = `provider=mock · persona=${cfg.persona_file || 'prompts/persona.txt'}`;
-  } else if (cfg.api_key_configured) {
+    return;
+  }
+
+  const model = String(entry.model || cfg.model || 'deepseek-chat');
+  const baseUrl = String(entry.base_url || cfg.base_url || '');
+  const effort =
+    typeof entry.reasoning_effort === 'string' && entry.reasoning_effort.trim()
+      ? entry.reasoning_effort.trim()
+      : null;
+  const effortHint = effort ? ` · reasoning_effort=${effort}` : '';
+  const keyHint = String(
+    entry.missing_api_key_hint ||
+    cfg.missing_api_key_hint ||
+    (String(entry.id || '').startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY'),
+  );
+
+  if (entry.api_key_configured) {
     dot.className = 'status-dot on';
     pill.classList.add('ready');
     txt.textContent = `${model} · 已就绪`;
-    pill.title = `${provider} · ${cfg.base_url || ''} · Key 已配置`;
+    pill.title = `${provider} · ${model}${effortHint}${baseUrl ? ` · ${baseUrl}` : ''} · ${keyHint} 已配置`;
   } else {
     dot.className = 'status-dot err';
     pill.classList.add('warn');
     txt.textContent = `${model} · 未配置 Key`;
-    pill.title = '未检测到有效 DEEPSEEK_API_KEY，请配置环境变量或 Megumin_Live2D_Studio/.env';
+    pill.title = `未检测到有效 ${keyHint}${effortHint}，请配置环境变量或 Megumin_Live2D_Studio/.env`;
   }
 }
 
 dialogueController = new DialogueController({
   stage,
   audioBus,
+  maxHistoryTurns: uiState.maxHistoryTurns,
+  modelProfile:
+    KNOWN_MODEL_PROFILES.includes(initialSavedModelProfile)
+      ? initialSavedModelProfile
+      : null,
   dynamicAudioEnabled: initialDynamicAudioEnabled,
   masterVolume: initialMasterVolume,
   getCostumeState: () => {
@@ -2290,6 +3185,129 @@ function sendChatMessageUI(rawText) {
   return dialogueController.sendMessage(rawText);
 }
 
+function getValidModelProfileIds(cfg = uiState.llmConfig) {
+  const models = Array.isArray(cfg?.available_models) ? cfg.available_models : [];
+  if (models.length > 0) {
+    return models
+      .map((m) => (m && typeof m.id === 'string' ? m.id.trim() : ''))
+      .filter(Boolean);
+  }
+  const ids = [];
+  document.querySelectorAll('#llmModelSeg [data-model-profile]').forEach((btn) => {
+    const id = typeof btn.dataset.modelProfile === 'string' ? btn.dataset.modelProfile.trim() : '';
+    if (id) ids.push(id);
+  });
+  return ids.length > 0 ? ids : [...KNOWN_MODEL_PROFILES];
+}
+
+function syncModelProfileButtons(profileId = uiState.selectedModelProfile, cfg = uiState.llmConfig) {
+  const activeProfile =
+    typeof profileId === 'string' && profileId.trim()
+      ? profileId.trim()
+      : 'deepseek';
+  uiState.selectedModelProfile = activeProfile;
+
+  const isMock = String(cfg?.provider || '') === 'mock';
+  const models = Array.isArray(cfg?.available_models) ? cfg.available_models : [];
+  const byId = new Map();
+  models.forEach((m) => {
+    if (m && typeof m.id === 'string' && m.id.trim()) {
+      byId.set(m.id.trim(), m);
+    }
+  });
+  const cfgDefaultProfile =
+    typeof cfg?.model_profile === 'string' && cfg.model_profile.trim()
+      ? cfg.model_profile.trim()
+      : 'deepseek';
+
+  document.querySelectorAll('#llmModelSeg [data-model-profile]').forEach((btn) => {
+    const id = typeof btn.dataset.modelProfile === 'string' ? btn.dataset.modelProfile.trim() : '';
+    const isActive = id === activeProfile;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+
+    const entry = byId.get(id) || null;
+    const labelEl = btn.querySelector('.model-btn-label');
+    if (entry && typeof entry.short_label === 'string' && entry.short_label.trim() && labelEl) {
+      labelEl.textContent = entry.short_label.trim();
+    }
+
+    const dot = btn.querySelector('.model-key-dot');
+    if (dot) {
+      if (isMock) {
+        dot.className = 'model-key-dot hidden';
+      } else if (entry) {
+        dot.className = entry.api_key_configured ? 'model-key-dot ready' : 'model-key-dot missing';
+      } else if (cfg && id === cfgDefaultProfile) {
+        dot.className = cfg.api_key_configured ? 'model-key-dot ready' : 'model-key-dot missing';
+      } else {
+        dot.className = 'model-key-dot';
+      }
+    }
+
+    if (isMock) {
+      const displayLabel = entry?.label || entry?.short_label || labelEl?.textContent || id;
+      const defaultModelById =
+        id === 'gemini_flash'
+          ? 'gemini-3.6-flash'
+          : (id === 'gemini_hydrogen' ? 'gemini-4-hydrogen' : 'deepseek-chat');
+      const modelName = entry?.model || defaultModelById;
+      btn.title = `${displayLabel} (${modelName}) · 当前为 Mock 离线模式（不调用外部 API）`;
+    } else if (entry) {
+      const keyHint =
+        entry.missing_api_key_hint || (id.startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY');
+      const effortSuffix =
+        entry.reasoning_effort === 'minimal'
+          ? '（极速近零思考）'
+          : (entry.reasoning_effort === 'low' ? '（最低思考开销）' : '');
+      const effortPart = entry.reasoning_effort
+        ? `思考档位: reasoning_effort=${entry.reasoning_effort}${effortSuffix}`
+        : '标准直出（无额外思考开销）';
+      const keyPart = entry.api_key_configured
+        ? `${keyHint} 已配置`
+        : `未配置 ${keyHint}（请在 Megumin_Live2D_Studio/.env 中配置）`;
+      btn.title = `${entry.label || entry.short_label || id} (${entry.model || ''}) · ${effortPart} · ${keyPart}`;
+    }
+  });
+}
+
+function setModelProfileUI(profileId, { persist = true, silent = true } = {}) {
+  const raw = typeof profileId === 'string' ? profileId.trim() : '';
+  const validIds = getValidModelProfileIds(uiState.llmConfig);
+  const cfgDefault =
+    typeof uiState.llmConfig?.model_profile === 'string' && uiState.llmConfig.model_profile.trim()
+      ? uiState.llmConfig.model_profile.trim()
+      : 'deepseek';
+  const fallbackId = validIds.includes(cfgDefault) ? cfgDefault : (validIds[0] || 'deepseek');
+  const nextProfile = raw && validIds.includes(raw) ? raw : fallbackId;
+
+  uiState.selectedModelProfile = nextProfile;
+  if (dialogueController && typeof dialogueController.setModelProfile === 'function') {
+    dialogueController.setModelProfile(nextProfile);
+  }
+  if (persist) {
+    persistModelProfile(nextProfile);
+  }
+  syncModelProfileButtons(nextProfile, uiState.llmConfig);
+  if (uiState.llmConfig) {
+    updateLlmStatusPill(uiState.llmConfig);
+  }
+  if (!silent) {
+    const entry = resolveSelectedModelEntry(uiState.llmConfig, nextProfile);
+    const label = entry?.short_label || entry?.label || nextProfile;
+    const isMock = String(uiState.llmConfig?.provider || '') === 'mock';
+    if (!isMock && uiState.llmConfig && entry && !entry.api_key_configured) {
+      const keyHint =
+        entry.missing_api_key_hint ||
+        (nextProfile.startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY');
+      showToast(`对话模型: ${label}（未配置 ${keyHint}）`);
+    } else {
+      showToast(`对话模型: ${label}`);
+    }
+  }
+  return nextProfile;
+}
+
 function syncVoiceLangButtons(mode) {
   const activeMode = dialogueController ? dialogueController.getVoiceLangMode() : mode;
   uiState.voiceLangMode = activeMode;
@@ -2306,6 +3324,32 @@ function setVoiceLangModeUI(mode) {
   return actual;
 }
 
+function applyLtmUpdateToProfile(rawLtm) {
+  if (!rawLtm || typeof rawLtm !== 'object') return null;
+  const normalized = normalizeLtmPayload(rawLtm);
+  const base =
+    uiState.memoryProfile && typeof uiState.memoryProfile === 'object'
+      ? uiState.memoryProfile
+      : {
+          ok: true,
+          backend: uiState.llmConfig?.memory_backend || 'sqlite',
+          degraded: false,
+          turn_count: dialogueController ? dialogueController.getHistory().length : 0,
+          max_turns: uiState.maxHistoryTurns,
+          default_voice_lang: 'ja',
+          facts: [],
+          explosion_scores: [],
+          l1_token_estimate: 0,
+        };
+  uiState.memoryProfile = {
+    ...base,
+    ok: true,
+    ltm: normalized,
+  };
+  renderMemoryProfile(uiState.memoryProfile);
+  return normalized;
+}
+
 async function getMemoryProfileUI() {
   const reqSeq = ++uiState.profileReqSeq;
   const res = await dialogueController.fetchMemoryProfile();
@@ -2313,12 +3357,264 @@ async function getMemoryProfileUI() {
     return res;
   }
   if (res && res.ok) {
-    uiState.memoryProfile = res;
-    renderMemoryProfile(res);
-  } else {
-    renderMemoryProfileError(res?.error || '长期记忆读取失败');
+    const nextProfile =
+      res.ltm && typeof res.ltm === 'object'
+        ? { ...res, ltm: normalizeLtmPayload(res.ltm) }
+        : res;
+    uiState.memoryProfile = nextProfile;
+    renderMemoryProfile(nextProfile);
+    return nextProfile;
+  }
+  renderMemoryProfileError(res?.error || '长期记忆读取失败');
+  return res;
+}
+
+async function getLongTermMemoryStateUI() {
+  const res = await getMemoryProfileUI();
+  if (res && res.ok && res.ltm && typeof res.ltm === 'object') {
+    return normalizeLtmPayload(res.ltm);
+  }
+  const cached =
+    uiState.memoryProfile?.ltm || dialogueController?.getCachedLongTermMemoryState?.();
+  if (cached && typeof cached === 'object') {
+    return normalizeLtmPayload(cached);
+  }
+  return buildEmptyLtmState({ enabled: false });
+}
+
+async function triggerMemoryConsolidationUI(opts = {}) {
+  if (uiState.memoryActionBusy) {
+    showToast('后台睡眠整理或撤销进行中，请稍候');
+    return {
+      ok: true,
+      triggered: false,
+      reason: 'already_running',
+      run_id: null,
+      effective_tier: '',
+      tier_fallback_used: false,
+      ltm: uiState.memoryProfile?.ltm || buildEmptyLtmState(),
+    };
+  }
+  uiState.memoryActionBusy = true;
+  syncMemoryActionButtons();
+  renderMemoryLtmStatusRow(uiState.memoryProfile?.ltm || buildEmptyLtmState());
+  try {
+    const res = await dialogueController.consolidateMemory(opts);
+    uiState.memoryActionBusy = false;
+    if (res && res.ltm && typeof res.ltm === 'object') {
+      res.ltm = applyLtmUpdateToProfile(res.ltm);
+    } else if (uiState.memoryProfile) {
+      renderMemoryProfile(uiState.memoryProfile);
+    } else {
+      syncMemoryActionButtons();
+    }
+
+    if (!res || !res.ok) {
+      showToast('记忆整理失败: ' + (res?.error || res?.detail || '未知错误'));
+      return res;
+    }
+
+    const reason = String(res.reason || '');
+    const isMock =
+      String(res.effective_tier || '').toLowerCase() === 'mock' ||
+      String(uiState.llmConfig?.provider || '') === 'mock';
+    if (reason === 'completed') {
+      if (isMock) {
+        showToast('✨ Mock 本地规则整理已完成');
+      } else {
+        const tierSuffix = res.effective_tier
+          ? ` (${res.effective_tier}${res.tier_fallback_used ? '·自动降级' : ''})`
+          : '';
+        showToast(`✨ 记忆整理完成${tierSuffix}`);
+      }
+    } else if (reason === 'started_async') {
+      showToast('✨ 已在后台启动睡眠整理');
+    } else if (reason === 'no_pending_turns') {
+      showToast('暂无待整理的新对话');
+    } else if (reason === 'already_running') {
+      showToast('后台睡眠整理进行中，请稍候');
+    } else if (reason === 'skipped_no_gemini_key') {
+      showToast('未配置 GEMINI_API_KEY，当前使用 L0 实时记忆');
+    } else {
+      showToast(res.triggered ? '✨ 记忆整理已触发' : `记忆整理状态: ${reason || '完成'}`);
+    }
+    return res;
+  } finally {
+    if (uiState.memoryActionBusy) {
+      uiState.memoryActionBusy = false;
+      syncMemoryActionButtons();
+    }
+  }
+}
+
+async function undoLastConsolidationUI() {
+  if (uiState.memoryActionBusy) {
+    showToast('后台睡眠整理或撤销进行中，请稍候');
+    return { ok: false, error_code: 'CONSOLIDATION_BUSY', error: '记忆整理或撤销正在进行中' };
+  }
+  uiState.memoryActionBusy = true;
+  syncMemoryActionButtons();
+  try {
+    const res = await dialogueController.undoMemoryConsolidation();
+    uiState.memoryActionBusy = false;
+    if (res && res.ok) {
+      if (res.ltm && typeof res.ltm === 'object') {
+        res.ltm = applyLtmUpdateToProfile(res.ltm);
+      } else {
+        await getMemoryProfileUI();
+      }
+      showToast('↩ 已撤销上次记忆整理');
+      return res;
+    }
+    syncMemoryActionButtons();
+    if (res?.error_code === 'NO_SNAPSHOT_TO_UNDO') {
+      showToast('暂无可撤销的整理快照');
+    } else if (res?.error_code === 'CONSOLIDATION_BUSY') {
+      showToast('后台睡眠整理进行中，暂不可撤销');
+    } else {
+      showToast('撤销整理失败: ' + (res?.error || res?.detail || '未知错误'));
+    }
+    return res;
+  } finally {
+    if (uiState.memoryActionBusy) {
+      uiState.memoryActionBusy = false;
+      syncMemoryActionButtons();
+    }
+  }
+}
+
+async function createMemoryItemUI(payload = {}) {
+  const res = await dialogueController.createMemoryItem(payload);
+  if (res && res.ok) {
+    if (res.ltm && typeof res.ltm === 'object') {
+      res.ltm = applyLtmUpdateToProfile(res.ltm);
+    } else {
+      await getMemoryProfileUI();
+    }
   }
   return res;
+}
+
+async function setMemoryItemPinnedUI(tier, itemId, pinned = true) {
+  const res = await dialogueController.setMemoryItemPinned(tier, itemId, Boolean(pinned));
+  if (res && res.ok) {
+    if (res.ltm && typeof res.ltm === 'object') {
+      res.ltm = applyLtmUpdateToProfile(res.ltm);
+    } else {
+      await getMemoryProfileUI();
+    }
+    showToast(res.pinned ? '📌 已开启置顶保护' : '已取消置顶保护');
+  } else {
+    showToast('置顶状态更新失败: ' + (res?.error || res?.detail || '未知错误'));
+  }
+  return res;
+}
+
+async function deleteMemoryItemUI(tier, itemId) {
+  const res = await dialogueController.deleteMemoryItem(tier, itemId);
+  if (res && res.ok) {
+    if (res.ltm && typeof res.ltm === 'object') {
+      res.ltm = applyLtmUpdateToProfile(res.ltm);
+    } else {
+      await getMemoryProfileUI();
+    }
+    showToast('🗑 已删除该条长期记忆');
+  } else {
+    showToast('删除记忆失败: ' + (res?.error || res?.detail || '未知错误'));
+  }
+  return res;
+}
+
+async function submitMemoryAddFormUI() {
+  const tier = $('memAddTierSelect').value || 'core';
+  const categoryOrKind = $('memAddCategorySelect').value || '';
+  const primary = ($('memAddPrimaryInput').value || '').trim();
+  const secondary = ($('memAddSecondaryInput').value || '').trim();
+  const dateVal = ($('memAddDateInput').value || '').trim();
+  const kwRaw = ($('memAddKeywordsInput').value || '').trim();
+  const pinned = Boolean($('memAddPinnedCheckbox').checked);
+
+  let payload = null;
+  if (tier === 'core') {
+    if (!primary || !secondary) {
+      showToast('请填写显示标签与记忆内容');
+      return { ok: false, error_code: 'INVALID_REQUEST' };
+    }
+    payload = {
+      tier: 'core',
+      category: categoryOrKind || 'preference',
+      display_label: primary,
+      value_text: secondary,
+      pinned,
+    };
+  } else if (tier === 'loop') {
+    if (!primary) {
+      showToast('请填写约定标题');
+      return { ok: false, error_code: 'INVALID_REQUEST' };
+    }
+    payload = {
+      tier: 'loop',
+      kind: categoryOrKind || 'todo',
+      title: primary,
+      detail: secondary,
+      pinned,
+    };
+    if (dateVal) {
+      payload.due_date = dateVal;
+    }
+  } else {
+    if (!primary || !secondary) {
+      showToast('请填写回忆主题与回忆摘要');
+      return { ok: false, error_code: 'INVALID_REQUEST' };
+    }
+    const keywords = kwRaw
+      ? kwRaw
+          .split(/[,，;；\s]+/)
+          .map((x) => x.trim())
+          .filter(Boolean)
+      : [];
+    payload = {
+      tier: 'episodic',
+      topic: primary,
+      summary: secondary,
+      keywords,
+      pinned,
+    };
+    if (dateVal) {
+      payload.event_date = dateVal;
+    }
+  }
+
+  const submitBtn = $('btnSubmitAddMemory');
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const res = await createMemoryItemUI(payload);
+    if (res && res.ok) {
+      $('memAddPrimaryInput').value = '';
+      $('memAddSecondaryInput').value = '';
+      $('memAddDateInput').value = '';
+      $('memAddKeywordsInput').value = '';
+      $('memAddPinnedCheckbox').checked = true;
+      setMemoryAddFormOpenUI(false);
+      setMemoryPanelTabUI(tierToTabId(tier));
+      showToast('✅ 已保存至长期记忆');
+      return res;
+    }
+    // Keep user draft intact on validation/security rejection
+    const code = String(res?.error_code || '');
+    if (code === 'SECRET_REJECTED') {
+      showToast('🛡️ 已拦截：疑似密钥或敏感凭据，拒绝写入长期记忆');
+    } else if (code === 'INVALID_MEMORY_KEY') {
+      showToast('🛡️ 已拦截：禁止写入或覆盖惠惠原著人设/系统设定');
+    } else if (code === 'INVALID_REQUEST') {
+      showToast(`⚠️ 输入校验未通过: ${res?.detail || res?.error || '请检查字段格式'}`);
+    } else {
+      showToast('保存记忆失败: ' + (res?.error || res?.detail || '未知错误'));
+    }
+    return res;
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
 }
 
 async function clearDialogueHistoryUI(scope = 'session') {
@@ -2333,10 +3629,37 @@ async function clearDialogueHistoryUI(scope = 'session') {
   clearChatMessagesUI();
   updateTurnBadge(0);
   if (targetScope === 'all') {
-    uiState.memoryProfile = null;
-    renderMemoryProfile({
+    const prevLtm = uiState.memoryProfile?.ltm;
+    const emptyLtm = buildEmptyLtmState({
+      enabled: prevLtm?.enabled ?? true,
+      architecture_mode: prevLtm?.architecture_mode || 'l0_l2',
+      core_profile: [],
+      core_token_estimate: 0,
+      core_token_budget: prevLtm?.core_token_budget || 450,
+      open_loops_token_budget: prevLtm?.open_loops_token_budget || 200,
+      episodic_recall_top_k: prevLtm?.episodic_recall_top_k || 5,
+      episodic_token_budget: prevLtm?.episodic_token_budget || 550,
+      open_loops: [],
+      episodic_memories: [],
+      can_undo: false,
+      last_snapshot_id: null,
+      status: {
+        state: 'idle',
+        pending_turns: 0,
+        last_consolidated_turn_id: 0,
+        consolidate_every_n_turns: prevLtm?.status?.consolidate_every_n_turns || 30,
+        consolidate_idle_seconds: prevLtm?.status?.consolidate_idle_seconds || 1800,
+        last_consolidated_at: null,
+        last_run_id: null,
+        last_service_tier: '',
+        tier_fallback_used: false,
+        last_error: '',
+        memory_epoch: (Number(prevLtm?.status?.memory_epoch) || 0) + 1,
+      },
+    });
+    const clearedProfile = {
       ok: true,
-      backend: uiState.llmConfig?.memory_backend || 'sqlite',
+      backend: uiState.llmConfig?.memory_backend || uiState.memoryProfile?.backend || 'sqlite',
       degraded: false,
       turn_count: 0,
       max_turns: uiState.maxHistoryTurns,
@@ -2344,7 +3667,10 @@ async function clearDialogueHistoryUI(scope = 'session') {
       facts: [],
       explosion_scores: [],
       l1_token_estimate: 0,
-    });
+      ltm: emptyLtm,
+    };
+    uiState.memoryProfile = clearedProfile;
+    renderMemoryProfile(clearedProfile);
   }
   return res;
 }
@@ -3929,8 +5255,21 @@ async function loadLlmConfig() {
       stage.setEmotionMap(directorCfg);
     }
     dialogueController.setConfig(cfg);
-    updateLlmStatusPill(cfg);
+    const models = Array.isArray(cfg.available_models) ? cfg.available_models : [];
+    const savedProfile = loadSavedModelProfile();
+    const cfgDefaultProfile =
+      typeof cfg.model_profile === 'string' && cfg.model_profile.trim()
+        ? cfg.model_profile.trim()
+        : 'deepseek';
+    const activeProfile =
+      savedProfile && models.some((m) => m && m.id === savedProfile)
+        ? savedProfile
+        : cfgDefaultProfile;
+    setModelProfileUI(activeProfile, { persist: false, silent: true });
     updateTurnBadge(dialogueController.getHistory().length);
+    if (uiState.memoryProfile) {
+      renderMemoryProfile(uiState.memoryProfile);
+    }
     refreshDirectorReadout();
   } catch (err) {
     updateLlmStatusPill(null, err?.message || '配置读取失败');
@@ -4405,6 +5744,12 @@ $('btnClearChat').addEventListener('click', async () => {
   }
 });
 
+document.querySelectorAll('#llmModelSeg [data-model-profile]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setModelProfileUI(btn.dataset.modelProfile, { persist: true, silent: false });
+  });
+});
+
 document.querySelectorAll('#voiceLangSeg [data-voice-lang]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const actual = setVoiceLangModeUI(btn.dataset.voiceLang);
@@ -4418,6 +5763,36 @@ $('memoryProfileDetails').addEventListener('toggle', (e) => {
     getMemoryProfileUI();
   }
 });
+
+$('btnConsolidateMemory').addEventListener('click', async () => {
+  await triggerMemoryConsolidationUI({ mode: 'sync' });
+});
+
+$('btnUndoMemory').addEventListener('click', async () => {
+  await undoLastConsolidationUI();
+});
+
+$('btnToggleAddMemoryForm').addEventListener('click', () => {
+  const opening = !uiState.memoryAddFormOpen;
+  setMemoryAddFormOpenUI(opening, { syncTierToTab: opening });
+});
+
+$('btnCancelAddMemory').addEventListener('click', () => {
+  setMemoryAddFormOpenUI(false);
+});
+
+$('memAddTierSelect').addEventListener('change', () => {
+  syncMemoryAddFormFields();
+});
+
+$('memoryAddForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await submitMemoryAddFormUI();
+});
+
+$('btnMemTabCore').addEventListener('click', () => setMemoryPanelTabUI('core'));
+$('btnMemTabEpisodic').addEventListener('click', () => setMemoryPanelTabUI('episodic'));
+$('btnMemTabLoops').addEventListener('click', () => setMemoryPanelTabUI('loops'));
 
 $('btnRefreshMemory').addEventListener('click', async () => {
   const res = await getMemoryProfileUI();
@@ -4865,10 +6240,58 @@ window.__MEGUMIN_STUDIO__ = {
   setCostumeVfxPreset: (presetId, opts = {}) => setCostumeVfxPresetUI(presetId, opts),
   previewCostumeVfx: (presetId = null, opts = {}) => previewCostumeVfxUI(presetId, opts),
 };
+Object.defineProperties(window.__MEGUMIN_STUDIO__, {
+  setModelProfile: {
+    value: (id) => setModelProfileUI(id),
+    configurable: true,
+  },
+  getModelProfile: {
+    value: () => uiState.selectedModelProfile,
+    configurable: true,
+  },
+  getLongTermMemoryState: {
+    value: () => getLongTermMemoryStateUI(),
+    enumerable: false,
+    configurable: true,
+  },
+  triggerMemoryConsolidation: {
+    value: (opts = {}) => triggerMemoryConsolidationUI(opts),
+    enumerable: false,
+    configurable: true,
+  },
+  undoLastConsolidation: {
+    value: () => undoLastConsolidationUI(),
+    enumerable: false,
+    configurable: true,
+  },
+  createMemoryItem: {
+    value: (payload = {}) => createMemoryItemUI(payload),
+    enumerable: false,
+    configurable: true,
+  },
+  setMemoryItemPinned: {
+    value: (tier, itemId, pinned = true) =>
+      setMemoryItemPinnedUI(tier, itemId, Boolean(pinned)),
+    enumerable: false,
+    configurable: true,
+  },
+  deleteMemoryItem: {
+    value: (tier, itemId) => deleteMemoryItemUI(tier, itemId),
+    enumerable: false,
+    configurable: true,
+  },
+  setMemoryPanelTab: {
+    value: (tabId) => setMemoryPanelTabUI(tabId),
+    enumerable: false,
+    configurable: true,
+  },
+});
 
 // 7. Bootstrap
 renderChatQuickPrompts();
 renderPresets();
+syncMemoryAddFormFields();
+setMemoryPanelTabUI('core');
 renderLabPhysicsDemoChips();
 renderLabMicroActionChips();
 renderLabDirectorPresetChips();
@@ -4880,6 +6303,7 @@ syncCameraButtons({
 });
 refreshDirectorReadout();
 hydrateMotionLabState();
+syncModelProfileButtons(uiState.selectedModelProfile, uiState.llmConfig);
 syncVoiceLangButtons('auto');
 syncAudioDriverButton(audioBus.getOutputDriver());
 syncAudioDynamicsControls();

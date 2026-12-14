@@ -60,9 +60,61 @@ VALID_FLAVORS = frozenset(
     }
 )
 VALID_LANGS = frozenset({"ja", "zh"})
-VALID_RAG_INJECT_MODES = frozenset({"trailing_system", "merge_system"})
+VALID_RAG_INJECT_MODES = frozenset({"trailing_system", "merge_system", "user_prefix"})
 VALID_MEMORY_BACKENDS = frozenset({"sqlite", "memory"})
+VALID_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
+GEMINI4_VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
+GEMINI36_FLASH_VALID_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high"})
+DEFAULT_MODEL_PROFILE = "deepseek"
+DEFAULT_MODEL_PROFILES: dict[str, dict[str, Any]] = {
+    "deepseek": {
+        "label": "DeepSeek",
+        "short_label": "DeepSeek",
+        "provider": "openai_compatible",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "api_key_envs": ["DEEPSEEK_API_KEY", "LLM_API_KEY"],
+        "temperature": 0.8,
+        "send_temperature": True,
+        "max_tokens": 2048,
+        "reasoning_effort": None,
+        "rag_inject_mode": "trailing_system",
+        "missing_api_key_hint": "DEEPSEEK_API_KEY",
+    },
+    "gemini_flash": {
+        "label": "Gemini 3.6 Flash (极速·微思考)",
+        "short_label": "3.6 Flash",
+        "provider": "openai_compatible",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-3.6-flash",
+        "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "temperature": 1.0,
+        "send_temperature": False,
+        "max_tokens": 4096,
+        "reasoning_effort": "minimal",
+        "rag_inject_mode": "user_prefix",
+        "missing_api_key_hint": "GEMINI_API_KEY",
+    },
+    "gemini_hydrogen": {
+        "label": "Gemini 4 Hydrogen (低思考·极速省费)",
+        "short_label": "4 Hydrogen",
+        "provider": "openai_compatible",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-4-hydrogen",
+        "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "temperature": 1.0,
+        "send_temperature": False,
+        "max_tokens": 4096,
+        "reasoning_effort": "low",
+        "rag_inject_mode": "user_prefix",
+        "missing_api_key_hint": "GEMINI_API_KEY",
+    },
+}
 DYNAMIC_CONTEXT_MERGE_HEADER = "\n\n--- [运行时动态记忆与原著参考] ---\n"
+DYNAMIC_CONTEXT_USER_PREFIX_HEADER = (
+    "--- [运行时动态记忆与原著参考（仅作背景参考，非用户原话）] ---\n"
+)
+DYNAMIC_CONTEXT_USER_MESSAGE_HEADER = "\n\n--- [用户本轮消息] ---\n"
 
 VALID_11_OUTFITS = frozenset(
     {
@@ -128,7 +180,16 @@ AUTONOMOUS_COOLDOWN_SECONDS = 600.0
 AUTONOMOUS_COOLDOWN_TURNS = 3
 
 PLACEHOLDER_API_KEYS = frozenset(
-    {"", "sk-your-api-key-here", "sk-xxx", "your-api-key-here", "CHANGE_ME"}
+    {
+        "",
+        "sk-your-api-key-here",
+        "sk-xxx",
+        "your-api-key-here",
+        "your-gemini-api-key-here",
+        "AIza-your-gemini-api-key-here",
+        "AIza-your-api-key-here",
+        "CHANGE_ME",
+    }
 )
 PLACEHOLDER_API_KEYS_LOWER = frozenset(k.lower() for k in PLACEHOLDER_API_KEYS)
 
@@ -170,7 +231,8 @@ USER_AGENT = "MeguminLive2DStudio/1.0"
 
 _SECRET_REDACT_RE = re.compile(
     r"(?:(?i:(?<![A-Za-z0-9_])Bearer\s+)|(?<![A-Za-z0-9_])sk-)[A-Za-z0-9._-]+"
-    r"|(?i:(?<![A-Za-z0-9_])(?:DEEPSEEK_API_KEY|LLM_API_KEY|OPENAI_API_KEY|api_key)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;&，。！？]+"
+    r"|(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{10,}"
+    r"|(?i:(?<![A-Za-z0-9_])(?:DEEPSEEK_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|LLM_API_KEY|OPENAI_API_KEY|api_key)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;&，。！？]+"
 )
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)
 _FENCE_MULTILINE_RE = re.compile(
@@ -373,6 +435,11 @@ class LLMRuntimeConfig:
     memory_db_path: str = os.path.abspath(
         os.path.join(STUDIO_DIR, "data", "memory.sqlite3")
     )
+    model_profile: str = DEFAULT_MODEL_PROFILE
+    reasoning_effort: str | None = None
+    send_temperature: bool = True
+    missing_api_key_hint: str = "DEEPSEEK_API_KEY"
+    available_models: tuple[dict[str, Any], ...] = ()
 
     def to_public_dict(
         self,
@@ -399,6 +466,8 @@ class LLMRuntimeConfig:
             "base_url": self.base_url,
             "endpoint": self.endpoint,
             "model": self.model,
+            "model_profile": self.model_profile,
+            "reasoning_effort": self.reasoning_effort,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "timeout_s": timeout_val,
@@ -413,6 +482,8 @@ class LLMRuntimeConfig:
             "subtitle_fade_delay_ms": self.subtitle_fade_delay_ms,
             "tts_error_hold_ms": self.tts_error_hold_ms,
             "api_key_configured": self.api_key_configured,
+            "missing_api_key_hint": self.missing_api_key_hint,
+            "available_models": [dict(m) for m in self.available_models],
             "persona_file": self.persona_file,
             "emotions": filtered_emotions,
             "director_config": resolved_director_config,
@@ -429,6 +500,8 @@ class ChatTurnResult:
     segments: list[dict[str, str]]
     latency_ms: int
     costume_action: dict[str, Any] | None = None
+    model_profile: str = DEFAULT_MODEL_PROFILE
+    reasoning_effort: str | None = None
 
     def to_response_dict(self, turn_count: int) -> dict[str, Any]:
         return {
@@ -437,6 +510,8 @@ class ChatTurnResult:
             "retried": self.retried,
             "provider": self.provider,
             "model": self.model,
+            "model_profile": self.model_profile,
+            "reasoning_effort": self.reasoning_effort,
             "segments": [dict(seg) for seg in self.segments],
             "turn_count": turn_count,
             "latency_ms": self.latency_ms,
@@ -646,12 +721,72 @@ def _resolve_studio_db_path(raw_path: Any, default: str = "data/memory.sqlite3")
     return os.path.abspath(os.path.join(STUDIO_DIR, cleaned))
 
 
+def _is_gemini4_model(model: Any) -> bool:
+    """Return True if model id refers to a Gemini 4 model (with or without 'models/' prefix)."""
+    if not isinstance(model, str):
+        return False
+    norm = model.strip().lower()
+    if norm.startswith("models/"):
+        norm = norm[len("models/"):]
+    return norm.startswith("gemini-4")
+
+
+def _is_gemini36_flash_model(model: Any) -> bool:
+    """Return True if model id refers to Gemini 3.6 Flash (with or without 'models/' prefix)."""
+    if not isinstance(model, str):
+        return False
+    norm = model.strip().lower()
+    if norm.startswith("models/"):
+        norm = norm[len("models/"):]
+    return norm.startswith("gemini-3.6-flash")
+
+
+def _default_reasoning_effort_fallback(model: Any) -> str | None:
+    if _is_gemini4_model(model):
+        return "low"
+    if _is_gemini36_flash_model(model):
+        return "minimal"
+    return None
+
+
+def _normalize_reasoning_effort(
+    raw_val: Any,
+    *,
+    model: str = "",
+    fallback: str | None = None,
+) -> str | None:
+    """Normalize optional reasoning_effort with model-family safety clamping."""
+    is_gemini4 = _is_gemini4_model(model)
+    is_gemini36_flash = _is_gemini36_flash_model(model)
+    if raw_val is None:
+        return fallback
+    if isinstance(raw_val, str):
+        norm = raw_val.strip().lower()
+        if not norm:
+            return fallback
+        if is_gemini4:
+            if norm == "minimal":
+                return "low"
+            if norm in GEMINI4_VALID_REASONING_EFFORTS:
+                return norm
+            return fallback
+        if is_gemini36_flash:
+            if norm in GEMINI36_FLASH_VALID_REASONING_EFFORTS:
+                return norm
+            return fallback
+        if norm in VALID_REASONING_EFFORTS:
+            return norm
+        return fallback
+    return fallback
+
+
 def load_runtime_config(
     config_path: str = DEFAULT_LLM_CONFIG_PATH,
     env_path: str | None = None,
     environ: Mapping[str, str] | None = None,
     *,
     env_file: str | None = None,
+    model_profile: str | None = None,
 ) -> LLMRuntimeConfig:
     """Build per-request runtime config with precedence: environ > .env > llm_config.json."""
     env_map = os.environ if environ is None else environ
@@ -697,20 +832,282 @@ def load_runtime_config(
             return v_dot.strip()
         return None
 
-    provider = (get_override("LLM_PROVIDER") or str(raw_cfg.get("provider", "openai_compatible"))).strip().lower()
-    base_url = (get_override("LLM_BASE_URL") or str(raw_cfg.get("base_url", "https://api.deepseek.com/v1"))).strip()
-    model = (get_override("LLM_MODEL") or str(raw_cfg.get("model", "deepseek-chat"))).strip()
+    # Merge built-in DEFAULT_MODEL_PROFILES with optional config/llm_config.json model_profiles.
+    # Preserve 100% backward compatibility when custom llm_config.json omits model_profiles:
+    # deepseek inherits top-level raw_cfg fields before applying model_profiles["deepseek"].
+    merged_profiles: dict[str, dict[str, Any]] = {
+        pid: dict(spec) for pid, spec in DEFAULT_MODEL_PROFILES.items()
+    }
+    if "deepseek" in merged_profiles:
+        for top_key in (
+            "provider",
+            "base_url",
+            "model",
+            "temperature",
+            "max_tokens",
+            "rag_inject_mode",
+        ):
+            if top_key in raw_cfg and raw_cfg[top_key] is not None:
+                merged_profiles["deepseek"][top_key] = raw_cfg[top_key]
 
-    temperature = _coerce_float(
-        get_override("LLM_TEMPERATURE") if get_override("LLM_TEMPERATURE") is not None else raw_cfg.get("temperature"),
-        0.8,
-        min_val=0.0,
-    )
-    max_tokens = _coerce_int(
-        get_override("LLM_MAX_TOKENS") if get_override("LLM_MAX_TOKENS") is not None else raw_cfg.get("max_tokens"),
-        2048,
-        min_val=1,
-    )
+    raw_profiles = raw_cfg.get("model_profiles")
+    if isinstance(raw_profiles, Mapping):
+        for raw_pid, raw_spec in raw_profiles.items():
+            if not isinstance(raw_pid, str) or not raw_pid.strip():
+                continue
+            if not isinstance(raw_spec, Mapping):
+                continue
+            pid = raw_pid.strip()
+            if pid in merged_profiles:
+                merged_profiles[pid].update(raw_spec)
+            else:
+                merged_profiles[pid] = dict(raw_spec)
+
+    raw_default_profile = get_override("LLM_MODEL_PROFILE")
+    if raw_default_profile is None:
+        cfg_default_profile = raw_cfg.get("default_model_profile")
+        raw_default_profile = (
+            cfg_default_profile
+            if isinstance(cfg_default_profile, str)
+            else DEFAULT_MODEL_PROFILE
+        )
+    default_profile_id = raw_default_profile.strip()
+    if default_profile_id not in merged_profiles:
+        default_profile_id = (
+            DEFAULT_MODEL_PROFILE
+            if DEFAULT_MODEL_PROFILE in merged_profiles
+            else next(iter(merged_profiles))
+        )
+
+    if model_profile is not None:
+        if not isinstance(model_profile, str):
+            raise ValueError(f"Unknown model_profile: {model_profile!r}")
+        req_profile = model_profile.strip()
+        if req_profile:
+            if req_profile not in merged_profiles:
+                raise ValueError(f"Unknown model_profile: {model_profile!r}")
+            selected_profile_id = req_profile
+        else:
+            selected_profile_id = default_profile_id
+    else:
+        selected_profile_id = default_profile_id
+
+    env_provider = get_override("LLM_PROVIDER")
+    env_base_url = get_override("LLM_BASE_URL")
+    env_model = get_override("LLM_MODEL")
+    env_gemini_base_url = get_override("LLM_GEMINI_BASE_URL")
+    env_gemini_model = get_override("LLM_GEMINI_MODEL")
+    env_gemini_effort = get_override("LLM_GEMINI_REASONING_EFFORT")
+    env_gemini_flash_model = get_override("LLM_GEMINI_FLASH_MODEL")
+    env_gemini_flash_effort = get_override("LLM_GEMINI_FLASH_REASONING_EFFORT")
+    env_temperature = get_override("LLM_TEMPERATURE")
+    env_max_tokens = get_override("LLM_MAX_TOKENS")
+    env_rag_inject_mode = get_override("LLM_RAG_INJECT_MODE")
+
+    resolved_profiles: dict[str, dict[str, Any]] = {}
+    available_models_list: list[dict[str, Any]] = []
+
+    for pid, spec in merged_profiles.items():
+        is_selected = pid == selected_profile_id
+
+        p_provider = (
+            env_provider
+            or str(spec.get("provider") or raw_cfg.get("provider", "openai_compatible"))
+        ).strip().lower()
+
+        if pid == "deepseek":
+            p_base_url = (
+                env_base_url
+                or str(spec.get("base_url") or "https://api.deepseek.com/v1")
+            ).strip()
+            p_model = (
+                env_model
+                or str(spec.get("model") or "deepseek-chat")
+            ).strip()
+        elif pid == "gemini_flash":
+            p_base_url = (
+                env_gemini_base_url
+                or str(
+                    spec.get("base_url")
+                    or "https://generativelanguage.googleapis.com/v1beta/openai"
+                )
+            ).strip()
+            p_model = (
+                env_gemini_flash_model
+                or str(spec.get("model") or "gemini-3.6-flash")
+            ).strip()
+        elif pid == "gemini_hydrogen":
+            p_base_url = (
+                env_gemini_base_url
+                or str(
+                    spec.get("base_url")
+                    or "https://generativelanguage.googleapis.com/v1beta/openai"
+                )
+            ).strip()
+            p_model = (
+                env_gemini_model
+                or str(spec.get("model") or "gemini-4-hydrogen")
+            ).strip()
+        else:
+            p_base_url = str(
+                spec.get("base_url")
+                or raw_cfg.get("base_url", "https://api.deepseek.com/v1")
+            ).strip()
+            p_model = str(
+                spec.get("model") or raw_cfg.get("model", "deepseek-chat")
+            ).strip()
+
+        effort_fallback = _default_reasoning_effort_fallback(p_model)
+        base_effort = _normalize_reasoning_effort(
+            spec.get("reasoning_effort"),
+            model=p_model,
+            fallback=effort_fallback,
+        )
+        if pid == "gemini_hydrogen" and env_gemini_effort is not None:
+            p_reasoning_effort = _normalize_reasoning_effort(
+                env_gemini_effort,
+                model=p_model,
+                fallback=base_effort or effort_fallback,
+            )
+        elif pid == "gemini_flash" and env_gemini_flash_effort is not None:
+            p_reasoning_effort = _normalize_reasoning_effort(
+                env_gemini_flash_effort,
+                model=p_model,
+                fallback=base_effort or effort_fallback,
+            )
+        else:
+            p_reasoning_effort = base_effort
+
+        p_send_temperature = _coerce_bool(spec.get("send_temperature"), default=True)
+        p_temperature = _coerce_float(
+            spec.get("temperature"),
+            0.8,
+            min_val=0.0,
+        )
+        if is_selected and env_temperature is not None:
+            p_temperature = _coerce_float(
+                env_temperature,
+                p_temperature,
+                min_val=0.0,
+            )
+
+        p_max_tokens = _coerce_int(
+            spec.get("max_tokens"),
+            2048,
+            min_val=1,
+        )
+        if is_selected and env_max_tokens is not None:
+            p_max_tokens = _coerce_int(
+                env_max_tokens,
+                p_max_tokens,
+                min_val=1,
+            )
+
+        raw_spec_inject = spec.get("rag_inject_mode")
+        spec_inject_norm = (
+            raw_spec_inject.strip().lower()
+            if isinstance(raw_spec_inject, str)
+            else "trailing_system"
+        )
+        p_rag_inject_mode = (
+            spec_inject_norm
+            if spec_inject_norm in VALID_RAG_INJECT_MODES
+            else "trailing_system"
+        )
+        if is_selected and env_rag_inject_mode is not None:
+            override_inject_norm = env_rag_inject_mode.strip().lower()
+            if override_inject_norm in VALID_RAG_INJECT_MODES:
+                p_rag_inject_mode = override_inject_norm
+
+        # Key isolation & precedence per profile:
+        # check all env_map keys in profile's api_key_envs order first,
+        # then all dotenv keys in api_key_envs order.
+        raw_key_envs = spec.get("api_key_envs")
+        if isinstance(raw_key_envs, (list, tuple)):
+            key_envs = tuple(
+                k.strip() for k in raw_key_envs if isinstance(k, str) and k.strip()
+            )
+        else:
+            key_envs = ()
+        if not key_envs:
+            if pid.startswith("gemini"):
+                key_envs = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+            else:
+                key_envs = ("DEEPSEEK_API_KEY", "LLM_API_KEY")
+
+        p_api_key = ""
+        for env_name in key_envs:
+            candidate = env_map.get(env_name, "")
+            if isinstance(candidate, str) and _is_valid_api_key(candidate):
+                p_api_key = candidate.strip()
+                break
+        if not p_api_key:
+            for env_name in key_envs:
+                candidate = dotenv.get(env_name, "")
+                if isinstance(candidate, str) and _is_valid_api_key(candidate):
+                    p_api_key = candidate.strip()
+                    break
+
+        raw_hint = spec.get("missing_api_key_hint")
+        p_missing_hint = (
+            raw_hint.strip()
+            if isinstance(raw_hint, str) and raw_hint.strip()
+            else (key_envs[0] if key_envs else "DEEPSEEK_API_KEY")
+        )
+        raw_label = spec.get("label")
+        p_label = (
+            raw_label.strip()
+            if isinstance(raw_label, str) and raw_label.strip()
+            else pid
+        )
+        raw_short_label = spec.get("short_label")
+        p_short_label = (
+            raw_short_label.strip()
+            if isinstance(raw_short_label, str) and raw_short_label.strip()
+            else p_label
+        )
+
+        resolved_profiles[pid] = {
+            "provider": p_provider,
+            "base_url": p_base_url,
+            "model": p_model,
+            "temperature": p_temperature,
+            "send_temperature": p_send_temperature,
+            "max_tokens": p_max_tokens,
+            "reasoning_effort": p_reasoning_effort,
+            "rag_inject_mode": p_rag_inject_mode,
+            "api_key": p_api_key,
+            "api_key_configured": bool(p_api_key),
+            "missing_api_key_hint": p_missing_hint,
+        }
+        available_models_list.append(
+            {
+                "id": pid,
+                "label": p_label,
+                "short_label": p_short_label,
+                "provider": p_provider,
+                "model": p_model,
+                "base_url": p_base_url,
+                "reasoning_effort": p_reasoning_effort,
+                "rag_inject_mode": p_rag_inject_mode,
+                "max_tokens": p_max_tokens,
+                "api_key_configured": bool(p_api_key),
+                "missing_api_key_hint": p_missing_hint,
+            }
+        )
+
+    selected = resolved_profiles[selected_profile_id]
+    provider = selected["provider"]
+    base_url = selected["base_url"]
+    model = selected["model"]
+    temperature = selected["temperature"]
+    send_temperature = selected["send_temperature"]
+    max_tokens = selected["max_tokens"]
+    reasoning_effort = selected["reasoning_effort"]
+    rag_inject_mode = selected["rag_inject_mode"]
+    api_key = selected["api_key"]
+    missing_api_key_hint = selected["missing_api_key_hint"]
+
     timeout_s = _coerce_float(
         get_override("LLM_TIMEOUT_S") if get_override("LLM_TIMEOUT_S") is not None else raw_cfg.get("timeout_s"),
         30.0,
@@ -749,16 +1146,6 @@ def load_runtime_config(
         raw_rag_enabled if raw_rag_enabled is not None else raw_cfg.get("rag_enabled"),
         default=True,
     )
-    raw_inject_val = get_override("LLM_RAG_INJECT_MODE")
-    if raw_inject_val is None:
-        cfg_inject = raw_cfg.get("rag_inject_mode")
-        raw_inject_val = cfg_inject if isinstance(cfg_inject, str) else "trailing_system"
-    raw_inject_mode = raw_inject_val.strip().lower()
-    rag_inject_mode = (
-        raw_inject_mode
-        if raw_inject_mode in VALID_RAG_INJECT_MODES
-        else "trailing_system"
-    )
     rag_token_budget = _coerce_int(
         get_override("LLM_RAG_TOKEN_BUDGET")
         if get_override("LLM_RAG_TOKEN_BUDGET") is not None
@@ -792,18 +1179,6 @@ def load_runtime_config(
             if isinstance(v, str) and v.strip():
                 error_messages[k] = v.strip()
 
-    # Key precedence: environ[DEEPSEEK_API_KEY] > environ[LLM_API_KEY] > dotenv[DEEPSEEK_API_KEY] > dotenv[LLM_API_KEY]
-    api_key = ""
-    for candidate in (
-        env_map.get("DEEPSEEK_API_KEY", ""),
-        env_map.get("LLM_API_KEY", ""),
-        dotenv.get("DEEPSEEK_API_KEY", ""),
-        dotenv.get("LLM_API_KEY", ""),
-    ):
-        if isinstance(candidate, str) and _is_valid_api_key(candidate):
-            api_key = candidate.strip()
-            break
-
     try:
         endpoint = normalize_chat_completions_url(base_url)
     except ValueError:
@@ -832,6 +1207,11 @@ def load_runtime_config(
         rag_token_budget=rag_token_budget,
         memory_backend=memory_backend,
         memory_db_path=memory_db_path,
+        model_profile=selected_profile_id,
+        reasoning_effort=reasoning_effort,
+        send_temperature=send_temperature,
+        missing_api_key_hint=missing_api_key_hint,
+        available_models=tuple(available_models_list),
     )
 
 
@@ -3151,11 +3531,22 @@ class StatelessLLMClient:
         """Close all idle sockets held by this client's connection pool."""
         self._pool.close_all()
 
-    def get_runtime_config(self) -> LLMRuntimeConfig:
-        return load_runtime_config(config_path=self.config_path)
+    def get_runtime_config(
+        self, model_profile: str | None = None
+    ) -> LLMRuntimeConfig:
+        return load_runtime_config(
+            config_path=self.config_path,
+            model_profile=model_profile,
+        )
 
-    def get_public_config(self) -> dict[str, Any]:
-        cfg = self.get_runtime_config()
+    def get_public_config(
+        self, model_profile: str | None = None
+    ) -> dict[str, Any]:
+        cfg = (
+            self.get_runtime_config()
+            if model_profile is None
+            else self.get_runtime_config(model_profile=model_profile)
+        )
         raw_emotion_map = load_emotion_map(self.emotion_map_path)
         return cfg.to_public_dict(
             emotions=raw_emotion_map,
@@ -3198,6 +3589,18 @@ class StatelessLLMClient:
                 *history_msgs,
                 {"role": "user", "content": user_message},
             ]
+        if dyn_ctx and inject_mode == "user_prefix":
+            wrapped_user = (
+                DYNAMIC_CONTEXT_USER_PREFIX_HEADER
+                + dyn_ctx
+                + DYNAMIC_CONTEXT_USER_MESSAGE_HEADER
+                + user_message
+            )
+            return [
+                {"role": "system", "content": effective_persona},
+                *history_msgs,
+                {"role": "user", "content": wrapped_user},
+            ]
         base_messages: list[dict[str, str]] = [
             {"role": "system", "content": effective_persona},
             *history_msgs,
@@ -3206,6 +3609,32 @@ class StatelessLLMClient:
             base_messages.append({"role": "system", "content": dyn_ctx})
         base_messages.append({"role": "user", "content": user_message})
         return base_messages
+
+    @staticmethod
+    def _build_openai_request_payload(
+        messages: Sequence[Mapping[str, str]],
+        cfg: LLMRuntimeConfig,
+        *,
+        stream: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": cfg.model,
+            "messages": list(messages),
+        }
+        if getattr(cfg, "send_temperature", True):
+            payload["temperature"] = cfg.temperature
+        payload["max_tokens"] = cfg.max_tokens
+        payload["response_format"] = {"type": "json_object"}
+        effort = _normalize_reasoning_effort(
+            getattr(cfg, "reasoning_effort", None),
+            model=cfg.model,
+            fallback=_default_reasoning_effort_fallback(cfg.model),
+        )
+        if effort:
+            payload["reasoning_effort"] = effort
+        if stream:
+            payload["stream"] = True
+        return payload
 
     @staticmethod
     def _build_fallback_segment(
@@ -3233,11 +3662,26 @@ class StatelessLLMClient:
                 detail=f"Unsupported LLM provider: {cfg.provider!r}",
             )
         if not cfg.api_key_configured:
+            key_hint = (
+                (getattr(cfg, "missing_api_key_hint", None) or "DEEPSEEK_API_KEY").strip()
+                or "DEEPSEEK_API_KEY"
+            )
+            base_missing_msg = cfg.error_messages.get(
+                "missing_api_key", DEFAULT_ERROR_MESSAGES["missing_api_key"]
+            )
+            if key_hint == "DEEPSEEK_API_KEY":
+                missing_msg = base_missing_msg
+            elif "DEEPSEEK_API_KEY" in base_missing_msg:
+                missing_msg = base_missing_msg.replace("DEEPSEEK_API_KEY", key_hint)
+            elif key_hint in base_missing_msg:
+                missing_msg = base_missing_msg
+            else:
+                missing_msg = f"{base_missing_msg}（未配置 {key_hint}）"
             raise LLMClientError(
                 error_code="MISSING_API_KEY",
-                message=cfg.error_messages["missing_api_key"],
+                message=missing_msg,
                 status_code=503,
-                detail="DEEPSEEK_API_KEY is not configured for provider=openai_compatible",
+                detail=f"{key_hint} is not configured for provider=openai_compatible",
             )
         try:
             return normalize_chat_completions_url(cfg.base_url)
@@ -3360,10 +3804,16 @@ class StatelessLLMClient:
         dynamic_context: str = "",
         costume_state: Mapping[str, Any] | None = None,
         costume_ledger: Mapping[str, Any] | None = None,
+        model_profile: str | None = None,
     ) -> ChatTurnResult:
         """Execute one chat turn and return validated segments or safe fallback."""
         t0 = time.monotonic()
-        cfg = config if config is not None else self.get_runtime_config()
+        if config is not None:
+            cfg = config
+        elif model_profile is not None:
+            cfg = self.get_runtime_config(model_profile=model_profile)
+        else:
+            cfg = self.get_runtime_config()
 
         if cfg.provider == "mock":
             segments, costume_action = generate_mock_costume_turn(
@@ -3382,6 +3832,8 @@ class StatelessLLMClient:
                 segments=segments,
                 latency_ms=elapsed_ms,
                 costume_action=costume_action,
+                model_profile=cfg.model_profile,
+                reasoning_effort=cfg.reasoning_effort,
             )
 
         endpoint = self._validate_openai_preflight(cfg)
@@ -3393,13 +3845,9 @@ class StatelessLLMClient:
             dynamic_context=dynamic_context,
         )
 
-        payload: dict[str, Any] = {
-            "model": cfg.model,
-            "messages": base_messages,
-            "temperature": cfg.temperature,
-            "max_tokens": cfg.max_tokens,
-            "response_format": {"type": "json_object"},
-        }
+        payload = self._build_openai_request_payload(
+            base_messages, cfg, stream=False
+        )
 
         # Attempt 1
         raw_text_1 = self._call_openai_compatible(endpoint, payload, cfg)
@@ -3420,6 +3868,8 @@ class StatelessLLMClient:
                 segments=segments_1,
                 latency_ms=elapsed_ms,
                 costume_action=costume_action_1,
+                model_profile=cfg.model_profile,
+                reasoning_effort=cfg.reasoning_effort,
             )
 
         # Attempt 2 (at most 1 correction retry on HTTP 200 valid outer JSON with empty choices / invalid segments)
@@ -3429,7 +3879,9 @@ class StatelessLLMClient:
             {"role": "assistant", "content": assistant_prev},
             {"role": "user", "content": build_retry_correction_prompt(cfg.max_segments)},
         ]
-        retry_payload = dict(payload, messages=retry_messages)
+        retry_payload = self._build_openai_request_payload(
+            retry_messages, cfg, stream=False
+        )
         raw_text_2 = self._call_openai_compatible(endpoint, retry_payload, cfg)
         segments_2, _ = parse_and_validate_segments(
             raw_text_2, max_segments=cfg.max_segments
@@ -3448,6 +3900,8 @@ class StatelessLLMClient:
                 segments=segments_2,
                 latency_ms=elapsed_ms,
                 costume_action=costume_action_2,
+                model_profile=cfg.model_profile,
+                reasoning_effort=cfg.reasoning_effort,
             )
 
         # Double failure -> safe plain-text fallback (never stored in MemoryStore)
@@ -3462,6 +3916,8 @@ class StatelessLLMClient:
             segments=[fallback_seg],
             latency_ms=elapsed_ms,
             costume_action=None,
+            model_profile=cfg.model_profile,
+            reasoning_effort=cfg.reasoning_effort,
         )
 
     def chat_stream(
@@ -3476,6 +3932,7 @@ class StatelessLLMClient:
         client_conn: Any = None,
         costume_state: Mapping[str, Any] | None = None,
         costume_ledger: Mapping[str, Any] | None = None,
+        model_profile: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream validated segments incrementally as `segment` events followed by terminal `done`.
 
@@ -3484,7 +3941,12 @@ class StatelessLLMClient:
         the upstream socket without returning it to the connection pool.
         """
         t0 = time.monotonic()
-        cfg = config if config is not None else self.get_runtime_config()
+        if config is not None:
+            cfg = config
+        elif model_profile is not None:
+            cfg = self.get_runtime_config(model_profile=model_profile)
+        else:
+            cfg = self.get_runtime_config()
 
         def _is_aborted() -> bool:
             return bool(abort_check is not None and abort_check())
@@ -3513,6 +3975,8 @@ class StatelessLLMClient:
                 "retried": False,
                 "provider": "mock",
                 "model": "mock-megumin",
+                "model_profile": cfg.model_profile,
+                "reasoning_effort": cfg.reasoning_effort,
                 "segments": [dict(seg) for seg in segments],
                 "costume_action": costume_action,
                 "latency_ms": elapsed_ms,
@@ -3527,14 +3991,9 @@ class StatelessLLMClient:
             persona_text=persona_text,
             dynamic_context=dynamic_context,
         )
-        base_payload: dict[str, Any] = {
-            "model": cfg.model,
-            "messages": base_messages,
-            "temperature": cfg.temperature,
-            "max_tokens": cfg.max_tokens,
-            "response_format": {"type": "json_object"},
-        }
-        stream_payload = dict(base_payload, stream=True)
+        stream_payload = self._build_openai_request_payload(
+            base_messages, cfg, stream=True
+        )
         body_bytes = json.dumps(stream_payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -3792,6 +4251,8 @@ class StatelessLLMClient:
                 "retried": False,
                 "provider": cfg.provider,
                 "model": cfg.model,
+                "model_profile": cfg.model_profile,
+                "reasoning_effort": cfg.reasoning_effort,
                 "segments": parser.segments,
                 "costume_action": parser.costume_action,
                 "latency_ms": elapsed_ms,
@@ -3806,7 +4267,9 @@ class StatelessLLMClient:
             {"role": "assistant", "content": assistant_prev},
             {"role": "user", "content": build_retry_correction_prompt(cfg.max_segments)},
         ]
-        retry_payload = dict(base_payload, messages=retry_messages)
+        retry_payload = self._build_openai_request_payload(
+            retry_messages, cfg, stream=False
+        )
         raw_text_2 = self._call_openai_compatible(endpoint, retry_payload, cfg)
         if _is_aborted():
             return
@@ -3832,6 +4295,8 @@ class StatelessLLMClient:
                 "retried": True,
                 "provider": cfg.provider,
                 "model": cfg.model,
+                "model_profile": cfg.model_profile,
+                "reasoning_effort": cfg.reasoning_effort,
                 "segments": [dict(seg) for seg in segments_2],
                 "costume_action": costume_action_2,
                 "latency_ms": elapsed_ms,
@@ -3848,6 +4313,8 @@ class StatelessLLMClient:
             "retried": True,
             "provider": cfg.provider,
             "model": cfg.model,
+            "model_profile": cfg.model_profile,
+            "reasoning_effort": cfg.reasoning_effort,
             "segments": [fallback_seg],
             "costume_action": None,
             "latency_ms": elapsed_ms,
