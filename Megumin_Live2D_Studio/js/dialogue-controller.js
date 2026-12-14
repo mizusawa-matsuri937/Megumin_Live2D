@@ -266,6 +266,12 @@ export function normalizeVoiceLangMode(mode) {
   return VALID_VOICE_LANG_MODES.has(key) ? key : 'auto';
 }
 
+export function normalizeModelProfile(profileId) {
+  if (typeof profileId !== 'string') return null;
+  const trimmed = profileId.trim();
+  return trimmed || null;
+}
+
 export function normalizeSegmentLang(rawLang) {
   return typeof rawLang === 'string' && rawLang.trim().toLowerCase() === 'zh' ? 'zh' : 'ja';
 }
@@ -567,9 +573,10 @@ export class DialogueController {
     fetchImpl = null,
     subtitleFadeDelayMs = 3500,
     ttsErrorHoldMs = 1800,
-    maxHistoryTurns = 10,
+    maxHistoryTurns = 25,
     exprOnlyMode = false,
     voiceLangMode = 'auto',
+    modelProfile = null,
     dynamicAudioEnabled = true,
     masterVolume = 1.0,
   } = {}) {
@@ -621,10 +628,11 @@ export class DialogueController {
       : 1800;
     this.maxHistoryTurns = Number.isFinite(Number(maxHistoryTurns))
       ? Number(maxHistoryTurns)
-      : 10;
+      : 25;
 
     this._exprOnlyMode = Boolean(exprOnlyMode);
     this._voiceLangMode = normalizeVoiceLangMode(voiceLangMode);
+    this._modelProfile = normalizeModelProfile(modelProfile);
     this._dynamicAudioEnabled = Boolean(dynamicAudioEnabled);
     this._dynamicAudioExplicit = false;
     const rawVol =
@@ -638,6 +646,7 @@ export class DialogueController {
     this._history = [];
     this._config = null;
     this._memoryProfile = null;
+    this._ltmState = null;
   }
 
   get fetchImpl() {
@@ -1045,6 +1054,20 @@ export class DialogueController {
     return this._voiceLangMode;
   }
 
+  getModelProfile() {
+    return this._modelProfile;
+  }
+
+  setModelProfile(profileId) {
+    const nextProfile = normalizeModelProfile(profileId);
+    if (nextProfile === this._modelProfile) {
+      return this._modelProfile;
+    }
+    this._modelProfile = nextProfile;
+    this._emitState();
+    return this._modelProfile;
+  }
+
   hydrateHistory(turnsOrResp) {
     const rawTurns = Array.isArray(turnsOrResp)
       ? turnsOrResp
@@ -1079,6 +1102,7 @@ export class DialogueController {
       lastError: this.lastError,
       prefetchReady: this.prefetchReady,
       voiceLangMode: this._voiceLangMode,
+      modelProfile: this._modelProfile,
     };
   }
 
@@ -1129,6 +1153,10 @@ export class DialogueController {
             }
           : null;
       body.costume_state = { outfit, slots };
+    }
+    const modelProfile = normalizeModelProfile(this._modelProfile);
+    if (modelProfile) {
+      body.model_profile = modelProfile;
     }
     return body;
   }
@@ -1381,6 +1409,84 @@ export class DialogueController {
     this._emitState();
   }
 
+  _cacheLtmFromPayload(data) {
+    if (data && typeof data === 'object' && data.ltm && typeof data.ltm === 'object') {
+      this._ltmState = data.ltm;
+      if (this._memoryProfile && typeof this._memoryProfile === 'object') {
+        this._memoryProfile = { ...this._memoryProfile, ltm: data.ltm };
+      }
+    }
+  }
+
+  getCachedLongTermMemoryState() {
+    if (this._ltmState && typeof this._ltmState === 'object') {
+      return this._ltmState;
+    }
+    if (this._memoryProfile && typeof this._memoryProfile.ltm === 'object') {
+      return this._memoryProfile.ltm;
+    }
+    return null;
+  }
+
+  async _fetchMemoryJson(url, options = {}, timeoutMs = 25000) {
+    const fetchFn = this._getFetch();
+    const useTimeout =
+      Number.isFinite(Number(timeoutMs)) &&
+      Number(timeoutMs) > 0 &&
+      typeof setTimeout === 'function' &&
+      typeof clearTimeout === 'function';
+    const ctrl = useTimeout ? makeAbortController() : null;
+    let timerId = null;
+    let timedOut = false;
+    if (ctrl) {
+      timerId = safeSetTimeout(() => {
+        timedOut = true;
+        try {
+          ctrl.abort();
+        } catch {}
+      }, Number(timeoutMs));
+    }
+    try {
+      const reqInit = { ...options };
+      if (ctrl && ctrl.signal && !reqInit.signal) {
+        reqInit.signal = ctrl.signal;
+      }
+      const resp = await fetchFn(url, reqInit);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        return {
+          ...(data && typeof data === 'object' ? data : {}),
+          ok: false,
+          status: resp.status,
+          error_code: (data && data.error_code) || `HTTP_${resp.status}`,
+          error: (data && (data.error || data.detail)) || `HTTP ${resp.status}`,
+        };
+      }
+      this._cacheLtmFromPayload(data);
+      return {
+        ...(data && typeof data === 'object' ? data : {}),
+        ok: true,
+      };
+    } catch (err) {
+      if (timedOut || (err && err.name === 'AbortError')) {
+        return {
+          ok: false,
+          error_code: 'REQUEST_TIMEOUT',
+          error: '长期记忆请求超时，请稍后刷新查看状态',
+        };
+      }
+      return {
+        ok: false,
+        error_code: 'NETWORK_ERROR',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (timerId !== null) {
+        safeClearTimeout(timerId);
+      }
+    }
+  }
+
   async fetchMemoryProfile() {
     try {
       const fetchFn = this._getFetch();
@@ -1397,6 +1503,7 @@ export class DialogueController {
         };
       }
       this._memoryProfile = data;
+      this._ltmState = data && typeof data.ltm === 'object' ? data.ltm : null;
       if (typeof this.onMemoryProfileChange === 'function') {
         this.onMemoryProfileChange(data);
       }
@@ -1407,6 +1514,84 @@ export class DialogueController {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  async consolidateMemory(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const rawMode =
+      typeof safeOpts.mode === 'string' ? safeOpts.mode.trim().toLowerCase() : 'sync';
+    const mode = rawMode === 'async' ? 'async' : 'sync';
+    const reqTimeout = Number(safeOpts.timeoutMs);
+    const timeoutMs =
+      Number.isFinite(reqTimeout) && reqTimeout > 0
+        ? reqTimeout
+        : (mode === 'sync' ? 115000 : 25000);
+    return await this._fetchMemoryJson(
+      '/api/memory/consolidate',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      },
+      timeoutMs,
+    );
+  }
+
+  async undoMemoryConsolidation() {
+    return await this._fetchMemoryJson(
+      '/api/memory/undo',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+      25000,
+    );
+  }
+
+  async createMemoryItem(payload = {}) {
+    const src = payload && typeof payload === 'object' ? { ...payload } : {};
+    src.pinned = src.pinned ?? true;
+    return await this._fetchMemoryJson(
+      '/api/memory/item',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(src),
+      },
+      25000,
+    );
+  }
+
+  async setMemoryItemPinned(tier, itemId, pinned = true) {
+    const cleanTier = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+    const cleanId = typeof itemId === 'string' ? itemId.trim() : String(itemId ?? '').trim();
+    return await this._fetchMemoryJson(
+      '/api/memory/item/pin',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tier: cleanTier,
+          item_id: cleanId,
+          pinned: Boolean(pinned),
+        }),
+      },
+      20000,
+    );
+  }
+
+  async deleteMemoryItem(tier, itemId) {
+    const cleanTier = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+    const cleanId = typeof itemId === 'string' ? itemId.trim() : String(itemId ?? '').trim();
+    const url = `/api/memory/item?tier=${encodeURIComponent(cleanTier)}&id=${encodeURIComponent(cleanId)}`;
+    return await this._fetchMemoryJson(
+      url,
+      {
+        method: 'DELETE',
+      },
+      20000,
+    );
   }
 
   async clearHistory(scope = 'session') {
@@ -1458,6 +1643,7 @@ export class DialogueController {
       }
       if (targetScope === 'all') {
         this._memoryProfile = null;
+        this._ltmState = null;
       }
       return {
         ...data,
@@ -1466,6 +1652,8 @@ export class DialogueController {
         cleared_turns: Number(data.cleared_turns) || 0,
         cleared_facts: Number(data.cleared_facts) || 0,
         cleared_scores: Number(data.cleared_scores) || 0,
+        cleared_ltm:
+          typeof data.cleared_ltm === 'boolean' ? data.cleared_ltm : targetScope === 'all',
         turn_count: Number(data.turn_count) || 0,
       };
     } catch (err) {

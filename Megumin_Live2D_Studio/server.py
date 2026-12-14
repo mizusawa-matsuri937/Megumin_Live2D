@@ -10,6 +10,7 @@ import argparse
 import atexit
 import copy
 import http.client
+import importlib
 import json
 import os
 import select
@@ -31,6 +32,7 @@ if STUDIO_DIR not in sys.path:
 
 import memory_store
 from llm_client import (
+    DEFAULT_MODEL_PROFILE,
     DEFAULT_STANDARD_SLOTS_PY,
     LLMClientError,
     StatelessLLMClient,
@@ -52,6 +54,17 @@ try:
     from rag_retriever import MeguminRagRetriever
 except ImportError:
     MeguminRagRetriever = None  # type: ignore[assignment]
+
+try:
+    _MEMORY_CONSOLIDATOR_MOD = importlib.import_module("memory_consolidator")
+    LongTermMemoryConsolidator = getattr(
+        _MEMORY_CONSOLIDATOR_MOD,
+        "LongTermMemoryConsolidator",
+        getattr(_MEMORY_CONSOLIDATOR_MOD, "MemoryConsolidator", None),
+    )
+except ImportError:
+    _MEMORY_CONSOLIDATOR_MOD = None
+    LongTermMemoryConsolidator = None
 
 WORKSPACE_DIR = os.path.dirname(STUDIO_DIR)
 PLAYGROUND_DIR = os.path.join(WORKSPACE_DIR, "Megumin_Live_Playground")
@@ -573,6 +586,8 @@ def fetch_health(port, timeout=2.5):
 
 _WORKER_STRIPPED_ENV_KEYS = (
     "DEEPSEEK_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
     "LLM_API_KEY",
     "OPENAI_API_KEY",
     "LLM_ENV_FILE",
@@ -932,10 +947,59 @@ KNOWN_PROXY_POST_ROUTES = frozenset(
     }
 )
 
-DEFAULT_MEMORY_STORE = MemoryStore(max_turns=10)
+DEFAULT_MEMORY_STORE = MemoryStore(max_turns=25)
 DEFAULT_CHAT_LOCK = threading.Lock()
 DEFAULT_LLM_CLIENT = StatelessLLMClient()
 DEFAULT_CHAT_STATE = {"epoch": 0, "memory_clear_epoch": 0}
+
+
+def _sync_store_max_turns(store, max_history_turns):
+    """Sync MemoryStore._max_turns on hot config changes without touching memory_store.py."""
+    try:
+        target = int(max_history_turns)
+    except (TypeError, ValueError):
+        return
+    if target <= 0:
+        return
+    if hasattr(store, "_max_turns") and getattr(store, "_max_turns", None) != target:
+        store_lock = getattr(store, "_lock", None)
+        if store_lock is not None and type(store_lock).__name__ in ("lock", "RLock"):
+            with store_lock:
+                store._max_turns = target
+        else:
+            store._max_turns = target
+
+
+def _build_disabled_ltm_payload():
+    """Return normalized fallback LTM payload when consolidator is unavailable or disabled."""
+    return {
+        "enabled": False,
+        "architecture_mode": "l0_l2",
+        "degraded": False,
+        "core_profile": [],
+        "core_token_estimate": 0,
+        "core_token_budget": 450,
+        "open_loops_token_budget": 200,
+        "episodic_recall_top_k": 5,
+        "episodic_token_budget": 550,
+        "open_loops": [],
+        "episodic_memories": [],
+        "status": {
+            "state": "disabled",
+            "pending_turns": 0,
+            "last_consolidated_turn_id": 0,
+            "consolidate_every_n_turns": 30,
+            "consolidate_idle_seconds": 1800,
+            "last_consolidated_at": None,
+            "last_run_id": None,
+            "last_service_tier": "",
+            "tier_fallback_used": False,
+            "last_error": "",
+            "memory_epoch": 0,
+        },
+        "can_undo": False,
+        "last_snapshot_id": None,
+    }
 
 
 def _new_costume_ledger():
@@ -1043,6 +1107,12 @@ def _build_costume_dynamic_context(
     return "\n".join(lines)
 
 
+def _is_legacy_model_profile_type_error(exc: TypeError) -> bool:
+    """Return True only when TypeError indicates a legacy stub lacking model_profile arg."""
+    msg = str(exc)
+    return "model_profile" in msg or "positional argument" in msg
+
+
 class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -1058,6 +1128,22 @@ class StudioHTTPServer(ThreadingHTTPServer):
                 db_path=cfg.memory_db_path,
                 max_turns=cfg.max_history_turns,
             )
+        self.memory_consolidator = None
+        if LongTermMemoryConsolidator is not None:
+            try:
+                self.memory_consolidator = LongTermMemoryConsolidator(
+                    cfg.memory_db_path,
+                    memory_backend=cfg.memory_backend,
+                    config_path=self.llm_client.config_path,
+                    store=self.memory_store,
+                )
+            except Exception as exc:
+                print(
+                    f"[Studio] Warning: LongTermMemoryConsolidator init failed "
+                    f"({redact_secrets(str(exc), extra_secret=cfg.api_key)}).",
+                    flush=True,
+                )
+                self.memory_consolidator = None
         self.rag_retriever = None
         if MeguminRagRetriever is not None:
             try:
@@ -1103,6 +1189,12 @@ class StudioHTTPServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         try:
             self.wait_for_extractions(timeout=2.0)
+        except Exception:
+            pass
+        try:
+            consolidator = getattr(self, "memory_consolidator", None)
+            if consolidator is not None and hasattr(consolidator, "close"):
+                consolidator.close()
         except Exception:
             pass
         try:
@@ -1204,6 +1296,26 @@ class StudioHandler(BaseHTTPRequestHandler):
         if type(ret).__module__.startswith("unittest.mock"):
             return None
         return ret if callable(getattr(ret, "retrieve", None)) else None
+
+    def _get_memory_consolidator(self):
+        srv = getattr(self, "server", None)
+        if srv is None or type(srv).__module__.startswith("unittest.mock"):
+            return None
+        cons = getattr(srv, "memory_consolidator", None)
+        if cons is None or type(cons).__module__.startswith("unittest.mock"):
+            return None
+        return cons if callable(getattr(cons, "build_turn_memory_context", None)) else None
+
+    def _wait_for_extractions(self, timeout=1.0):
+        srv = getattr(self, "server", None)
+        if srv is None or type(srv).__module__.startswith("unittest.mock"):
+            return True
+        if isinstance(srv, StudioHTTPServer):
+            return srv.wait_for_extractions(timeout=timeout)
+        wait_fn = getattr(srv, "wait_for_extractions", None)
+        if callable(wait_fn):
+            return wait_fn(timeout=timeout)
+        return True
 
     def _has_instance_chat_epoch(self):
         srv = getattr(self, "server", None)
@@ -1512,6 +1624,72 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
             return
 
+        if path == "/api/memory/item":
+            qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            tier_vals = qs.get("tier") or []
+            id_vals = qs.get("id")
+            item_id_vals = qs.get("item_id")
+            raw_id_vals = id_vals if id_vals is not None else (item_id_vals or [])
+
+            if len(tier_vals) != 1 or len(raw_id_vals) != 1:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error_code": "INVALID_REQUEST",
+                        "error": "必须提供唯一的 tier 与 id 查询参数。",
+                        "detail": "Query params tier and id (or item_id) are required",
+                    },
+                )
+                return
+
+            tier = tier_vals[0].strip().lower()
+            item_id = raw_id_vals[0].strip()
+            if tier not in ("core", "loop", "episodic") or not item_id:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error_code": "INVALID_REQUEST",
+                        "error": "无效的 tier 或 id 参数。",
+                        "detail": "Valid tier (core|loop|episodic) and non-empty id required",
+                    },
+                )
+                return
+
+            consolidator = self._get_memory_consolidator()
+            if consolidator is None:
+                self._send_json(
+                    404,
+                    {
+                        "ok": False,
+                        "error_code": "NOT_FOUND",
+                        "error": "未找到对应的长期记忆条目。",
+                        "detail": "Long-term memory consolidator unavailable",
+                    },
+                )
+                return
+
+            try:
+                status_code, body = consolidator.delete_item(
+                    tier,
+                    item_id,
+                    store=self._get_memory_store(),
+                )
+                if status_code >= 400 and isinstance(body, dict) and "error" not in body:
+                    body = dict(body)
+                    body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+                self._send_json(status_code, body)
+            except Exception as e:
+                self._send_json(
+                    500,
+                    {
+                        "ok": False,
+                        "error": f"failed to delete memory item: {self._redact_error(e)}",
+                    },
+                )
+            return
+
         if path == "/api/chat/history":
             qs = urllib.parse.parse_qs(query, keep_blank_values=True)
             scope_vals = qs.get("scope")
@@ -1536,13 +1714,23 @@ class StudioHandler(BaseHTTPRequestHandler):
 
             effective_scope = "all" if raw_scope == "all" else "session"
             store = self._get_memory_store()
+            consolidator = self._get_memory_consolidator()
             lock = self._get_chat_lock()
             with lock:
                 self._bump_chat_epoch()
                 if effective_scope == "all":
                     self._bump_memory_clear_epoch()
                 _reset_costume_ledger(self._get_costume_ledger())
-                clear_res = store.clear_by_scope(effective_scope)
+                clear_res = dict(store.clear_by_scope(effective_scope))
+                cleared_ltm = False
+                if consolidator is not None and callable(
+                    getattr(consolidator, "clear_by_scope", None)
+                ):
+                    ltm_res = consolidator.clear_by_scope(effective_scope)
+                    cleared_ltm = bool(
+                        isinstance(ltm_res, dict) and ltm_res.get("cleared_ltm")
+                    )
+                clear_res["cleared_ltm"] = cleared_ltm
             self._send_json(200, clear_res)
             return
 
@@ -1675,9 +1863,50 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/llm/config":
+            qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            profile_vals = qs.get("model_profile")
+            req_model_profile = None
+            if profile_vals is not None:
+                if len(profile_vals) != 1:
+                    self._send_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error_code": "INVALID_REQUEST",
+                            "error": "无效的 model_profile 参数。",
+                            "emotion": "neutral",
+                        },
+                        head_only=head_only,
+                    )
+                    return
+                cleaned_profile = profile_vals[0].strip()
+                if cleaned_profile:
+                    req_model_profile = cleaned_profile
             try:
-                cfg_public = self._get_llm_client().get_public_config()
+                client = self._get_llm_client()
+                if req_model_profile is None:
+                    cfg_public = client.get_public_config()
+                else:
+                    try:
+                        cfg_public = client.get_public_config(
+                            model_profile=req_model_profile
+                        )
+                    except TypeError as exc:
+                        if not _is_legacy_model_profile_type_error(exc):
+                            raise
+                        cfg_public = client.get_public_config()
                 self._send_json(200, cfg_public, head_only=head_only)
+            except ValueError as e:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error_code": "INVALID_REQUEST",
+                        "error": f"无效的 model_profile：{redact_secrets(str(e))}",
+                        "emotion": "neutral",
+                    },
+                    head_only=head_only,
+                )
             except Exception as e:
                 self._send_json(
                     500,
@@ -1688,12 +1917,32 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/memory/profile":
             try:
-                srv = getattr(self, "server", None)
-                if isinstance(srv, StudioHTTPServer):
-                    srv.wait_for_extractions(timeout=0.2)
+                self._wait_for_extractions(timeout=0.2)
                 store = self._get_memory_store()
+                try:
+                    cfg = self._get_llm_client().get_runtime_config()
+                    if getattr(cfg, "max_history_turns", 0) > 0:
+                        _sync_store_max_turns(store, cfg.max_history_turns)
+                except Exception:
+                    pass
                 snapshot = store.get_profile_snapshot()
-                self._send_json(200, snapshot.to_dict(), head_only=head_only)
+                payload = snapshot.to_dict()
+                consolidator = self._get_memory_consolidator()
+                if consolidator is not None and callable(
+                    getattr(consolidator, "get_public_ltm_payload", None)
+                ):
+                    try:
+                        payload["ltm"] = consolidator.get_public_ltm_payload(store=store)
+                    except Exception as ltm_exc:
+                        print(
+                            f"[Studio] Warning: get_public_ltm_payload failed: "
+                            f"{self._redact_error(ltm_exc)}",
+                            flush=True,
+                        )
+                        payload["ltm"] = _build_disabled_ltm_payload()
+                else:
+                    payload["ltm"] = _build_disabled_ltm_payload()
+                self._send_json(200, payload, head_only=head_only)
             except Exception as e:
                 self._send_json(
                     500,
@@ -1714,7 +1963,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             lock = self._get_chat_lock()
             cfg = self._get_llm_client().get_runtime_config()
             with lock:
-                turns = store.get_history()
+                if getattr(cfg, "max_history_turns", 0) > 0:
+                    _sync_store_max_turns(store, cfg.max_history_turns)
+                all_turns = store.get_history()
+                turns = (
+                    all_turns[-cfg.max_history_turns :]
+                    if getattr(cfg, "max_history_turns", 0) > 0
+                    else all_turns
+                )
             self._send_json(
                 200,
                 {
@@ -2018,37 +2274,96 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if len(user_msg) > MAX_CHAT_MESSAGE_CHARS:
             user_msg = user_msg[:MAX_CHAT_MESSAGE_CHARS]
+        raw_model_profile = req_obj.get("model_profile")
+        if raw_model_profile is None:
+            model_profile = None
+        elif isinstance(raw_model_profile, str):
+            cleaned_mp = raw_model_profile.strip()
+            model_profile = cleaned_mp if cleaned_mp else None
+        else:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "字段 model_profile 必须为字符串。",
+                    "emotion": "neutral",
+                },
+            )
+            return None
         has_costume_state = "costume_state" in req_obj
         costume_state = normalize_costume_state_py(req_obj.get("costume_state"))
-        return user_msg, costume_state, has_costume_state
+        return user_msg, costume_state, has_costume_state, model_profile
 
     def _prepare_chat_turn_context(
         self,
         user_msg,
         costume_state=None,
         has_costume_state=False,
+        model_profile=None,
     ):
         store = self._get_memory_store()
+        consolidator = self._get_memory_consolidator()
         lock = self._get_chat_lock()
         client = self._get_llm_client()
         retriever = self._get_rag_retriever()
-        cfg = client.get_runtime_config()
+        if model_profile:
+            try:
+                cfg = client.get_runtime_config(model_profile=model_profile)
+            except TypeError as exc:
+                if not _is_legacy_model_profile_type_error(exc):
+                    raise
+                cfg = client.get_runtime_config()
+        else:
+            cfg = client.get_runtime_config()
         norm_costume_state = normalize_costume_state_py(costume_state)
 
         with lock:
+            if getattr(cfg, "max_history_turns", 0) > 0:
+                _sync_store_max_turns(store, cfg.max_history_turns)
             req_epoch = self._bump_chat_epoch()
             req_clear_epoch = self._get_memory_clear_epoch()
             req_clear_gen = store.get_clear_generation()
+            req_ltm_epoch = (
+                int(consolidator.get_memory_epoch())
+                if consolidator is not None
+                and callable(getattr(consolidator, "get_memory_epoch", None))
+                else 0
+            )
             context_messages = store.get_context_messages(cfg.max_history_turns)
-            recent_turns = store.get_history()
+            all_turns = store.get_history()
+            recent_turns = (
+                all_turns[-cfg.max_history_turns :]
+                if getattr(cfg, "max_history_turns", 0) > 0
+                else all_turns
+            )
             if hasattr(store, "get_default_voice_lang"):
                 default_voice_lang = store.get_default_voice_lang()
             else:
                 default_voice_lang = store.get_profile_snapshot().default_voice_lang
-            l1_context = store.get_long_term_context(
-                token_budget=350,
-                current_user_msg=user_msg,
-            )
+            l1_context = ""
+            used_consolidator = False
+            if consolidator is not None:
+                try:
+                    built_ctx = consolidator.build_turn_memory_context(
+                        user_msg,
+                        recent_turns=recent_turns,
+                        store=store,
+                    )
+                    if isinstance(built_ctx, str):
+                        l1_context = built_ctx
+                        used_consolidator = True
+                except Exception as exc:
+                    print(
+                        f"[Studio] LTM context build error (degraded to L0 store): "
+                        f"{redact_secrets(str(exc), extra_secret=cfg.api_key)}",
+                        flush=True,
+                    )
+            if not used_consolidator:
+                l1_context = store.get_long_term_context(
+                    token_budget=350,
+                    current_user_msg=user_msg,
+                )
             ledger_snap = copy.deepcopy(self._get_costume_ledger())
 
         clean_msg = user_msg.replace("[MOCK_REFUSE_ONCE]", "").strip()
@@ -2194,6 +2509,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             req_epoch,
             req_clear_epoch,
             req_clear_gen,
+            req_ltm_epoch,
             context_messages,
             dynamic_context,
             prev_segments,
@@ -2305,6 +2621,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         prev_segments,
         req_clear_epoch,
         req_clear_gen,
+        req_ltm_epoch=0,
     ):
         turn_rec = store.append_turn(
             user_msg,
@@ -2312,11 +2629,30 @@ class StudioHandler(BaseHTTPRequestHandler):
             max_turns=cfg.max_history_turns,
         )
         turn_id = int(turn_rec["turn_index"])
+        turn_created_at = float(turn_rec.get("timestamp") or time.time())
         segments_copy = [dict(seg) for seg in segments]
         prev_segments_copy = [dict(seg) for seg in prev_segments]
         api_key_snapshot = cfg.api_key
+        model_profile_snapshot = (
+            str(getattr(cfg, "model_profile", DEFAULT_MODEL_PROFILE) or DEFAULT_MODEL_PROFILE)
+        )
+        consolidator = self._get_memory_consolidator()
+        assistant_zh = " ".join(
+            str(seg.get("zh") or "").strip()
+            for seg in segments_copy
+            if isinstance(seg, dict) and str(seg.get("zh") or "").strip()
+        )
+        dominant_emotion = next(
+            (
+                str(seg.get("emotion") or "neutral").strip() or "neutral"
+                for seg in segments_copy
+                if isinstance(seg, dict) and str(seg.get("emotion") or "").strip()
+            ),
+            "neutral",
+        )
 
         def _bg_extract() -> None:
+            should_schedule_ltm = False
             try:
                 updates = memory_store.extract_memory_updates(
                     user_msg,
@@ -2324,6 +2660,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     prev_segments_copy,
                     source_turn_id=turn_id,
                 )
+                if req_clear_epoch != self._get_memory_clear_epoch():
+                    return
                 has_updates = bool(
                     isinstance(updates, dict)
                     and (
@@ -2331,15 +2669,29 @@ class StudioHandler(BaseHTTPRequestHandler):
                         or updates.get("explosion_scores")
                     )
                 )
-                if not has_updates:
-                    return
-                if req_clear_epoch != self._get_memory_clear_epoch():
-                    return
-                store.apply_extracted_updates(
-                    updates,
-                    expected_clear_gen=req_clear_gen,
-                    source_turn_id=turn_id,
-                )
+                if has_updates:
+                    store.apply_extracted_updates(
+                        updates,
+                        expected_clear_gen=req_clear_gen,
+                        source_turn_id=turn_id,
+                    )
+                if (
+                    consolidator is not None
+                    and req_clear_epoch == self._get_memory_clear_epoch()
+                    and callable(getattr(consolidator, "enqueue_turn_archive", None))
+                ):
+                    arch_res = consolidator.enqueue_turn_archive(
+                        source_turn_index=turn_id,
+                        model_profile=model_profile_snapshot,
+                        user_text=user_msg,
+                        assistant_zh=assistant_zh,
+                        dominant_emotion=dominant_emotion,
+                        created_at=turn_created_at,
+                        expected_ltm_epoch=req_ltm_epoch,
+                        auto_schedule=False,
+                    )
+                    if isinstance(arch_res, dict) and arch_res.get("ok"):
+                        should_schedule_ltm = True
             except Exception as exc:
                 print(
                     f"[Studio] Background memory extraction error: "
@@ -2348,6 +2700,29 @@ class StudioHandler(BaseHTTPRequestHandler):
                 )
             finally:
                 self._release_extraction_slot()
+
+            # Trigger slow async L1/L2 work strictly AFTER releasing the fast extraction slot
+            if (
+                should_schedule_ltm
+                and consolidator is not None
+                and req_clear_epoch == self._get_memory_clear_epoch()
+            ):
+                try:
+                    trigger_fn = getattr(consolidator, "maybe_trigger_after_turn", None)
+                    if not callable(trigger_fn):
+                        trigger_fn = getattr(consolidator, "schedule_post_turn_work", None)
+                    if callable(trigger_fn):
+                        trigger_fn(
+                            user_text=user_msg,
+                            assistant_zh=assistant_zh,
+                            store=store,
+                        )
+                except Exception as exc:
+                    print(
+                        f"[Studio] Background LTM schedule error: "
+                        f"{redact_secrets(str(exc), extra_secret=api_key_snapshot)}",
+                        flush=True,
+                    )
 
         bg_thread = threading.Thread(
             target=_bg_extract,
@@ -2360,25 +2735,39 @@ class StudioHandler(BaseHTTPRequestHandler):
         parsed = self._parse_chat_request_body()
         if parsed is None:
             return
-        user_msg, costume_state, has_costume_state = parsed
+        user_msg, costume_state, has_costume_state, model_profile = parsed
 
-        (
-            store,
-            lock,
-            client,
-            cfg,
-            req_epoch,
-            req_clear_epoch,
-            req_clear_gen,
-            context_messages,
-            dynamic_context,
-            prev_segments,
-            costume_turn_meta,
-        ) = self._prepare_chat_turn_context(
-            user_msg,
-            costume_state=costume_state,
-            has_costume_state=has_costume_state,
-        )
+        try:
+            (
+                store,
+                lock,
+                client,
+                cfg,
+                req_epoch,
+                req_clear_epoch,
+                req_clear_gen,
+                req_ltm_epoch,
+                context_messages,
+                dynamic_context,
+                prev_segments,
+                costume_turn_meta,
+            ) = self._prepare_chat_turn_context(
+                user_msg,
+                costume_state=costume_state,
+                has_costume_state=has_costume_state,
+                model_profile=model_profile,
+            )
+        except ValueError as e:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": f"无效的 model_profile：{redact_secrets(str(e))}",
+                    "emotion": "neutral",
+                },
+            )
+            return
 
         try:
             result = client.chat(
@@ -2460,6 +2849,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             prev_segments,
                             req_clear_epoch,
                             req_clear_gen,
+                            req_ltm_epoch=req_ltm_epoch,
                         )
                         slot_handed_off = True
                 finally:
@@ -2476,25 +2866,39 @@ class StudioHandler(BaseHTTPRequestHandler):
         parsed = self._parse_chat_request_body()
         if parsed is None:
             return
-        user_msg, costume_state, has_costume_state = parsed
+        user_msg, costume_state, has_costume_state, model_profile = parsed
 
-        (
-            store,
-            lock,
-            client,
-            cfg,
-            req_epoch,
-            req_clear_epoch,
-            req_clear_gen,
-            context_messages,
-            dynamic_context,
-            prev_segments,
-            costume_turn_meta,
-        ) = self._prepare_chat_turn_context(
-            user_msg,
-            costume_state=costume_state,
-            has_costume_state=has_costume_state,
-        )
+        try:
+            (
+                store,
+                lock,
+                client,
+                cfg,
+                req_epoch,
+                req_clear_epoch,
+                req_clear_gen,
+                req_ltm_epoch,
+                context_messages,
+                dynamic_context,
+                prev_segments,
+                costume_turn_meta,
+            ) = self._prepare_chat_turn_context(
+                user_msg,
+                costume_state=costume_state,
+                has_costume_state=has_costume_state,
+                model_profile=model_profile,
+            )
+        except ValueError as e:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": f"无效的 model_profile：{redact_secrets(str(e))}",
+                    "emotion": "neutral",
+                },
+            )
+            return
 
         cli_conn = getattr(self, "connection", None)
         _try_set_tcp_nodelay(cli_conn)
@@ -2655,6 +3059,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "retried": bool(done_event.get("retried", False)),
                 "provider": done_event.get("provider", cfg.provider),
                 "model": done_event.get("model", cfg.model),
+                "model_profile": done_event.get(
+                    "model_profile",
+                    getattr(cfg, "model_profile", DEFAULT_MODEL_PROFILE),
+                ),
+                "reasoning_effort": done_event.get(
+                    "reasoning_effort",
+                    getattr(cfg, "reasoning_effort", None),
+                ),
                 "segments": done_segments,
                 "turn_count": reported_turn_count,
                 "latency_ms": int(done_event.get("latency_ms", 0)),
@@ -2678,11 +3090,349 @@ class StudioHandler(BaseHTTPRequestHandler):
                         prev_segments,
                         req_clear_epoch,
                         req_clear_gen,
+                        req_ltm_epoch=req_ltm_epoch,
                     )
                     slot_handed_off = True
             finally:
                 if not slot_handed_off:
                     self._release_extraction_slot()
+
+    def _read_json_post_body(self, *, allow_empty=False):
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "无效的 Content-Length 请求头。",
+                },
+            )
+            return False, None
+
+        if length < 0:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "无效的 Content-Length 请求头。",
+                },
+            )
+            return False, None
+
+        if length > MAX_CHAT_BODY_BYTES:
+            self._send_json(
+                413,
+                {
+                    "ok": False,
+                    "error_code": "PAYLOAD_TOO_LARGE",
+                    "error": "请求体超过最大允许长度（64KB）。",
+                },
+            )
+            return False, None
+
+        try:
+            body = self.rfile.read(length) if length > 0 else b""
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError):
+            return False, None
+
+        if len(body) > MAX_CHAT_BODY_BYTES:
+            self._send_json(
+                413,
+                {
+                    "ok": False,
+                    "error_code": "PAYLOAD_TOO_LARGE",
+                    "error": "请求体超过最大允许长度（64KB）。",
+                },
+            )
+            return False, None
+
+        if not body or not body.strip():
+            if allow_empty:
+                return True, {}
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "请求体不能为空，必须提供合法 JSON 对象。",
+                },
+            )
+            return False, None
+
+        try:
+            req_obj = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "请求体不是合法的 JSON。",
+                },
+            )
+            return False, None
+
+        if not isinstance(req_obj, dict):
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "请求体必须为 JSON 对象。",
+                },
+            )
+            return False, None
+        return True, req_obj
+
+    def _handle_memory_item_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        consolidator = self._get_memory_consolidator()
+        if consolidator is None:
+            val_fn = (
+                getattr(_MEMORY_CONSOLIDATOR_MOD, "validate_and_prepare_manual_item", None)
+                if _MEMORY_CONSOLIDATOR_MOD is not None
+                else None
+            )
+            if callable(val_fn):
+                st_code, body = val_fn(req_obj)
+                if st_code != 200:
+                    if isinstance(body, dict) and "error" not in body:
+                        body = dict(body)
+                        body["error"] = body.get("detail") or body.get("error_code") or "invalid request"
+                    self._send_json(st_code, body)
+                    return
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "LTM_UNAVAILABLE",
+                    "error": "长期记忆模块未就绪。",
+                    "detail": "Long-term memory consolidator unavailable",
+                },
+            )
+            return
+        try:
+            status_code, body = consolidator.upsert_manual_item(
+                req_obj,
+                store=self._get_memory_store(),
+            )
+            if status_code >= 400 and isinstance(body, dict) and "error" not in body:
+                body = dict(body)
+                body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            self._send_json(status_code, body)
+        except Exception as e:
+            self._send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": f"failed to upsert memory item: {self._redact_error(e)}",
+                },
+            )
+
+    def _handle_memory_consolidate_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=True)
+        if not ok:
+            return
+        raw_mode = req_obj.get("mode", "sync")
+        if raw_mode is None:
+            mode = "sync"
+        elif isinstance(raw_mode, str):
+            norm_mode = raw_mode.strip().lower()
+            if norm_mode == "":
+                mode = "sync"
+            elif norm_mode in ("sync", "async"):
+                mode = norm_mode
+            else:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error_code": "INVALID_REQUEST",
+                        "error": "无效的 mode 参数，仅支持 sync 或 async。",
+                    },
+                )
+                return
+        else:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "字段 mode 必须为字符串（sync 或 async）。",
+                },
+            )
+            return
+
+        # Wait outside chat_lock so just-completed chat turns finish fast local archive first
+        self._wait_for_extractions(timeout=1.0)
+
+        consolidator = self._get_memory_consolidator()
+        if consolidator is None:
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "triggered": False,
+                    "reason": "disabled",
+                    "status": "disabled",
+                    "run_id": None,
+                    "effective_tier": "",
+                    "tier_fallback_used": False,
+                    "ltm": _build_disabled_ltm_payload(),
+                },
+            )
+            return
+
+        conn = getattr(self, "connection", None)
+        prev_timeout = getattr(self, "timeout", 15.0)
+        if conn is not None and hasattr(conn, "settimeout"):
+            try:
+                if hasattr(conn, "gettimeout"):
+                    prev_timeout = conn.gettimeout()
+                conn.settimeout(120.0)
+            except OSError:
+                pass
+        try:
+            res = consolidator.consolidate_now(
+                mode=mode,
+                trigger_reason="manual",
+                store=self._get_memory_store(),
+            )
+            self._send_json(200, res)
+        except Exception as e:
+            self._send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": f"failed to consolidate memory: {self._redact_error(e)}",
+                },
+            )
+        finally:
+            if conn is not None and hasattr(conn, "settimeout"):
+                try:
+                    conn.settimeout(prev_timeout)
+                except OSError:
+                    pass
+
+    def _handle_memory_undo_post(self):
+        ok, _req_obj = self._read_json_post_body(allow_empty=True)
+        if not ok:
+            return
+        consolidator = self._get_memory_consolidator()
+        if consolidator is None:
+            self._send_json(
+                409,
+                {
+                    "ok": False,
+                    "error_code": "NO_SNAPSHOT_TO_UNDO",
+                    "error": "当前没有可撤销的整理快照。",
+                    "detail": "No active consolidation snapshot to undo",
+                },
+            )
+            return
+        try:
+            status_code, body = consolidator.undo_last_consolidation(
+                store=self._get_memory_store(),
+            )
+            if status_code >= 400 and isinstance(body, dict) and "error" not in body:
+                body = dict(body)
+                body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            self._send_json(status_code, body)
+        except Exception as e:
+            self._send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": f"failed to undo consolidation: {self._redact_error(e)}",
+                },
+            )
+
+    def _handle_memory_item_pin_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        tier = req_obj.get("tier")
+        item_id = (
+            req_obj.get("item_id")
+            if req_obj.get("item_id") is not None
+            else req_obj.get("id")
+        )
+        if "pinned" not in req_obj:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "缺少必需字段 pinned。",
+                    "detail": "Missing required pinned boolean",
+                },
+            )
+            return
+        pinned_raw = req_obj.get("pinned")
+
+        consolidator = self._get_memory_consolidator()
+        if consolidator is None:
+            norm_tier = str(tier or "").strip().lower()
+            norm_id = str(item_id or "").strip()
+            parse_fn = (
+                getattr(_MEMORY_CONSOLIDATOR_MOD, "_parse_pinned_flag", None)
+                if _MEMORY_CONSOLIDATOR_MOD is not None
+                else None
+            )
+            valid_pin = True
+            if callable(parse_fn):
+                try:
+                    parse_fn(pinned_raw, default=None)
+                except ValueError:
+                    valid_pin = False
+            elif not isinstance(pinned_raw, bool):
+                valid_pin = False
+            if norm_tier not in ("core", "loop", "episodic") or not norm_id or not valid_pin:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error_code": "INVALID_REQUEST",
+                        "error": "无效的置顶请求参数。",
+                        "detail": "Valid tier (core|loop|episodic), item_id, and pinned boolean required",
+                    },
+                )
+                return
+            self._send_json(
+                404,
+                {
+                    "ok": False,
+                    "error_code": "NOT_FOUND",
+                    "error": "未找到对应的长期记忆条目。",
+                    "detail": "Long-term memory consolidator unavailable",
+                },
+            )
+            return
+        try:
+            status_code, body = consolidator.set_item_pinned(
+                tier,
+                item_id,
+                pinned_raw,
+                store=self._get_memory_store(),
+            )
+            if status_code >= 400 and isinstance(body, dict) and "error" not in body:
+                body = dict(body)
+                body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            self._send_json(status_code, body)
+        except Exception as e:
+            self._send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": f"failed to update memory pin: {self._redact_error(e)}",
+                },
+            )
 
     def do_POST(self):
         path, _ = _split_request_target(self.path)
@@ -2696,6 +3446,22 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/stream":
             self._handle_chat_stream_post()
+            return
+
+        if path == "/api/memory/item":
+            self._handle_memory_item_post()
+            return
+
+        if path == "/api/memory/consolidate":
+            self._handle_memory_consolidate_post()
+            return
+
+        if path == "/api/memory/undo":
+            self._handle_memory_undo_post()
+            return
+
+        if path == "/api/memory/item/pin":
+            self._handle_memory_item_pin_post()
             return
 
         if path not in KNOWN_PROXY_POST_ROUTES:
