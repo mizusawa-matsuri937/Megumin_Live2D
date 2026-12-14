@@ -230,8 +230,8 @@
             data-model-profile="deepseek"
             class="active"
             aria-pressed="true"
-            title="DeepSeek (deepseek-chat) · 默认稳定对话模型 · 需在 Megumin_Live2D_Studio/.env 配置 DEEPSEEK_API_KEY"
-          ><span class="model-key-dot" id="dotModelDeepSeek" aria-hidden="true"></span><span class="model-btn-label">DeepSeek</span></button>
+            title="DeepSeek V4.1 Flash (deepseek-flash) · 非思考极速档 (reasoning_effort=none) · 需在 Megumin_Live2D_Studio/.env 配置 DEEPSEEK_API_KEY"
+          ><span class="model-key-dot" id="dotModelDeepSeek" aria-hidden="true"></span><span class="model-btn-label">V4.1 Flash</span></button>
           <button
             type="button"
             id="btnModelGeminiFlash"
@@ -2125,8 +2125,9 @@ function renderHydratedHistory(turns) {
 }
 
 function updateTurnBadge(count) {
-  const n = Math.max(0, Number(count) || 0);
-  $('chatTurnBadge').textContent = `${n}/${uiState.maxHistoryTurns} 轮`;
+  const maxTurns = Math.max(1, Number(uiState.maxHistoryTurns) || 25);
+  const n = Math.min(Math.max(0, Number(count) || 0), maxTurns);
+  $('chatTurnBadge').textContent = `${n}/${maxTurns} 轮`;
 }
 
 // Strict XSS-safe Long-Term Memory Profile renderer (createElement + textContent ONLY)
@@ -2553,6 +2554,14 @@ function renderMemoryLtmStatusRow(ltm) {
     if (st.last_error) {
       rowEl.title = String(st.last_error);
     }
+  } else if (st.state === 'rejected_schema') {
+    rowEl.classList.add('is-warn');
+    parts.push('格式校验拦截');
+    if (st.last_error) {
+      rowEl.title = String(st.last_error);
+    }
+  } else if (st.state === 'aborted_epoch') {
+    parts.push('因记忆变更已放弃');
   }
   rowEl.textContent = parts.join(' · ');
 }
@@ -2979,10 +2988,10 @@ function resolveSelectedModelEntry(cfg, profileId = uiState.selectedModelProfile
   }
   return {
     id: typeof cfg.model_profile === 'string' && cfg.model_profile.trim() ? cfg.model_profile.trim() : 'deepseek',
-    label: String(cfg.model || 'deepseek-chat'),
-    short_label: String(cfg.model || 'deepseek-chat'),
+    label: String(cfg.model || 'deepseek-flash'),
+    short_label: String(cfg.model || 'deepseek-flash'),
     provider: String(cfg.provider || 'openai_compatible'),
-    model: String(cfg.model || 'deepseek-chat'),
+    model: String(cfg.model || 'deepseek-flash'),
     base_url: String(cfg.base_url || ''),
     reasoning_effort: cfg.reasoning_effort ?? null,
     api_key_configured: Boolean(cfg.api_key_configured),
@@ -3024,7 +3033,7 @@ function updateLlmStatusPill(cfg, errMsg) {
     return;
   }
 
-  const model = String(entry.model || cfg.model || 'deepseek-chat');
+  const model = String(entry.model || cfg.model || 'deepseek-flash');
   const baseUrl = String(entry.base_url || cfg.base_url || '');
   const effort =
     typeof entry.reasoning_effort === 'string' && entry.reasoning_effort.trim()
@@ -3250,16 +3259,18 @@ function syncModelProfileButtons(profileId = uiState.selectedModelProfile, cfg =
       const defaultModelById =
         id === 'gemini_flash'
           ? 'gemini-3.6-flash'
-          : (id === 'gemini_hydrogen' ? 'gemini-4-hydrogen' : 'deepseek-chat');
+          : (id === 'gemini_hydrogen' ? 'gemini-4-hydrogen' : 'deepseek-flash');
       const modelName = entry?.model || defaultModelById;
       btn.title = `${displayLabel} (${modelName}) · 当前为 Mock 离线模式（不调用外部 API）`;
     } else if (entry) {
       const keyHint =
         entry.missing_api_key_hint || (id.startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY');
       const effortSuffix =
-        entry.reasoning_effort === 'minimal'
-          ? '（极速近零思考）'
-          : (entry.reasoning_effort === 'low' ? '（最低思考开销）' : '');
+        entry.reasoning_effort === 'none'
+          ? '（非思考极速直出）'
+          : (entry.reasoning_effort === 'minimal'
+            ? '（极速近零思考）'
+            : (entry.reasoning_effort === 'low' ? '（最低思考开销）' : ''));
       const effortPart = entry.reasoning_effort
         ? `思考档位: reasoning_effort=${entry.reasoning_effort}${effortSuffix}`
         : '标准直出（无额外思考开销）';
@@ -3435,8 +3446,16 @@ async function triggerMemoryConsolidationUI(opts = {}) {
       showToast('后台睡眠整理进行中，请稍候');
     } else if (reason === 'skipped_no_gemini_key') {
       showToast('未配置 GEMINI_API_KEY，当前使用 L0 实时记忆');
+    } else if (reason === 'degraded') {
+      showToast('模型服务暂时不可用或网络波动，已保留现有记忆，稍后可重试');
+    } else if (reason === 'rejected_schema') {
+      showToast('本次整理结果未通过安全格式校验，已自动拦截并保留原记忆');
+    } else if (reason === 'aborted_epoch') {
+      showToast('整理期间记忆发生手动变更或清空，已自动放弃过期结果');
+    } else if (reason === 'disabled') {
+      showToast('智能长期记忆未启用，当前仅使用 L0 实时规则');
     } else {
-      showToast(res.triggered ? '✨ 记忆整理已触发' : `记忆整理状态: ${reason || '完成'}`);
+      showToast(res.triggered ? '✨ 记忆整理已触发' : '记忆整理未执行，已保留现有记忆');
     }
     return res;
   } finally {

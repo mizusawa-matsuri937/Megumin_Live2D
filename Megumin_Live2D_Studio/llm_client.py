@@ -62,22 +62,23 @@ VALID_FLAVORS = frozenset(
 VALID_LANGS = frozenset({"ja", "zh"})
 VALID_RAG_INJECT_MODES = frozenset({"trailing_system", "merge_system", "user_prefix"})
 VALID_MEMORY_BACKENDS = frozenset({"sqlite", "memory"})
-VALID_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
+VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+DEEPSEEK_FLASH_VALID_REASONING_EFFORTS = frozenset({"none", "low", "high", "max"})
 GEMINI4_VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 GEMINI36_FLASH_VALID_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_MODEL_PROFILE = "deepseek"
 DEFAULT_MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "deepseek": {
-        "label": "DeepSeek",
-        "short_label": "DeepSeek",
+        "label": "DeepSeek V4.1 Flash (极速·非思考)",
+        "short_label": "V4.1 Flash",
         "provider": "openai_compatible",
         "base_url": "https://api.deepseek.com/v1",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "api_key_envs": ["DEEPSEEK_API_KEY", "LLM_API_KEY"],
         "temperature": 0.8,
         "send_temperature": True,
         "max_tokens": 2048,
-        "reasoning_effort": None,
+        "reasoning_effort": "none",
         "rag_inject_mode": "trailing_system",
         "missing_api_key_hint": "DEEPSEEK_API_KEY",
     },
@@ -741,11 +742,25 @@ def _is_gemini36_flash_model(model: Any) -> bool:
     return norm.startswith("gemini-3.6-flash")
 
 
+def _is_deepseek_flash_model(model: Any) -> bool:
+    """Return True if model id refers to DeepSeek V4/V4.1 Flash family."""
+    if not isinstance(model, str):
+        return False
+    norm = model.strip().lower()
+    if norm.startswith("models/"):
+        norm = norm[len("models/"):]
+    return norm in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash") or norm.startswith(
+        ("deepseek-flash-", "deepseek-v4-flash-", "deepseek-v4.1-flash-")
+    )
+
+
 def _default_reasoning_effort_fallback(model: Any) -> str | None:
     if _is_gemini4_model(model):
         return "low"
     if _is_gemini36_flash_model(model):
         return "minimal"
+    if _is_deepseek_flash_model(model):
+        return "none"
     return None
 
 
@@ -758,6 +773,7 @@ def _normalize_reasoning_effort(
     """Normalize optional reasoning_effort with model-family safety clamping."""
     is_gemini4 = _is_gemini4_model(model)
     is_gemini36_flash = _is_gemini36_flash_model(model)
+    is_deepseek_flash = _is_deepseek_flash_model(model)
     if raw_val is None:
         return fallback
     if isinstance(raw_val, str):
@@ -772,6 +788,14 @@ def _normalize_reasoning_effort(
             return fallback
         if is_gemini36_flash:
             if norm in GEMINI36_FLASH_VALID_REASONING_EFFORTS:
+                return norm
+            return fallback
+        if is_deepseek_flash:
+            if norm == "minimal":
+                return "low"
+            if norm in ("medium", "xhigh"):
+                return "high"
+            if norm in DEEPSEEK_FLASH_VALID_REASONING_EFFORTS:
                 return norm
             return fallback
         if norm in VALID_REASONING_EFFORTS:
@@ -895,6 +919,7 @@ def load_runtime_config(
     env_provider = get_override("LLM_PROVIDER")
     env_base_url = get_override("LLM_BASE_URL")
     env_model = get_override("LLM_MODEL")
+    env_deepseek_effort = get_override("LLM_DEEPSEEK_REASONING_EFFORT")
     env_gemini_base_url = get_override("LLM_GEMINI_BASE_URL")
     env_gemini_model = get_override("LLM_GEMINI_MODEL")
     env_gemini_effort = get_override("LLM_GEMINI_REASONING_EFFORT")
@@ -922,7 +947,7 @@ def load_runtime_config(
             ).strip()
             p_model = (
                 env_model
-                or str(spec.get("model") or "deepseek-chat")
+                or str(spec.get("model") or "deepseek-flash")
             ).strip()
         elif pid == "gemini_flash":
             p_base_url = (
@@ -954,16 +979,30 @@ def load_runtime_config(
                 or raw_cfg.get("base_url", "https://api.deepseek.com/v1")
             ).strip()
             p_model = str(
-                spec.get("model") or raw_cfg.get("model", "deepseek-chat")
+                spec.get("model") or raw_cfg.get("model", "deepseek-flash")
             ).strip()
 
         effort_fallback = _default_reasoning_effort_fallback(p_model)
+        raw_spec_effort = spec.get("reasoning_effort")
+        if (
+            pid == "deepseek"
+            and env_model
+            and not _is_deepseek_flash_model(p_model)
+            and raw_spec_effort == "none"
+        ):
+            raw_spec_effort = None
         base_effort = _normalize_reasoning_effort(
-            spec.get("reasoning_effort"),
+            raw_spec_effort,
             model=p_model,
             fallback=effort_fallback,
         )
-        if pid == "gemini_hydrogen" and env_gemini_effort is not None:
+        if pid == "deepseek" and env_deepseek_effort is not None:
+            p_reasoning_effort = _normalize_reasoning_effort(
+                env_deepseek_effort,
+                model=p_model,
+                fallback=base_effort or effort_fallback,
+            )
+        elif pid == "gemini_hydrogen" and env_gemini_effort is not None:
             p_reasoning_effort = _normalize_reasoning_effort(
                 env_gemini_effort,
                 model=p_model,

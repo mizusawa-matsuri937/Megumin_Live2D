@@ -296,13 +296,13 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         cfg_ds = llm_client.load_runtime_config(env_file=self.env_file, environ={})
         self.assertEqual(cfg_ds.model_profile, "deepseek")
         self.assertEqual(cfg_ds.provider, "openai_compatible")
-        self.assertEqual(cfg_ds.model, "deepseek-chat")
+        self.assertEqual(cfg_ds.model, "deepseek-flash")
         self.assertEqual(cfg_ds.base_url, "https://api.deepseek.com/v1")
         self.assertEqual(cfg_ds.endpoint, "https://api.deepseek.com/v1/chat/completions")
         self.assertEqual(cfg_ds.max_tokens, 2048)
         self.assertTrue(cfg_ds.send_temperature)
         self.assertAlmostEqual(cfg_ds.temperature, 0.8)
-        self.assertIsNone(cfg_ds.reasoning_effort)
+        self.assertEqual(cfg_ds.reasoning_effort, "none")
         self.assertEqual(cfg_ds.rag_inject_mode, "trailing_system")
         self.assertEqual(cfg_ds.missing_api_key_hint, "DEEPSEEK_API_KEY")
 
@@ -716,18 +716,51 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
         )
         self.assertEqual(cfg_null_gem.reasoning_effort, "low")
 
-        # DeepSeek payload keeps temperature and omits reasoning_effort
+        # DeepSeek V4.1 Flash payload keeps temperature and explicitly sends reasoning_effort="none"
         cfg_ds = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"DEEPSEEK_API_KEY": FAKE_DS_KEY},
             model_profile="deepseek",
         )
         ds_payload = self.client._build_openai_request_payload(msgs, cfg_ds, stream=False)
-        self.assertEqual(ds_payload["model"], "deepseek-chat")
+        self.assertEqual(ds_payload["model"], "deepseek-flash")
         self.assertAlmostEqual(ds_payload["temperature"], 0.8)
         self.assertEqual(ds_payload["max_tokens"], 2048)
         self.assertEqual(ds_payload["response_format"], {"type": "json_object"})
-        self.assertNotIn("reasoning_effort", ds_payload)
+        self.assertEqual(ds_payload["reasoning_effort"], "none")
+
+        # DeepSeek V4.1 Flash reasoning_effort normalization & safety clamping
+        for raw_eff, expected_eff in (
+            (None, "none"),
+            ("none", "none"),
+            ("low", "low"),
+            ("minimal", "low"),
+            ("medium", "high"),
+            ("high", "high"),
+            ("xhigh", "high"),
+            ("max", "max"),
+            ("invalid_tier", "none"),
+        ):
+            cfg_ds_eff = llm_client.LLMRuntimeConfig(
+                **{**cfg_ds.__dict__, "model": "deepseek-flash", "reasoning_effort": raw_eff}
+            )
+            payload_eff = self.client._build_openai_request_payload(msgs, cfg_ds_eff, stream=False)
+            self.assertEqual(payload_eff["reasoning_effort"], expected_eff)
+
+        # Legacy deepseek-chat without reasoning_effort still omits the field
+        cfg_ds_legacy = llm_client.LLMRuntimeConfig(
+            **{**cfg_ds.__dict__, "model": "deepseek-chat", "reasoning_effort": None}
+        )
+        legacy_payload = self.client._build_openai_request_payload(msgs, cfg_ds_legacy, stream=False)
+        self.assertEqual(legacy_payload["model"], "deepseek-chat")
+        self.assertNotIn("reasoning_effort", legacy_payload)
+
+        # Gemini 4 still clamps "none" to "low"
+        cfg_gem_none = llm_client.LLMRuntimeConfig(
+            **{**cfg_gem.__dict__, "model": "gemini-4-hydrogen", "reasoning_effort": "none"}
+        )
+        gem_none_payload = self.client._build_openai_request_payload(msgs, cfg_gem_none, stream=False)
+        self.assertEqual(gem_none_payload["reasoning_effort"], "low")
 
     def test_user_prefix_layout_preserves_immutable_prefix(self) -> None:
         cfg_gem = llm_client.load_runtime_config(
@@ -939,7 +972,7 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
 
     def test_mock_provider_for_both_profiles(self) -> None:
         client = llm_client.StatelessLLMClient()
-        for profile, expected_effort in (("deepseek", None), ("gemini_hydrogen", "low")):
+        for profile, expected_effort in (("deepseek", "none"), ("gemini_hydrogen", "low")):
             cfg = llm_client.load_runtime_config(
                 env_file=self.env_file,
                 environ={"LLM_PROVIDER": "mock"},
@@ -1004,8 +1037,8 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         cfg = json.loads(raw.decode("utf-8"))
         self.assertTrue(cfg["ok"])
         self.assertEqual(cfg["model_profile"], "deepseek")
-        self.assertEqual(cfg["model"], "deepseek-chat")
-        self.assertIsNone(cfg["reasoning_effort"])
+        self.assertEqual(cfg["model"], "deepseek-flash")
+        self.assertEqual(cfg["reasoning_effort"], "none")
         self.assertEqual(len(cfg["available_models"]), 3)
         self.assertTrue(all(m["api_key_configured"] for m in cfg["available_models"]))
         self.assertNotIn(FAKE_DS_KEY, raw.decode("utf-8"))
@@ -1098,14 +1131,14 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(st2, 200)
         body2 = json.loads(raw2.decode("utf-8"))
         self.assertEqual(body2["model_profile"], "deepseek")
-        self.assertEqual(body2["model"], "deepseek-chat")
-        self.assertIsNone(body2["reasoning_effort"])
+        self.assertEqual(body2["model"], "deepseek-flash")
+        self.assertEqual(body2["reasoning_effort"], "none")
 
         ds_call = pool.sync_calls[1]
         self.assertEqual(ds_call["url"], "https://api.deepseek.com/v1/chat/completions")
         self.assertEqual(ds_call["headers"].get("Authorization"), f"Bearer {FAKE_DS_KEY}")
         self.assertIn("temperature", ds_call["payload"])
-        self.assertNotIn("reasoning_effort", ds_call["payload"])
+        self.assertEqual(ds_call["payload"]["reasoning_effort"], "none")
 
         # 3) POST /api/chat/stream -> gemini_hydrogen
         st3, hdrs3, raw3 = _invoke_studio_handler(

@@ -116,7 +116,7 @@ EXPECTED_7_NON_ENUM_HOOKS = (
 LOCKED_CORE_STUDIO_SHA256 = {
     "memory_store.py": "3cd866f1d8db093be4933b6a2ed89ef69461a65dd0ac0b4e0f6b737bbdae1fff",
     "rag_retriever.py": "47dd45e8d9e287c2b33149145d98f5586f083d94364847360b63148728f9709f",
-    "llm_client.py": "2dd9eff6dd54de36b3e0d4440361a8e697fa95ce7028eacccab6ae0fe0d8e314",
+    "llm_client.py": "5ff89e04ec04e8b71cf2b323b693ce969c1bcc6bb92888ce23b2a0e0ff052de6",
     "prompts/persona.txt": "f31d121b2fb672e6b64fe23eade89d144903795e13e73cb75e6dffc1c5500721",
     "config/emotion_map.json": "45191b1c7be107273049632071a66bcbbf70b93f624f4644ddb8c9ef46a16b8b",
     ".env.example": "5c0ec53aabaaa79237fa992f31afb5264c3f91f105744c0e152336270e6a527d",
@@ -130,7 +130,7 @@ LOCKED_CORE_STUDIO_SHA256 = {
 }
 
 LOCKED_13_EXISTING_TESTS_SHA256 = {
-    "test_gemini_hydrogen.py": "92c49a239ae4640e89909ee9843834c641b5d0c2b792ceb821f3c2b93d1d46f8",
+    "test_gemini_hydrogen.py": "eec5b5db212648091ae65ce3f7a2923aa9a191f0d1a7a4a74dce31c65b40ef3f",
     "test_task1_llm.py": "1238e2c0fd7d293fc8dd0630a8786a0d97946ddf610d2bacd5462bfaff054869",
     "test_task2_bilingual_persona.py": "ebcf15229e771ac76e4e46105bc2d3823ba364f083e965176466760c4aced1da",
     "test_task2_knowledge_rag.py": "000c33a2592db4a22581bc1b65bd3a9e5a5d3a55340f622eb0f3632fc74387fa",
@@ -1300,6 +1300,181 @@ class TestAC04L0InstantBridgingAndL1HotSwitch(unittest.TestCase):
         finally:
             cons.close()
 
+    def test_ac04_post_session_clear_restart_l0_visibility_and_timestamp_guard(self) -> None:
+        """Audit Fix #1: L0 facts stay visible after scope=session + restart, plus timestamp double-guard."""
+        db_file = str(self.td / "ac04_restart_l0.sqlite3")
+        l2_retire_diff = _valid_empty_diff(
+            core_upserts=[
+                {
+                    "profile_key": "habit:consolidated_keep",
+                    "category": "habit",
+                    "display_label": "整理习惯",
+                    "value_text": "前30轮整理出的长期习惯",
+                    "confidence": 0.9,
+                }
+            ],
+            core_deletes=["pref:retired_old_tea"],
+        )
+        l2_pool = _FakeKeepAlivePool(
+            sync_responder=lambda _r: (
+                200,
+                {"Content-Type": "application/json"},
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": json.dumps(l2_retire_diff, ensure_ascii=False),
+                                },
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+            )
+        )
+
+        # Phase 1: 30 turns + turn-1 L0 fact retired by L2 consolidation -> max_consolidated_source_turn_index == 30
+        store1 = memory_store.SQLiteMemoryStore(db_path=db_file, max_turns=25)
+        cons1 = memory_consolidator.LongTermMemoryConsolidator(
+            db_file,
+            env_path=self.env_file,
+            environ={},
+            pool=l2_pool,
+            store=store1,
+        )
+        try:
+            for i in range(1, 31):
+                rec = store1.append_turn(
+                    f"第{i}轮对话内容",
+                    [{"zh": f"回应{i}", "jp": f"返事{i}", "emotion": "neutral", "lang": "ja"}],
+                )
+                self.assertEqual(rec["turn_index"], i)
+                if i == 1:
+                    store1.upsert_fact(
+                        "pref:retired_old_tea",
+                        "曾经喜欢苦丁茶",
+                        category="preference",
+                        salience=1.0,
+                        source_turn_id=1,
+                    )
+                cons1.enqueue_turn_archive(i, f"第{i}轮对话内容", f"回应{i}", float(rec["timestamp"]))
+
+            time.sleep(0.02)
+            res_l2 = cons1.consolidate_now(mode="sync", trigger_reason="manual", store=store1)
+            self.assertTrue(res_l2["triggered"], res_l2)
+            self.assertEqual(res_l2["reason"], "completed")
+            self.assertEqual(cons1._snapshot.max_consolidated_source_turn_index, 30)
+            self.assertFalse(
+                any(c["profile_key"] == "pref:retired_old_tea" for c in res_l2["ltm"]["core_profile"]),
+                "L2-retired pre-consolidation L0 fact must not resurrect",
+            )
+
+            # scope=session wipes dialogue_turns while keeping user_profile_facts + LTM companion DB
+            clear_res = store1.clear_by_scope("session")
+            self.assertEqual(clear_res["turn_count"], 0)
+            ltm_clear = cons1.clear_by_scope("session")
+            self.assertFalse(ltm_clear["cleared_ltm"])
+        finally:
+            cons1.close()
+            store1.close()
+
+        # Phase 2: Simulate process restart on the exact same DB files
+        store2 = memory_store.SQLiteMemoryStore(db_path=db_file, max_turns=25)
+        cons2 = memory_consolidator.LongTermMemoryConsolidator(
+            db_file,
+            env_path=self.env_file,
+            environ={},
+            pool=l2_pool,
+        )
+        try:
+            # Before attach_store, read-only SQLiteMemoryStore restored _turn_seq from turn-1 fact (== 1 < 30)
+            self.assertLess(store2._turn_seq, 30)
+
+            cons2.attach_store(store2)
+            self.assertGreaterEqual(store2._turn_seq, 30)
+
+            # Old retired turn-1 L0 fact (source_turn_id=1 <= 30 AND updated_at <= last_consolidated_at) stays hidden
+            pub_pre = cons2.get_public_ltm_payload(store=store2)
+            self.assertFalse(
+                any(c["profile_key"] == "pref:retired_old_tea" for c in pub_pre["core_profile"])
+            )
+
+            # Append a new post-restart turn with an L0 preference -> immediately visible in core_profile & context!
+            time.sleep(0.02)
+            msg_new = "我最喜欢吃焦糖布丁了"
+            rec_new = store2.append_turn(
+                msg_new,
+                [{"zh": "焦糖布丁记下啦！", "jp": "プリン覚えました！", "emotion": "happy", "lang": "ja"}],
+            )
+            self.assertGreater(rec_new["turn_index"], 30)
+            upd_new = memory_store.extract_memory_updates(msg_new, source_turn_id=rec_new["turn_index"])
+            self.assertTrue(upd_new["facts"], f"Expected L0 preference extraction from {msg_new!r}")
+            store2.apply_extracted_updates(upd_new)
+
+            pub_new = cons2.get_public_ltm_payload(store=store2)
+            self.assertTrue(
+                any("焦糖布丁" in str(c.get("value_text", "")) for c in pub_new["core_profile"]),
+                f"New post-restart L0 preference missing from ltm.core_profile: {pub_new['core_profile']}",
+            )
+            ctx_new = cons2.build_turn_memory_context("今天吃什么甜点呀？", store=store2)
+            self.assertIn("焦糖布丁", ctx_new)
+
+            # Phase 3: Timestamp double-guard — external store row with source_turn_id <= 30 & updated_at > last_consolidated_at
+            time.sleep(0.02)
+            store2.upsert_fact(
+                "pref:ext_low_turn_id",
+                "外部写入喜欢抹茶大福",
+                category="preference",
+                salience=1.0,
+                source_turn_id=2,
+            )
+            pub_ext = cons2.get_public_ltm_payload(store=store2)
+            self.assertTrue(
+                any(
+                    c["profile_key"] == "pref:ext_low_turn_id" and "抹茶大福" in c["value_text"]
+                    for c in pub_ext["core_profile"]
+                ),
+                f"Timestamp double-guard failed for low source_turn_id with fresh updated_at: {pub_ext['core_profile']}",
+            )
+            ctx_ext = cons2.build_turn_memory_context("点心推荐", store=store2)
+            self.assertIn("抹茶大福", ctx_ext)
+
+            # Also verify _sync_l0_facts_in_tx_locked materializes the fresh low-turn-id fact into companion DB
+            with cons2._db_lock:
+                conn = cons2._ensure_conn_locked()
+                with cons2._tx(conn):
+                    cons2._sync_l0_facts_in_tx_locked(conn, store2, anchor_date="2026-12-14")
+                cons2._rebuild_snapshot_locked()
+            self.assertTrue(
+                any(c["profile_key"] == "pref:ext_low_turn_id" for c in cons2._snapshot.core_profile)
+            )
+        finally:
+            cons2.close()
+            store2.close()
+
+        # Phase 4: Passing store directly in __init__ also bumps _turn_seq >= 30
+        store3 = memory_store.SQLiteMemoryStore(db_path=db_file, max_turns=25)
+        try:
+            store3.clear_by_scope("session")
+        finally:
+            store3.close()
+        store3_re = memory_store.SQLiteMemoryStore(db_path=db_file, max_turns=25)
+        cons3 = memory_consolidator.LongTermMemoryConsolidator(
+            db_file,
+            env_path=self.env_file,
+            environ={},
+            pool=l2_pool,
+            store=store3_re,
+        )
+        try:
+            self.assertGreaterEqual(store3_re._turn_seq, 30)
+        finally:
+            cons3.close()
+            store3_re.close()
+
 
 # ---------------------------------------------------------------------------
 # AC05: Companion 7 tables WAL, Core <= 450 tok line-atomic, lossless archive & epoch fence
@@ -2398,6 +2573,171 @@ class TestAC08TriggersSingleFlightCursorAndEpochCas(unittest.TestCase):
                     ev_go.set()
                     c_cas.close()
 
+    def test_ac08_concurrent_close_during_inflight_l2_zero_stderr_and_resource_warning(self) -> None:
+        """Audit Fix #3: Concurrent close() while L2 is in flight emits zero warnings & leaks zero connections."""
+        # Part 1: In-process race for both normal-completion and network-error return paths after close()
+        for variant in ("success_after_close", "error_after_close"):
+            entered = threading.Event()
+            release = threading.Event()
+
+            def _slow_l2(_req: dict[str, Any], _ev_in: threading.Event = entered, _ev_go: threading.Event = release, _v: str = variant):
+                _ev_in.set()
+                _ev_go.wait(timeout=5.0)
+                if _v == "error_after_close":
+                    raise RuntimeError("simulated network failure during shutdown")
+                return (
+                    200,
+                    {"Content-Type": "application/json"},
+                    json.dumps(
+                        {
+                            "choices": [
+                                {
+                                    "finish_reason": "stop",
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": json.dumps(_valid_empty_diff(), ensure_ascii=False),
+                                    },
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                )
+
+            cons = memory_consolidator.LongTermMemoryConsolidator(
+                str(self.td / f"ac08_close_race_{variant}.sqlite3"),
+                env_path=self.env_file,
+                environ={},
+                pool=_FakeKeepAlivePool(sync_responder=_slow_l2),
+            )
+            stderr_buf = io.StringIO()
+            try:
+                cons.enqueue_turn_archive(1, "并发关闭测试对话", "好的", 1765680000.0)
+                with contextlib.redirect_stderr(stderr_buf):
+                    res = cons.consolidate_now(mode="async", trigger_reason="manual")
+                    self.assertTrue(res["triggered"], res)
+                    self.assertEqual(res["reason"], "started_async")
+                    self.assertTrue(entered.wait(timeout=3.0), f"L2 never entered network phase ({variant})")
+
+                    l2_threads = [t for t in threading.enumerate() if t.name == "ltm-l2-consolidate"]
+                    cons.close()
+                    release.set()
+                    for t in l2_threads:
+                        t.join(timeout=3.0)
+                        self.assertFalse(t.is_alive(), f"Background L2 thread did not exit ({variant})")
+
+                    deadline = time.monotonic() + 3.0
+                    while cons.is_running and time.monotonic() < deadline:
+                        time.sleep(0.01)
+
+                self.assertFalse(cons.is_running)
+                self.assertIsNone(cons._conn)
+                err_out = stderr_buf.getvalue()
+                self.assertNotIn("SQLite reconnect failed", err_out)
+                self.assertNotIn("degraded to in-memory", err_out)
+            finally:
+                release.set()
+                cons.close()
+
+        # Part 2: Clean subprocess under active Python with -W error::ResourceWarning (covers 3.12 & 3.14)
+        sub_script = """
+import gc
+import importlib
+import json
+import os
+import pathlib
+import sys
+import threading
+import time
+
+studio_dir = sys.argv[1]
+work_dir = pathlib.Path(sys.argv[2])
+sys.path.insert(0, studio_dir)
+mc = importlib.import_module("memory_consolidator")
+
+env_file = work_dir / "sub_race.env"
+env_file.write_text("GEMINI_API_KEY=" + ("AI" + "zaSySubRaceFakeKey0123456789ABCDEFG") + "\\n", encoding="utf-8")
+
+empty_diff = {
+    "core_upserts": [],
+    "core_deletes": [],
+    "open_loop_upserts": [],
+    "open_loop_closures": [],
+    "episodic_adds": [],
+    "episodic_merges": [],
+    "reflection_notes": "",
+}
+
+class _BlockingPool:
+    def __init__(self, entered, release, raise_err=False):
+        self.entered = entered
+        self.release = release
+        self.raise_err = raise_err
+
+    def request(self, method, url, *, body=None, headers=None, timeout=30.0):
+        self.entered.set()
+        self.release.wait(timeout=5.0)
+        if self.raise_err:
+            raise RuntimeError("shutdown boom")
+        payload = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": json.dumps(empty_diff)},
+                }
+            ]
+        }
+        return (200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8"))
+
+    def close_all(self):
+        pass
+
+for idx, raise_err in enumerate((False, True)):
+    entered = threading.Event()
+    release = threading.Event()
+    cons = mc.LongTermMemoryConsolidator(
+        str(work_dir / f"sub_close_{idx}.sqlite3"),
+        env_path=str(env_file),
+        environ={},
+        pool=_BlockingPool(entered, release, raise_err=raise_err),
+    )
+    cons.enqueue_turn_archive(1, "子进程关闭竞态测试", "好", 1765680000.0)
+    res = cons.consolidate_now(mode="async", trigger_reason="manual")
+    assert res["triggered"] and res["reason"] == "started_async", res
+    assert entered.wait(timeout=3.0), "L2 thread did not reach blocking pool"
+    threads = [t for t in threading.enumerate() if t.name == "ltm-l2-consolidate"]
+    cons.close()
+    release.set()
+    for t in threads:
+        t.join(timeout=3.0)
+        assert not t.is_alive(), "L2 thread failed to exit"
+    assert cons._conn is None, "Companion connection leaked after close()"
+    del cons
+
+for _ in range(3):
+    gc.collect()
+print("SHUTDOWN_RACE_RESOURCE_CLEAN_OK")
+"""
+        sub_env = dict(os.environ)
+        sub_env["PYTHONWARNINGS"] = "error::ResourceWarning"
+        proc = subprocess.run(
+            [sys.executable, "-W", "error::ResourceWarning", "-c", sub_script, STUDIO_DIR, str(self.td)],
+            text=True,
+            capture_output=True,
+            env=sub_env,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Subprocess failed under -W error::ResourceWarning ({sys.version}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("SHUTDOWN_RACE_RESOURCE_CLEAN_OK", proc.stdout)
+        self.assertNotIn("ResourceWarning", proc.stderr)
+        self.assertNotIn("SQLite reconnect failed", proc.stderr)
+        self.assertNotIn("degraded to in-memory", proc.stderr)
+        self.assertEqual(proc.stderr.strip(), "", f"Unexpected stderr during shutdown race: {proc.stderr!r}")
+
 
 # ---------------------------------------------------------------------------
 # AC09: L2 5 cognitive responsibilities + anti-poisoning
@@ -3122,6 +3462,262 @@ class TestAC10FourStageDiffGuardAndAtomicUndo(unittest.TestCase):
         self.assertEqual(adv["guard_stats"]["persona_poison_blocked"], 4)
         self.assertEqual(adv["guard_stats"]["secret_blocked"], 3)
 
+    def test_ac10_pre_snapshot_manual_delete_tombstone_undo_recreate_and_scope_all(self) -> None:
+        """Audit Fix #2: Pre-snapshot manual items deleted post-snapshot must NOT resurrect on Undo."""
+        db_file = str(self.td / "ac10_manual_tombstone.sqlite3")
+        env_map = _make_clean_env(
+            self.env_file,
+            {
+                "LLM_MEMORY_BACKEND": "sqlite",
+                "LLM_MEMORY_DB_PATH": db_file,
+                "LLM_PROVIDER": "mock",
+                "LLM_RAG_ENABLED": "0",
+            },
+        )
+        with mock.patch.dict(os.environ, env_map, clear=True):
+            srv = server.StudioHTTPServer(("127.0.0.1", 0), server.StudioHandler)
+            try:
+                # 1. Create pre-snapshot manual items across all 3 tiers (plus one kept control item)
+                pre_items = [
+                    {
+                        "tier": "core",
+                        "item_id": "manual:habit:pre_keep",
+                        "category": "habit",
+                        "display_label": "保留习惯",
+                        "value_text": "快照前保留的手动习惯",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "core",
+                        "item_id": "manual:habit:pre_del",
+                        "category": "habit",
+                        "display_label": "待删习惯",
+                        "value_text": "快照后会被删除的手动核心项",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "loop",
+                        "item_id": "loop_manual_pre_del",
+                        "kind": "promise",
+                        "title": "快照前手填约定",
+                        "detail": "快照后会被用户主动删除",
+                        "due_date": "2026-12-20",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "episodic",
+                        "item_id": "ep_manual_pre_del",
+                        "event_date": "2026-12-14",
+                        "topic": "快照前手填回忆",
+                        "summary": "快照后会被用户主动删除的共同回忆",
+                        "keywords": ["快照前回忆"],
+                        "pinned": True,
+                    },
+                ]
+                for payload in pre_items:
+                    st_add, r_add = _invoke_json(srv, "POST", "/api/memory/item", payload)
+                    self.assertEqual(st_add, 200, r_add)
+                    self.assertTrue(r_add["created"])
+
+                # Ensure pre-snapshot items have updated_at strictly < snapshot.created_at
+                time.sleep(0.02)
+
+                # 2. Enqueue a turn and run L2 consolidation to create Snapshot #1
+                st_chat, _ = _invoke_json(srv, "POST", "/api/chat", {"message": "测试快照前手填项删除撤销"})
+                self.assertEqual(st_chat, 200)
+                self.assertTrue(srv.wait_for_extractions(2.0))
+
+                st_con, r_con = _invoke_json(srv, "POST", "/api/memory/consolidate", {"mode": "sync"})
+                self.assertEqual(st_con, 200, r_con)
+                self.assertTrue(r_con["triggered"])
+                self.assertTrue(r_con["ltm"]["can_undo"])
+
+                # 3. Post-snapshot: DELETE pre-snapshot manual items (all 3 tiers) AND POST new post-snapshot manual items
+                for tier, item_id in (
+                    ("core", "manual:habit:pre_del"),
+                    ("loop", "loop_manual_pre_del"),
+                    ("episodic", "ep_manual_pre_del"),
+                ):
+                    st_del, r_del = _invoke_json(
+                        srv,
+                        "DELETE",
+                        f"/api/memory/item?tier={tier}&id={urllib.parse.quote(item_id, safe='')}",
+                    )
+                    self.assertEqual(st_del, 200, r_del)
+                    self.assertTrue(r_del["deleted"])
+
+                post_items = [
+                    {
+                        "tier": "core",
+                        "item_id": "manual:habit:post_new",
+                        "category": "habit",
+                        "display_label": "快照后新增",
+                        "value_text": "撤销后必须保留的新增手填核心项",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "loop",
+                        "item_id": "loop_manual_post_new",
+                        "kind": "todo",
+                        "title": "快照后新增约定",
+                        "detail": "撤销后必须保留",
+                        "due_date": "2026-12-21",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "episodic",
+                        "item_id": "ep_manual_post_new",
+                        "event_date": "2026-12-14",
+                        "topic": "快照后新增回忆",
+                        "summary": "撤销后必须保留的新增手填回忆",
+                        "keywords": ["快照后"],
+                        "pinned": True,
+                    },
+                ]
+                for payload in post_items:
+                    st_p, r_p = _invoke_json(srv, "POST", "/api/memory/item", payload)
+                    self.assertEqual(st_p, 200, r_p)
+                    self.assertTrue(r_p["created"])
+
+                # Verify manual_deleted:* tombstones exist in companion DB
+                ltm_path = memory_consolidator.resolve_ltm_db_path(db_file)
+                with contextlib.closing(sqlite3.connect(f"file:{ltm_path}?mode=ro", uri=True)) as conn:
+                    sup_raw = conn.execute(
+                        "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
+                    ).fetchone()[0]
+                sup_obj = json.loads(sup_raw)
+                for expected_tomb in (
+                    "manual_deleted:core:manual:habit:pre_del",
+                    "manual_deleted:loop:loop_manual_pre_del",
+                    "manual_deleted:episodic:ep_manual_pre_del",
+                ):
+                    self.assertIn(expected_tomb, sup_obj)
+
+                # 4. POST /api/memory/undo -> deleted pre-snapshot manual items MUST NOT resurrect; post-snapshot items preserved
+                st_u, r_u = _invoke_json(srv, "POST", "/api/memory/undo", {})
+                self.assertEqual(st_u, 200, r_u)
+                self.assertTrue(r_u["ok"])
+                ltm_u = r_u["ltm"]
+                core_ids = {c["item_id"] for c in ltm_u["core_profile"]}
+                loop_ids = {lp["item_id"] for lp in ltm_u["open_loops"]}
+                ep_ids = {ep["item_id"] for ep in ltm_u["episodic_memories"]}
+
+                self.assertNotIn("manual:habit:pre_del", core_ids)
+                self.assertNotIn("loop_manual_pre_del", loop_ids)
+                self.assertNotIn("ep_manual_pre_del", ep_ids)
+
+                self.assertIn("manual:habit:pre_keep", core_ids)
+                self.assertIn("manual:habit:post_new", core_ids)
+                self.assertIn("loop_manual_post_new", loop_ids)
+                self.assertIn("ep_manual_post_new", ep_ids)
+
+                # 5. Re-creating the same deleted item_ids via POST /api/memory/item clears tombstones and succeeds
+                recreate_payloads = [
+                    {
+                        "tier": "core",
+                        "item_id": "manual:habit:pre_del",
+                        "category": "habit",
+                        "display_label": "重建习惯",
+                        "value_text": "用户再次手动创建同ID核心项",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "loop",
+                        "item_id": "loop_manual_pre_del",
+                        "kind": "promise",
+                        "title": "重建约定",
+                        "detail": "同ID重建成功",
+                        "due_date": "2026-12-22",
+                        "pinned": True,
+                    },
+                    {
+                        "tier": "episodic",
+                        "item_id": "ep_manual_pre_del",
+                        "event_date": "2026-12-14",
+                        "topic": "重建回忆",
+                        "summary": "同ID重建共同回忆成功",
+                        "keywords": ["重建"],
+                        "pinned": True,
+                    },
+                ]
+                for payload in recreate_payloads:
+                    st_re, r_re = _invoke_json(srv, "POST", "/api/memory/item", payload)
+                    self.assertEqual(st_re, 200, r_re)
+                    self.assertTrue(r_re["created"])
+
+                with contextlib.closing(sqlite3.connect(f"file:{ltm_path}?mode=ro", uri=True)) as conn:
+                    sup_after_re = json.loads(
+                        conn.execute(
+                            "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
+                        ).fetchone()[0]
+                    )
+                for cleared_tomb in (
+                    "manual_deleted:core:manual:habit:pre_del",
+                    "manual_deleted:loop:loop_manual_pre_del",
+                    "manual_deleted:episodic:ep_manual_pre_del",
+                ):
+                    self.assertNotIn(cleared_tomb, sup_after_re)
+
+                # 6. Delete again to leave a tombstone, then DELETE /api/chat/history?scope=all clears all tombstones
+                st_del2, _ = _invoke_json(
+                    srv,
+                    "DELETE",
+                    f"/api/memory/item?tier=core&id={urllib.parse.quote('manual:habit:pre_del', safe='')}",
+                )
+                self.assertEqual(st_del2, 200)
+                st_all, r_all = _invoke_json(srv, "DELETE", "/api/chat/history?scope=all")
+                self.assertEqual(st_all, 200, r_all)
+                self.assertTrue(r_all["cleared_ltm"])
+
+                with contextlib.closing(sqlite3.connect(f"file:{ltm_path}?mode=ro", uri=True)) as conn:
+                    sup_after_all = json.loads(
+                        conn.execute(
+                            "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
+                        ).fetchone()[0]
+                    )
+                self.assertEqual(sup_after_all, {})
+            finally:
+                srv.server_close()
+
+    def test_ac10_l2_core_upserts_rejects_voice_lang_category(self) -> None:
+        """Audit Fix #4: L2 core_upserts drops category='voice_lang' (L0-exclusive) as schema_dropped."""
+        self.assertNotIn("voice_lang", memory_consolidator.MANUAL_CORE_CATEGORIES)
+        self.assertIn("voice_lang", memory_consolidator.VALID_CORE_CATEGORIES)
+        diff = _valid_empty_diff(
+            core_upserts=[
+                {
+                    "profile_key": "user:voice_lang",
+                    "category": "voice_lang",
+                    "display_label": "语音语种",
+                    "value_text": "zh",
+                    "confidence": 0.95,
+                },
+                {
+                    "profile_key": "pref:voice_lang_attempt",
+                    "category": "voice_lang",
+                    "display_label": "伪造语种",
+                    "value_text": "zh",
+                    "confidence": 0.9,
+                },
+                {
+                    "profile_key": "habit:allowed_core",
+                    "category": "habit",
+                    "display_label": "作息习惯",
+                    "value_text": "每天十一点休息",
+                    "confidence": 0.9,
+                },
+            ]
+        )
+        guarded = memory_consolidator.validate_and_guard_l2_diff(
+            diff,
+            pinned_core_keys=frozenset(),
+            pinned_loop_ids=frozenset(),
+            pinned_episode_ids=frozenset(),
+            anchor_date="2026-12-14",
+        )
+        self.assertEqual([c["profile_key"] for c in guarded["core_upserts"]], ["habit:allowed_core"])
+        self.assertEqual(guarded["guard_stats"]["schema_dropped"], 2)
+
 
 # ---------------------------------------------------------------------------
 # AC11: 48-key literal + 7 non-enum hooks, REST CRUD, scopes, SimpleNamespace fallback & bare jsc -m
@@ -3602,6 +4198,56 @@ print('__JSON__:' + JSON.stringify({{
         # Verify default createMemoryItem sent pinned=true
         create_def_call = [c for c in out["calls"] if c["url"] == "/api/memory/item" and c["method"] == "POST"][0]
         self.assertIs(create_def_call["body"]["pinned"], True)
+
+    def test_ac11_turn_badge_clamped_and_consolidation_edge_reason_chinese_messages(self) -> None:
+        """Audit Fix #5: updateTurnBadge clamps numerator to maxTurns and edge reasons emit Chinese toasts."""
+        html = (STUDIO / "index.html").read_text(encoding="utf-8")
+
+        m_badge = re.search(r"function\s+updateTurnBadge\s*\([^)]*\)\s*\{([\s\S]*?)\n\}", html)
+        self.assertIsNotNone(m_badge, "updateTurnBadge function not found in index.html")
+        assert m_badge is not None
+        badge_body = m_badge.group(1)
+        self.assertRegex(badge_body, r"Math\.min\s*\([\s\S]*?,\s*maxTurns\s*\)")
+
+        m_trig = re.search(r"async\s+function\s+triggerMemoryConsolidationUI\s*\([\s\S]*?\n\}", html)
+        self.assertIsNotNone(m_trig, "triggerMemoryConsolidationUI function not found in index.html")
+        assert m_trig is not None
+        trig_src = m_trig.group(0)
+        self.assertNotIn("${reason", trig_src, "Raw English enum fallback must not be shown to users")
+
+        for edge_reason in ("degraded", "rejected_schema", "aborted_epoch"):
+            m_branch = re.search(
+                rf"reason\s*===\s*['\"]{re.escape(edge_reason)}['\"]\s*\)\s*\{{([\s\S]*?)\}}",
+                trig_src,
+            )
+            self.assertIsNotNone(m_branch, f"Missing Chinese toast branch for reason={edge_reason!r}")
+            assert m_branch is not None
+            m_toast = re.search(r"showToast\(\s*['\"]([^'\"]+)['\"]\s*\)", m_branch.group(1))
+            self.assertIsNotNone(m_toast, f"Missing showToast string for reason={edge_reason!r}")
+            assert m_toast is not None
+            toast_msg = m_toast.group(1)
+            self.assertRegex(toast_msg, r"[\u4e00-\u9fff]{4,}", f"Expected natural Chinese toast for {edge_reason}: {toast_msg!r}")
+            self.assertNotIn(edge_reason, toast_msg)
+
+        # Runtime check in bare jsc for updateTurnBadge clamping semantics
+        badge_fn_src = m_badge.group(0)
+        js_check = f"""
+const uiState = {{ maxHistoryTurns: 25 }};
+const badgeEl = {{ textContent: '' }};
+const $ = (id) => (id === 'chatTurnBadge' ? badgeEl : {{ textContent: '' }});
+{badge_fn_src}
+const results = [];
+for (const c of [0, 12, 25, 26, 50, -5, NaN]) {{
+  updateTurnBadge(c);
+  results.push(badgeEl.textContent);
+}}
+print('__JSON__:' + JSON.stringify({{ results }}));
+"""
+        out = _run_jsc_module(js_check)
+        self.assertEqual(
+            out["results"],
+            ["0/25 轮", "12/25 轮", "25/25 轮", "25/25 轮", "25/25 轮", "0/25 轮", "0/25 轮"],
+        )
 
 
 # ---------------------------------------------------------------------------

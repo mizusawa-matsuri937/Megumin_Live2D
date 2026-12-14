@@ -1,7 +1,7 @@
 {
   "provider": "openai_compatible",
   "base_url": "https://api.deepseek.com/v1",
-  "model": "deepseek-chat",
+  "model": "deepseek-flash",
   "default_model_profile": "deepseek",
   "temperature": 0.8,
   "max_tokens": 2048,
@@ -46,16 +46,16 @@
   "tts_error_hold_ms": 1800,
   "model_profiles": {
     "deepseek": {
-      "label": "DeepSeek",
-      "short_label": "DeepSeek",
+      "label": "DeepSeek V4.1 Flash (极速·非思考)",
+      "short_label": "V4.1 Flash",
       "provider": "openai_compatible",
       "base_url": "https://api.deepseek.com/v1",
-      "model": "deepseek-chat",
+      "model": "deepseek-flash",
       "api_key_envs": ["DEEPSEEK_API_KEY", "LLM_API_KEY"],
       "temperature": 0.8,
       "send_temperature": true,
       "max_tokens": 2048,
-      "reasoning_effort": null,
+      "reasoning_effort": "none",
       "rag_inject_mode": "trailing_system",
       "missing_api_key_hint": "DEEPSEEK_API_KEY"
     },

@@ -132,14 +132,17 @@ REQUIRED_L2_DIFF_LIST_KEYS = (
     "episodic_adds",
     "episodic_merges",
 )
+# All DB-valid core categories (including L0-exclusive `voice_lang`).
 VALID_CORE_CATEGORIES = frozenset(
     {"identity", "preference", "habit", "constraint", "rapport", "voice_lang"}
 )
+# Categories allowed for manual UI/API upserts AND L2 Diff `core_upserts` (excludes L0-owned `voice_lang`).
 MANUAL_CORE_CATEGORIES = frozenset(
     {"identity", "preference", "habit", "constraint", "rapport"}
 )
 VALID_LOOP_KINDS = frozenset({"todo", "promise", "milestone", "followup"})
 VALID_LOOP_CLOSURE_STATUS = frozenset({"completed", "expired", "cancelled"})
+_MANUAL_DELETED_TOMBSTONE_PREFIX = "manual_deleted:"
 
 FLEX_FALLBACK_HTTP_CODES = frozenset({400, 403, 404, 408, 422, 429, 500, 502, 503, 504})
 
@@ -1305,7 +1308,7 @@ def validate_and_guard_l2_diff(
             not pkey
             or not _SAFE_MEMORY_ID_RE.fullmatch(pkey)
             or not val
-            or cat not in VALID_CORE_CATEGORIES
+            or cat not in MANUAL_CORE_CATEGORIES
         ):
             stats["schema_dropped"] += 1
             continue
@@ -2036,6 +2039,10 @@ def _consolidate_mock_turns(
 # ---------------------------------------------------------------------------
 
 
+class _ConsolidatorClosedError(RuntimeError):
+    """Raised internally when companion DB access is attempted after close()."""
+
+
 @dataclasses.dataclass(frozen=True)
 class _LtmReadSnapshot:
     core_profile: tuple[dict[str, Any], ...]
@@ -2046,7 +2053,7 @@ class _LtmReadSnapshot:
     ep_body_bm25: _BM25Index
     ep_kw_vocab: tuple[str, ...]
     state: dict[str, Any]
-    suppressed_l0_facts: dict[str, int]
+    suppressed_l0_facts: dict[str, int | float]
     pending_turns: int
     last_snapshot_id: int | None
     max_consolidated_source_turn_index: int
@@ -2130,6 +2137,8 @@ class LongTermMemoryConsolidator:
         self._snapshot: _LtmReadSnapshot = _empty_read_snapshot()
 
         self._init_sqlite()
+        if store is not None:
+            self.attach_store(store)
 
     # -- Properties & Config ------------------------------------------------
 
@@ -2141,8 +2150,66 @@ class LongTermMemoryConsolidator:
     def is_running(self) -> bool:
         return self._is_running
 
+    def _query_max_seen_turn_index_locked(self) -> int:
+        if self._closed or self._conn is None:
+            return 0
+        max_arch = 0
+        last_cons = 0
+        try:
+            row_arch = self._conn.execute(
+                "SELECT COALESCE(MAX(source_turn_index), 0) AS m FROM memory_turn_archive"
+            ).fetchone()
+            if row_arch is not None and row_arch["m"] is not None:
+                max_arch = int(row_arch["m"])
+        except (sqlite3.Error, TypeError, ValueError):
+            max_arch = 0
+        try:
+            row_st = self._conn.execute(
+                "SELECT last_consolidated_turn_id FROM memory_consolidation_state WHERE singleton_id = 1"
+            ).fetchone()
+            if row_st is not None and row_st["last_consolidated_turn_id"] is not None:
+                last_cons = int(row_st["last_consolidated_turn_id"])
+        except (sqlite3.Error, TypeError, ValueError):
+            last_cons = 0
+        return max(0, max_arch, last_cons)
+
+    @staticmethod
+    def _bump_store_turn_seq(store: Any, min_turn_seq: int) -> None:
+        if store is None or min_turn_seq <= 0 or not hasattr(store, "_turn_seq"):
+            return
+        store_lock = getattr(store, "_lock", None)
+        if store_lock is not None and hasattr(store_lock, "__enter__") and hasattr(store_lock, "__exit__"):
+            with store_lock:
+                try:
+                    cur_seq = int(getattr(store, "_turn_seq", 0) or 0)
+                except (TypeError, ValueError):
+                    cur_seq = 0
+                if min_turn_seq > cur_seq:
+                    try:
+                        setattr(store, "_turn_seq", min_turn_seq)
+                    except Exception:
+                        pass
+            return
+        try:
+            cur_seq = int(getattr(store, "_turn_seq", 0) or 0)
+        except (TypeError, ValueError):
+            cur_seq = 0
+        if min_turn_seq > cur_seq:
+            try:
+                setattr(store, "_turn_seq", min_turn_seq)
+            except Exception:
+                pass
+
     def attach_store(self, store: Any) -> None:
         self._store = store
+        if store is None or self._closed:
+            return
+        with self._db_lock:
+            if self._closed:
+                return
+            max_seen_turn_idx = self._query_max_seen_turn_index_locked()
+        if max_seen_turn_idx > 0:
+            self._bump_store_turn_seq(store, max_seen_turn_idx)
 
     def _effective_now(self, now_ts: float | None = None) -> float:
         if now_ts is not None:
@@ -2197,6 +2264,8 @@ class LongTermMemoryConsolidator:
             )
 
     def _degrade_locked(self, op: str, exc: BaseException) -> None:
+        if self._closed:
+            raise _ConsolidatorClosedError("consolidator closed")
         old_conn = self._conn
         if old_conn is not None:
             try:
@@ -2219,7 +2288,14 @@ class LongTermMemoryConsolidator:
         )
         # Re-open an in-memory SQLite companion DB so all queries/transactions keep working
         mem_conn = sqlite3.connect(":memory:", timeout=5.0, check_same_thread=False, isolation_level=None)
-        self._configure_connection(mem_conn, is_memory=True)
+        try:
+            self._configure_connection(mem_conn, is_memory=True)
+        except BaseException:
+            try:
+                mem_conn.close()
+            except Exception:
+                pass
+            raise
         # Best-effort hydrate from last known read snapshot
         snap = self._snapshot
         try:
@@ -2337,13 +2413,15 @@ class LongTermMemoryConsolidator:
                 self._degrade_locked("init", exc)
 
     def _ensure_conn_locked(self) -> sqlite3.Connection:
+        if self._closed:
+            raise _ConsolidatorClosedError("consolidator closed")
         if self._conn is None:
             self._degrade_locked("reconnect", RuntimeError("connection closed"))
         assert self._conn is not None
         return self._conn
 
     @staticmethod
-    def _parse_suppressed_json(raw: Any) -> dict[str, int]:
+    def _parse_suppressed_json(raw: Any) -> dict[str, int | float]:
         if not isinstance(raw, str) or not raw.strip():
             return {}
         try:
@@ -2352,13 +2430,24 @@ class LongTermMemoryConsolidator:
             return {}
         if not isinstance(obj, dict):
             return {}
-        out: dict[str, int] = {}
+        out: dict[str, int | float] = {}
         for k, v in obj.items():
-            if isinstance(k, str) and k.strip():
+            if not isinstance(k, str):
+                continue
+            key = k.strip()
+            if not key:
+                continue
+            if key.startswith(_MANUAL_DELETED_TOMBSTONE_PREFIX):
                 try:
-                    out[k.strip()] = int(v)
+                    ts = float(v)
+                    out[key] = ts if math.isfinite(ts) else 0.0
                 except (TypeError, ValueError):
-                    out[k.strip()] = 0
+                    out[key] = 0.0
+            else:
+                try:
+                    out[key] = int(v)
+                except (TypeError, ValueError):
+                    out[key] = 0
         return out
 
     def _rebuild_snapshot_locked(self) -> None:
@@ -2589,11 +2678,18 @@ class LongTermMemoryConsolidator:
     def _is_l0_fact_suppressed(
         fact_key: str,
         source_turn_id: int | None,
-        suppressed_map: Mapping[str, int],
+        suppressed_map: Mapping[str, int | float],
     ) -> bool:
-        if fact_key not in suppressed_map:
+        if (
+            not fact_key
+            or fact_key.startswith(_MANUAL_DELETED_TOMBSTONE_PREFIX)
+            or fact_key not in suppressed_map
+        ):
             return False
-        sup_tid = int(suppressed_map[fact_key])
+        try:
+            sup_tid = int(suppressed_map[fact_key])
+        except (TypeError, ValueError):
+            return False
         if source_turn_id is None:
             return True
         return int(source_turn_id) <= sup_tid
@@ -2617,6 +2713,10 @@ class LongTermMemoryConsolidator:
         suppressed = snap.suppressed_l0_facts
         has_l2_run = snap.state.get("last_run_id") is not None
         last_cons_at = snap.state.get("last_consolidated_at")
+        try:
+            last_cons_ts = float(last_cons_at) if last_cons_at is not None else None
+        except (TypeError, ValueError):
+            last_cons_ts = None
         max_cons_src_turn = snap.max_consolidated_source_turn_index
 
         bridged: list[dict[str, Any]] = []
@@ -2636,15 +2736,25 @@ class LongTermMemoryConsolidator:
                     stored_voice_lang = "ja"
 
             # If L2 already ran on this turn range and intentionally deleted/retired an older L0 fact,
-            # do not resurrect it unless a strictly newer turn re-declared it (except voice_lang).
+            # do not resurrect it unless a strictly newer turn or post-consolidation timestamp re-declared it (except voice_lang).
             if has_l2_run and fkey != "user:voice_lang":
+                try:
+                    fact_updated_at = float(f.get("updated_at") or 0.0)
+                except (TypeError, ValueError):
+                    fact_updated_at = 0.0
                 already_consolidated = False
-                if src_tid_int is not None and max_cons_src_turn > 0 and src_tid_int <= max_cons_src_turn:
+                if (
+                    src_tid_int is not None
+                    and max_cons_src_turn > 0
+                    and src_tid_int <= max_cons_src_turn
+                    and last_cons_ts is not None
+                    and fact_updated_at <= last_cons_ts
+                ):
                     already_consolidated = True
                 elif (
                     src_tid_int is None
-                    and last_cons_at is not None
-                    and float(f.get("updated_at") or 0.0) <= float(last_cons_at)
+                    and last_cons_ts is not None
+                    and fact_updated_at <= last_cons_ts
                 ):
                     already_consolidated = True
                 if already_consolidated:
@@ -2744,6 +2854,10 @@ class LongTermMemoryConsolidator:
         suppressed = self._parse_suppressed_json(st_row["suppressed_l0_facts_json"]) if st_row else {}
         has_l2_run = bool(st_row and st_row["last_run_id"] is not None)
         last_cons_at = st_row["last_consolidated_at"] if st_row else None
+        try:
+            last_cons_ts = float(last_cons_at) if last_cons_at is not None else None
+        except (TypeError, ValueError):
+            last_cons_ts = None
 
         max_src_row = conn.execute(
             "SELECT COALESCE(MAX(source_turn_index), 0) AS m FROM memory_turn_archive WHERE consolidated_run_id IS NOT NULL"
@@ -2782,12 +2896,19 @@ class LongTermMemoryConsolidator:
                 if not is_newer_turn and float(item["updated_at"]) <= float(existing["updated_at"]):
                     continue
             elif respect_consolidated_cutoff and has_l2_run and fkey != "user:voice_lang":
-                if src_tid_int is not None and max_cons_src_turn > 0 and src_tid_int <= max_cons_src_turn:
+                fact_updated_at = float(item.get("updated_at") or 0.0)
+                if (
+                    src_tid_int is not None
+                    and max_cons_src_turn > 0
+                    and src_tid_int <= max_cons_src_turn
+                    and last_cons_ts is not None
+                    and fact_updated_at <= last_cons_ts
+                ):
                     continue
                 if (
                     src_tid_int is None
-                    and last_cons_at is not None
-                    and float(item["updated_at"]) <= float(last_cons_at)
+                    and last_cons_ts is not None
+                    and fact_updated_at <= last_cons_ts
                 ):
                     continue
             conn.execute(
@@ -3246,6 +3367,15 @@ class LongTermMemoryConsolidator:
         clean_emo = sanitize_memory_text(str(dominant_emotion or "neutral")).lower()[:24] or "neutral"
 
         with self._db_lock:
+            if self._closed:
+                return {
+                    "ok": False,
+                    "aborted_epoch": False,
+                    "closed": True,
+                    "archive_id": None,
+                    "pending_turns": self._snapshot.pending_turns,
+                    "should_consolidate": False,
+                }
             conn = self._ensure_conn_locked()
             try:
                 with self._tx(conn):
@@ -3279,7 +3409,25 @@ class LongTermMemoryConsolidator:
                     )
                     archive_id = int(cur.lastrowid) if cur.lastrowid is not None else 0
                 self._rebuild_snapshot_locked()
+            except _ConsolidatorClosedError:
+                return {
+                    "ok": False,
+                    "aborted_epoch": False,
+                    "closed": True,
+                    "archive_id": None,
+                    "pending_turns": self._snapshot.pending_turns,
+                    "should_consolidate": False,
+                }
             except (sqlite3.Error, OSError) as exc:
+                if self._closed:
+                    return {
+                        "ok": False,
+                        "aborted_epoch": False,
+                        "closed": True,
+                        "archive_id": None,
+                        "pending_turns": self._snapshot.pending_turns,
+                        "should_consolidate": False,
+                    }
                 self._degrade_locked("enqueue_turn_archive", exc)
                 # Retry once on in-memory fallback DB
                 conn = self._ensure_conn_locked()
@@ -3362,6 +3510,10 @@ class LongTermMemoryConsolidator:
                 return
             with self._timer_lock:
                 self._idle_timer = None
+                if self._closed:
+                    return
+            if self._closed:
+                return
             if self._snapshot.pending_turns >= 1:
                 try:
                     self.consolidate_now(
@@ -3537,7 +3689,11 @@ class LongTermMemoryConsolidator:
                 "reflection_notes": "",
             }
             now = self._effective_now()
+            if self._closed:
+                return {"ok": False, "reason": "closed"}
             with self._db_lock:
+                if self._closed:
+                    return {"ok": False, "reason": "closed"}
                 conn = self._ensure_conn_locked()
                 with self._tx(conn):
                     cur_ep_row = conn.execute(
@@ -3602,7 +3758,11 @@ class LongTermMemoryConsolidator:
                         )
                 self._rebuild_snapshot_locked()
             return {"ok": True, "reason": "applied"}
+        except _ConsolidatorClosedError:
+            return {"ok": False, "reason": "closed"}
         except Exception:
+            if self._closed:
+                return {"ok": False, "reason": "closed"}
             return {"ok": False, "reason": "error"}
 
     # -- L2 Sleep Consolidation & Single-Flight Lock ------------------------
@@ -3623,6 +3783,18 @@ class LongTermMemoryConsolidator:
             eff_mode = "sync"
         eff_store = store if store is not None else self._store
         eff_cfg = cfg if cfg is not None else self.get_config()
+
+        if self._closed:
+            return {
+                "ok": False,
+                "triggered": False,
+                "reason": "closed",
+                "status": "closed",
+                "run_id": None,
+                "effective_tier": "",
+                "tier_fallback_used": False,
+                "ltm": self.get_public_ltm_payload(store=eff_store, now_ts=now_ts, tz=tz, cfg=eff_cfg),
+            }
 
         if not eff_cfg.enabled or not eff_cfg.l2_enabled:
             return {
@@ -3649,6 +3821,19 @@ class LongTermMemoryConsolidator:
                 "ltm": self.get_public_ltm_payload(store=eff_store, now_ts=now_ts, tz=tz, cfg=eff_cfg),
             }
 
+        if self._closed:
+            self._consolidation_lock.release()
+            return {
+                "ok": False,
+                "triggered": False,
+                "reason": "closed",
+                "status": "closed",
+                "run_id": None,
+                "effective_tier": "",
+                "tier_fallback_used": False,
+                "ltm": self.get_public_ltm_payload(store=eff_store, now_ts=now_ts, tz=tz, cfg=eff_cfg),
+            }
+
         if eff_mode == "async":
             # Quick pre-check before spawning thread so empty queue returns no_pending_turns synchronously
             if self._snapshot.pending_turns == 0:
@@ -3668,6 +3853,8 @@ class LongTermMemoryConsolidator:
 
             def _async_runner() -> None:
                 try:
+                    if self._closed:
+                        return
                     self._execute_consolidation_locked(
                         mode="async",
                         trigger_reason=trigger_reason,
@@ -3676,6 +3863,8 @@ class LongTermMemoryConsolidator:
                         tz=tz,
                         cfg=eff_cfg,
                     )
+                except _ConsolidatorClosedError:
+                    return
                 finally:
                     self._is_running = False
                     self._consolidation_lock.release()
@@ -3703,6 +3892,17 @@ class LongTermMemoryConsolidator:
                 tz=tz,
                 cfg=eff_cfg,
             )
+        except _ConsolidatorClosedError:
+            return {
+                "ok": False,
+                "triggered": False,
+                "reason": "closed",
+                "status": "closed",
+                "run_id": None,
+                "effective_tier": "",
+                "tier_fallback_used": False,
+                "ltm": self.get_public_ltm_payload(store=eff_store, now_ts=now_ts, tz=tz, cfg=eff_cfg),
+            }
         finally:
             self._is_running = False
             self._consolidation_lock.release()
@@ -3739,6 +3939,25 @@ class LongTermMemoryConsolidator:
             "episodic": ep_rows,
         }
 
+    def _closed_consolidation_result(
+        self,
+        *,
+        store: Any,
+        now_ts: float | None,
+        tz: datetime.tzinfo | None,
+        cfg: LtmConfig,
+    ) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "triggered": False,
+            "reason": "closed",
+            "status": "closed",
+            "run_id": None,
+            "effective_tier": "",
+            "tier_fallback_used": False,
+            "ltm": self.get_public_ltm_payload(store=store, now_ts=now_ts, tz=tz, cfg=cfg),
+        }
+
     def _execute_consolidation_locked(
         self,
         *,
@@ -3750,6 +3969,31 @@ class LongTermMemoryConsolidator:
         cfg: LtmConfig,
     ) -> dict[str, Any]:
         """Execute one single-flight L2 consolidation pass (caller owns `_consolidation_lock`)."""
+        if self._closed:
+            return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
+        try:
+            return self._execute_consolidation_impl_locked(
+                mode=mode,
+                trigger_reason=trigger_reason,
+                store=store,
+                now_ts=now_ts,
+                tz=tz,
+                cfg=cfg,
+            )
+        except _ConsolidatorClosedError:
+            return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
+
+    def _execute_consolidation_impl_locked(
+        self,
+        *,
+        mode: str,
+        trigger_reason: str,
+        store: Any,
+        now_ts: float | None,
+        tz: datetime.tzinfo | None,
+        cfg: LtmConfig,
+    ) -> dict[str, Any]:
+        """Inner body of single-flight L2 consolidation pass (exits silently if closed)."""
         self.cancel_idle_timer()
         eff_tz = tz if tz is not None else self._tz
         eff_now = self._effective_now(now_ts)
@@ -3782,6 +4026,8 @@ class LongTermMemoryConsolidator:
         is_mock = rt_cfg.provider == "mock"
         if not is_mock and not rt_cfg.api_key:
             with self._db_lock:
+                if self._closed:
+                    return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
                 conn = self._ensure_conn_locked()
                 with self._tx(conn):
                     conn.execute(
@@ -3804,6 +4050,8 @@ class LongTermMemoryConsolidator:
 
         # 2) Short _db_lock: sync active L0 facts, snapshot start_epoch + incremental batch
         with self._db_lock:
+            if self._closed:
+                return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
             conn = self._ensure_conn_locked()
             with self._tx(conn):
                 if store is not None:
@@ -3890,6 +4138,8 @@ class LongTermMemoryConsolidator:
             self._rebuild_snapshot_locked()
 
         # 3) Network I/O (or deterministic mock) strictly OUTSIDE _db_lock
+        if self._closed:
+            return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
         t0 = time.monotonic()
         requested_tier = "mock" if is_mock else cfg.l2_service_tier
         effective_tier = requested_tier
@@ -3929,6 +4179,8 @@ class LongTermMemoryConsolidator:
                     redact_fn=lambda s, sec="": sanitize_memory_text(s, extra_secret=sec),
                 )
         except Exception as exc:
+            if self._closed:
+                return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
             latency_ms = int(round((time.monotonic() - t0) * 1000.0))
             scrubbed = sanitize_memory_text(
                 llm_client.redact_secrets(str(exc), extra_secret=rt_cfg.api_key),
@@ -3936,6 +4188,8 @@ class LongTermMemoryConsolidator:
             )[:240]
             commit_now = self._effective_now(now_ts)
             with self._db_lock:
+                if self._closed:
+                    return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
                 conn = self._ensure_conn_locked()
                 with self._tx(conn):
                     cur = conn.execute(
@@ -3980,8 +4234,12 @@ class LongTermMemoryConsolidator:
         latency_ms = int(round((time.monotonic() - t0) * 1000.0))
 
         # 4) Atomic BEGIN IMMEDIATE: CAS memory_epoch + 4-stage safety guard + snapshot + diff apply + cursor advance
+        if self._closed:
+            return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
         commit_now = self._effective_now(now_ts)
         with self._db_lock:
+            if self._closed:
+                return self._closed_consolidation_result(store=store, now_ts=now_ts, tz=tz, cfg=cfg)
             conn = self._ensure_conn_locked()
             with self._tx(conn):
                 cur_ep_row = conn.execute(
@@ -4357,6 +4615,12 @@ class LongTermMemoryConsolidator:
             anchor_date = local_today(now_ts=eff_now, tz=eff_tz).isoformat()
 
             with self._db_lock:
+                if self._closed:
+                    return 503, {
+                        "ok": False,
+                        "error_code": "CONSOLIDATOR_CLOSED",
+                        "detail": "Long-term memory consolidator is closed",
+                    }
                 conn = self._ensure_conn_locked()
                 with self._tx(conn):
                     snap_row = conn.execute(
@@ -4433,8 +4697,17 @@ class LongTermMemoryConsolidator:
                     for row in before_state.get("core_profile") or ():
                         pkey = str(row.get("profile_key") or "")
                         src_rng = str(row.get("source_turn_range") or "")
+                        # Do not resurrect pre-snapshot manual items explicitly deleted at/after snapshot
+                        del_ts = current_suppressed.get(f"{_MANUAL_DELETED_TOMBSTONE_PREFIX}core:{pkey}")
+                        if del_ts is not None and float(del_ts) >= snap_created_at:
+                            continue
                         # Do not resurrect L0 facts manually deleted after the snapshot
-                        if pkey in current_suppressed and src_rng != "manual":
+                        if (
+                            pkey
+                            and not pkey.startswith(_MANUAL_DELETED_TOMBSTONE_PREFIX)
+                            and pkey in current_suppressed
+                            and src_rng != "manual"
+                        ):
                             continue
                         conn.execute(
                             "INSERT OR REPLACE INTO memory_core_profile "
@@ -4456,6 +4729,10 @@ class LongTermMemoryConsolidator:
                         )
 
                     for row in before_state.get("open_loops") or ():
+                        lid = str(row.get("loop_id") or "")
+                        del_ts = current_suppressed.get(f"{_MANUAL_DELETED_TOMBSTONE_PREFIX}loop:{lid}")
+                        if del_ts is not None and float(del_ts) >= snap_created_at:
+                            continue
                         conn.execute(
                             "INSERT OR REPLACE INTO memory_open_loops "
                             "(loop_id, kind, title, detail, due_date, expires_at_date, status, "
@@ -4478,6 +4755,10 @@ class LongTermMemoryConsolidator:
                         )
 
                     for row in before_state.get("episodic") or ():
+                        eid = str(row.get("episode_id") or "")
+                        del_ts = current_suppressed.get(f"{_MANUAL_DELETED_TOMBSTONE_PREFIX}episodic:{eid}")
+                        if del_ts is not None and float(del_ts) >= snap_created_at:
+                            continue
                         conn.execute(
                             "INSERT OR REPLACE INTO memory_episodic "
                             "(episode_id, event_date, topic, emotion_tone, summary, keywords_json, "
@@ -4639,6 +4920,12 @@ class LongTermMemoryConsolidator:
         created = False
 
         with self._db_lock:
+            if self._closed:
+                return 503, {
+                    "ok": False,
+                    "error_code": "CONSOLIDATOR_CLOSED",
+                    "detail": "Long-term memory consolidator is closed",
+                }
             conn = self._ensure_conn_locked()
             with self._tx(conn):
                 if tier == "core":
@@ -4668,19 +4955,6 @@ class LongTermMemoryConsolidator:
                             eff_now,
                         ),
                     )
-                    # Lift tombstone if user manually re-creates a previously suppressed L0 key
-                    st_row = conn.execute(
-                        "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
-                    ).fetchone()
-                    sup_map = self._parse_suppressed_json(
-                        st_row["suppressed_l0_facts_json"] if st_row else "{}"
-                    )
-                    if item_id in sup_map:
-                        sup_map.pop(item_id, None)
-                        conn.execute(
-                            "UPDATE memory_consolidation_state SET suppressed_l0_facts_json = ? WHERE singleton_id = 1",
-                            (json.dumps(sup_map, ensure_ascii=False),),
-                        )
 
                 elif tier == "loop":
                     exists = conn.execute(
@@ -4748,6 +5022,27 @@ class LongTermMemoryConsolidator:
                         ),
                     )
 
+                # Clear manual_deleted tombstone (all 3 tiers) and L0 suppression tombstone (core)
+                st_row = conn.execute(
+                    "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
+                ).fetchone()
+                sup_map = self._parse_suppressed_json(
+                    st_row["suppressed_l0_facts_json"] if st_row else "{}"
+                )
+                sup_changed = False
+                manual_del_key = f"{_MANUAL_DELETED_TOMBSTONE_PREFIX}{tier}:{item_id}"
+                if manual_del_key in sup_map:
+                    sup_map.pop(manual_del_key, None)
+                    sup_changed = True
+                if tier == "core" and item_id in sup_map:
+                    sup_map.pop(item_id, None)
+                    sup_changed = True
+                if sup_changed:
+                    conn.execute(
+                        "UPDATE memory_consolidation_state SET suppressed_l0_facts_json = ? WHERE singleton_id = 1",
+                        (json.dumps(sup_map, ensure_ascii=False),),
+                    )
+
                 conn.execute(
                     "UPDATE memory_consolidation_state "
                     "SET memory_epoch = memory_epoch + 1, updated_at = ? WHERE singleton_id = 1",
@@ -4805,6 +5100,12 @@ class LongTermMemoryConsolidator:
         anchor_date = local_today(now_ts=eff_now, tz=eff_tz).isoformat()
 
         with self._db_lock:
+            if self._closed:
+                return 503, {
+                    "ok": False,
+                    "error_code": "CONSOLIDATOR_CLOSED",
+                    "detail": "Long-term memory consolidator is closed",
+                }
             conn = self._ensure_conn_locked()
             with self._tx(conn):
                 if norm_tier == "core":
@@ -4905,9 +5206,18 @@ class LongTermMemoryConsolidator:
         anchor_date = local_today(now_ts=eff_now, tz=eff_tz).isoformat()
 
         with self._db_lock:
+            if self._closed:
+                return 503, {
+                    "ok": False,
+                    "error_code": "CONSOLIDATOR_CLOSED",
+                    "detail": "Long-term memory consolidator is closed",
+                }
             conn = self._ensure_conn_locked()
             with self._tx(conn):
                 found = False
+                is_manual_row = False
+                l0_sup_tid: int | None = None
+
                 if norm_tier == "core":
                     old_row = conn.execute(
                         "SELECT source_turn_range FROM memory_core_profile WHERE profile_key = ?",
@@ -4919,6 +5229,8 @@ class LongTermMemoryConsolidator:
                     )
                     if cur.rowcount > 0:
                         found = True
+                        if old_row is not None and str(old_row["source_turn_range"] or "") == "manual":
+                            is_manual_row = True
 
                     # Check whether norm_id matches a live L0 fact or L0 seed prefix
                     live_l0, _, _ = self._collect_live_l0_state(
@@ -4935,12 +5247,6 @@ class LongTermMemoryConsolidator:
                         found = True
 
                     if found and is_l0_seed:
-                        st_row = conn.execute(
-                            "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
-                        ).fetchone()
-                        sup_map = self._parse_suppressed_json(
-                            st_row["suppressed_l0_facts_json"] if st_row else "{}"
-                        )
                         sup_tid = 0
                         if l0_match is not None and l0_match.get("source_turn_id") is not None:
                             sup_tid = int(l0_match["source_turn_id"])
@@ -4951,25 +5257,32 @@ class LongTermMemoryConsolidator:
                                 sup_tid = 0
                         elif eff_store is not None:
                             sup_tid = int(getattr(eff_store, "_turn_seq", 0) or 0)
-                        prev_sup = sup_map.get(norm_id, -1)
-                        sup_map[norm_id] = max(prev_sup, sup_tid)
-                        conn.execute(
-                            "UPDATE memory_consolidation_state SET suppressed_l0_facts_json = ? WHERE singleton_id = 1",
-                            (json.dumps(sup_map, ensure_ascii=False),),
-                        )
+                        l0_sup_tid = sup_tid
 
                 elif norm_tier == "loop":
+                    old_row = conn.execute(
+                        "SELECT source_turn_range FROM memory_open_loops WHERE loop_id = ?",
+                        (norm_id,),
+                    ).fetchone()
                     cur = conn.execute(
                         "DELETE FROM memory_open_loops WHERE loop_id = ?",
                         (norm_id,),
                     )
                     found = cur.rowcount > 0
+                    if found and old_row is not None and str(old_row["source_turn_range"] or "") == "manual":
+                        is_manual_row = True
                 else:
+                    old_row = conn.execute(
+                        "SELECT source_turn_range FROM memory_episodic WHERE episode_id = ?",
+                        (norm_id,),
+                    ).fetchone()
                     cur = conn.execute(
                         "DELETE FROM memory_episodic WHERE episode_id = ?",
                         (norm_id,),
                     )
                     found = cur.rowcount > 0
+                    if found and old_row is not None and str(old_row["source_turn_range"] or "") == "manual":
+                        is_manual_row = True
 
                 if not found:
                     return 404, {
@@ -4977,6 +5290,26 @@ class LongTermMemoryConsolidator:
                         "error_code": "NOT_FOUND",
                         "detail": f"Item not found: {norm_tier}/{norm_id}",
                     }
+
+                if l0_sup_tid is not None or is_manual_row:
+                    st_row = conn.execute(
+                        "SELECT suppressed_l0_facts_json FROM memory_consolidation_state WHERE singleton_id = 1"
+                    ).fetchone()
+                    sup_map = self._parse_suppressed_json(
+                        st_row["suppressed_l0_facts_json"] if st_row else "{}"
+                    )
+                    if l0_sup_tid is not None:
+                        try:
+                            prev_sup = int(sup_map.get(norm_id, -1))
+                        except (TypeError, ValueError):
+                            prev_sup = -1
+                        sup_map[norm_id] = max(prev_sup, l0_sup_tid)
+                    if is_manual_row:
+                        sup_map[f"{_MANUAL_DELETED_TOMBSTONE_PREFIX}{norm_tier}:{norm_id}"] = float(eff_now)
+                    conn.execute(
+                        "UPDATE memory_consolidation_state SET suppressed_l0_facts_json = ? WHERE singleton_id = 1",
+                        (json.dumps(sup_map, ensure_ascii=False),),
+                    )
 
                 conn.execute(
                     "UPDATE memory_consolidation_state "
@@ -5013,6 +5346,14 @@ class LongTermMemoryConsolidator:
         self.cancel_idle_timer()
         now = self._effective_now()
         with self._db_lock:
+            if self._closed:
+                return {
+                    "ok": False,
+                    "scope": "all",
+                    "cleared_ltm": False,
+                    "closed": True,
+                    "memory_epoch": self.get_memory_epoch(),
+                }
             conn = self._ensure_conn_locked()
             with self._tx(conn):
                 conn.execute("DELETE FROM memory_core_profile")
@@ -5173,22 +5514,28 @@ class LongTermMemoryConsolidator:
     export_debug_dump = get_public_ltm_payload
 
     def close(self) -> None:
-        """Idempotently cancel idle timer, close owned HTTPS pool, and close companion SQLite DB."""
+        """Idempotently cancel idle timer, close companion SQLite DB, and close owned HTTPS pool."""
         self._closed = True
         self.cancel_idle_timer()
+        with self._db_lock:
+            self._closed = True
+            conn = self._conn
+            self._conn = None
+            if conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         if self._owns_pool and self._pool is not None and hasattr(self._pool, "close_all"):
             try:
                 self._pool.close_all()
             except Exception:
                 pass
-        with self._db_lock:
-            conn = self._conn
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                self._conn = None
 
 
 # Required public alias matching design.md & tasks.md
