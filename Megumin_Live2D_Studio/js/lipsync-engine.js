@@ -68,11 +68,14 @@ const SIBILANT_POSE = Object.freeze({
 // Calibrated for -18.0 dBFS voiced-RMS normalized Megumin Qwen3-TTS speech + +2.5 dB preAnalysisGain
 export const DEFAULT_MIN_LOG_RMS = -2.25;
 export const DEFAULT_MAX_LOG_RMS = -0.80;
-export const LIPSYNC_PIPELINE_GROUP_DELAY_SEC = 0.048;
+export const LIPSYNC_PIPELINE_GROUP_DELAY_SEC = 0.012;
+export const MACOS_COREAUDIO_FALLBACK_LATENCY_SEC = 0.060;
+export const OUTPUT_LATENCY_RELIABLE_MIN_SEC = 0.035;
 export const PRE_ANALYSIS_GAIN_DB = 2.5;
 export const PRE_ANALYSIS_GAIN_LIN = Math.pow(10, PRE_ANALYSIS_GAIN_DB / 20);
 export const WLIPSYNC_FIXED_BLOCK_SIZE = 256;
-export const RUNNING_PEAK_FLOOR = 0.085;
+export const RUNNING_PEAK_FLOOR = 0.13;
+export const ADAPTIVE_RMS_NOISE_FLOOR = 0.022;
 export const LIPSYNC_TIMING_CONSTANTS = Object.freeze({
   volAttackTc: 0.010,
   gateAttackTc: 0.008,
@@ -186,6 +189,7 @@ export class MeguminLipSyncEngine {
     this._lastDelaySec = -1;
 
     // Runtime DSP states
+    this.noiseFloor = ADAPTIVE_RMS_NOISE_FLOOR;
     this._smoothVowels = emptyVowels();
     this._smoothVolume = 0;
     this._fastEnv = 0;
@@ -627,9 +631,25 @@ export class MeguminLipSyncEngine {
     return clamp(base + out, 0, 1.0);
   }
 
+  /**
+   * Independent hardware acoustic output latency estimator.
+   * macOS Safari/Chrome frequently report outputLatency=0 or <35ms despite real CoreAudio
+   * HAL buffering; fall back to realistic 60ms CoreAudio baseline when <35ms or non-finite.
+   */
+  getEstimatedAcousticLatencySec() {
+    const ctx = this.audioContext;
+    if (!ctx) return MACOS_COREAUDIO_FALLBACK_LATENCY_SEC;
+    const out = Number(ctx.outputLatency);
+    if (!Number.isFinite(out) || out < OUTPUT_LATENCY_RELIABLE_MIN_SEC) {
+      return MACOS_COREAUDIO_FALLBACK_LATENCY_SEC;
+    }
+    const base = Number.isFinite(ctx.baseLatency) && ctx.baseLatency > 0 ? ctx.baseLatency : 0;
+    return clamp(base + out, 0, 1.0);
+  }
+
   getAnalysisDelaySec() {
     return clamp(
-      this.getHardwareOutputLatencySec() - LIPSYNC_PIPELINE_GROUP_DELAY_SEC + this._syncOffsetSec,
+      this.getEstimatedAcousticLatencySec() - LIPSYNC_PIPELINE_GROUP_DELAY_SEC + this._syncOffsetSec,
       0,
       0.75,
     );
@@ -640,7 +660,7 @@ export class MeguminLipSyncEngine {
   }
 
   getLatencyInfo() {
-    const hwSec = this.getHardwareOutputLatencySec();
+    const hwSec = this.getEstimatedAcousticLatencySec();
     const totalSec = this.getAnalysisDelaySec();
     return {
       hardwareMs: Math.round(hwSec * 1000),
@@ -706,8 +726,11 @@ export class MeguminLipSyncEngine {
     }
   }
 
-  reset() {
-    this._mutedUntilSpeaking = true;
+  /**
+   * Lightweight inter-segment envelope reset so residual open-mouth state from a prior
+   * segment does not leak into the onset of the next segment before acoustic playback starts.
+   */
+  resetSegmentEnvelope() {
     this._externalFrame = null;
     this._smoothVowels = emptyVowels();
     this._smoothVolume = 0;
@@ -722,6 +745,11 @@ export class MeguminLipSyncEngine {
     this._params.PARAM_MOUTH_SCALE = 0;
     this._params.PARAM_MOUTH_SCALE_Y = 0;
     this._params.PARAM_MOUTH_POS_Y = 0;
+  }
+
+  reset() {
+    this.resetSegmentEnvelope();
+    this._mutedUntilSpeaking = true;
   }
 
   /**
@@ -935,20 +963,32 @@ export class MeguminLipSyncEngine {
     const postSpeechSilent = !isSpeaking && spec.rms < 0.008;
 
     // --- 1. Adaptive loudness & syllable-contrast envelope ---
-    // Track running voiced peak so quiet & energetic lines both articulate clearly
-    if (spec.rms > this._runningPeak) {
-      this._runningPeak += (spec.rms - this._runningPeak) * expAlpha(dt, 0.08);
+    // Track running voiced peak so quiet & energetic lines both articulate clearly.
+    // Only engage adaptive gain when spec.rms exceeds this.noiseFloor * 1.6 (with 0.13 floor),
+    // preventing utterance-start breath / quantization noise from triggering premature mouth open.
+    const adaptiveGateRms = this.noiseFloor * 1.6;
+    const aboveAdaptiveGate = spec.rms > adaptiveGateRms;
+    let adaptiveRms = 0;
+    if (aboveAdaptiveGate) {
+      if (spec.rms > this._runningPeak) {
+        this._runningPeak += (spec.rms - this._runningPeak) * expAlpha(dt, 0.08);
+      } else {
+        const decayTarget = Math.max(RUNNING_PEAK_FLOOR, spec.rms);
+        this._runningPeak += (decayTarget - this._runningPeak) * expAlpha(dt, 1.35);
+      }
+      adaptiveRms = clamp(spec.rms / Math.max(this._runningPeak, RUNNING_PEAK_FLOOR), 0, 1.35);
     } else {
-      const decayTarget = Math.max(RUNNING_PEAK_FLOOR, spec.rms);
-      this._runningPeak += (decayTarget - this._runningPeak) * expAlpha(dt, 1.35);
+      this._runningPeak += (RUNNING_PEAK_FLOOR - this._runningPeak) * expAlpha(dt, 1.35);
     }
-    const adaptiveRms = clamp(spec.rms / Math.max(this._runningPeak, RUNNING_PEAK_FLOOR), 0, 1.35);
 
     // Blend calibrated log-RMS with adaptive linear RMS; fold in wLipSync volume when active.
     // Weighting adaptive linear RMS higher preserves crisp inter-syllable consonant dips
     // instead of log-compressing 15dB valleys into a constantly open jaw.
     const logWeight = this._rapidMode ? 0.22 : 0.34;
-    let rawVol = logWeight * spec.logVol + (1 - logWeight) * Math.min(1, adaptiveRms);
+    const gatedLogVol = aboveAdaptiveGate
+      ? spec.logVol
+      : spec.logVol * Math.pow(clamp(spec.rms / Math.max(1e-5, adaptiveGateRms), 0, 1), 2);
+    let rawVol = logWeight * gatedLogVol + (1 - logWeight) * Math.min(1, adaptiveRms);
     if (!usingExternal && engine === 'wlipsync' && this.wlipsyncNode && !postSpeechSilent) {
       const wVol = clamp(finiteOr(this.wlipsyncNode.volume, 0), 0, 1);
       const nodeWeight = this._rapidMode ? 0.20 : 0.30;

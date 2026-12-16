@@ -976,7 +976,7 @@ import * as AD from __AD_PATH__;
 
 if (
   AD.TARGET_VOICED_RMS_DBFS !== -18.0 ||
-  AD.VOICED_GATE_DBFS !== -42.0 ||
+  AD.VOICED_GATE_DBFS !== -32.0 ||
   AD.MAX_MAKEUP_GAIN_DB !== 9.0 ||
   AD.MIN_MAKEUP_GAIN_DB !== -9.0 ||
   AD.SOFT_KNEE_START_DBFS !== -3.0 ||
@@ -1048,7 +1048,7 @@ function makeSpeechUtterance(voicedDbfs, breathDbfs = -55.0) {
 function measureVoicedDbfs(buf) {
   const frame = 480;
   let sumSq = 0, count = 0;
-  const gateLin = Math.pow(10, -42.0 / 20);
+  const gateLin = Math.pow(10, -32.0 / 20);
   for (let off = 0; off + frame <= buf.length; off += frame) {
     let e = 0;
     for (let i = 0; i < frame; i++) e += buf[off + i] * buf[off + i];
@@ -1095,24 +1095,26 @@ for (const inDb of [-25.0, -18.0, -10.0]) {
   }
 }
 
-// 2) +9.0 dB cap on -34 dBFS speech & 0 dB protection on -55 dBFS pure breath noise
-const ultra = makeSpeechUtterance(-34.0, -55.0);
+// 2) +9.0 dB cap on -29 dBFS speech & 0 dB protection on -35 / -55 dBFS pure breath noise (below -32 dBFS gate)
+const ultra = makeSpeechUtterance(-29.0, -55.0);
 const ultraRes = AD.processFullWavDynamics(ultra, {
   sampleRate: SR, emotion: 'neutral', intensity: 'low', flavor: 'default',
   dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue', enableTimeStretch: false,
 });
 const boostDb = measureVoicedDbfs(ultraRes.speakerF32) - measureVoicedDbfs(ultra);
 if (boostDb < 8.85 || boostDb > 9.05) {
-  throw new Error('Expected +9.0 dB makeup cap on -34 dBFS, got ' + boostDb);
+  throw new Error('Expected +9.0 dB makeup cap on -29 dBFS, got ' + boostDb);
 }
-const breathOnly = makeSpeechUtterance(-55.0, -55.0);
-const breathRes = AD.processFullWavDynamics(breathOnly, {
-  sampleRate: SR, emotion: 'neutral', intensity: 'low', flavor: 'default',
-  dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue', enableTimeStretch: false,
-});
-const breathRatioDb = 20 * Math.log10(maxAbs(breathRes.speakerF32) / Math.max(1e-9, maxAbs(breathOnly)));
-if (breathRatioDb > 0.1) {
-  throw new Error('Pure breath noise below -42 dBFS gate should not be boosted: ' + breathRatioDb);
+for (const breathDb of [-55.0, -35.0]) {
+  const breathOnly = makeSpeechUtterance(breathDb, breathDb);
+  const breathRes = AD.processFullWavDynamics(breathOnly, {
+    sampleRate: SR, emotion: 'neutral', intensity: 'low', flavor: 'default',
+    dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue', enableTimeStretch: false,
+  });
+  const breathRatioDb = 20 * Math.log10(maxAbs(breathRes.speakerF32) / Math.max(1e-9, maxAbs(breathOnly)));
+  if (breathRatioDb > 0.1) {
+    throw new Error('Pure breath noise below -32 dBFS gate (' + breathDb + ') should not be boosted: ' + breathRatioDb);
+  }
 }
 
 // 3) Monotonic emotion dB gradient + OFF bypass + bit-exact Int16 passthrough + limiter
@@ -1364,10 +1366,10 @@ const pExh = buildBilingualTtsPayload(base, { text: 'もう動けません……
 const pGentle = buildBilingualTtsPayload(base, { text: 'お疲れ様です。', lang: 'ja' }, {
   emotion: 'happy', intensity: 'low', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue',
 });
-if (Math.abs(pChant.temperature - 0.78) > 1e-6 || Math.abs(pChant.top_p - 0.88) > 1e-6) {
+if (Math.abs(pChant.temperature - 0.72) > 1e-6 || Math.abs(pChant.top_p - 0.88) > 1e-6) {
   throw new Error('chant sampling mismatch: ' + JSON.stringify(pChant));
 }
-if (Math.abs(pFierce.temperature - 0.78) > 1e-6 || Math.abs(pFierce.top_p - 0.88) > 1e-6) {
+if (Math.abs(pFierce.temperature - 0.72) > 1e-6 || Math.abs(pFierce.top_p - 0.88) > 1e-6) {
   throw new Error('fierce sampling mismatch: ' + JSON.stringify(pFierce));
 }
 if (Math.abs(pExh.temperature - 0.66) > 1e-6 || Math.abs(pExh.top_p - 0.82) > 1e-6) {
@@ -1377,14 +1379,14 @@ if (Math.abs(pGentle.temperature - 0.68) > 1e-6 || Math.abs(pGentle.top_p - 0.83
   throw new Error('gentle sampling mismatch: ' + JSON.stringify(pGentle));
 }
 
-// Extreme base values clamped to [0.55, 0.85] / [0.75, 0.92]
+// Extreme base values clamped to [0.55, 0.72] / [0.75, 0.92]
 const hi = resolveDynamicTtsSampling(1.25, 0.99, {
   emotion: 'excited', intensity: 'high', flavor: 'chant', dynamicAudioEnabled: true, mode: 'dialogue',
 });
 const lo = resolveDynamicTtsSampling(0.20, 0.50, {
   emotion: 'sad', intensity: 'low', flavor: 'exhausted', dynamicAudioEnabled: true, mode: 'dialogue',
 });
-if (hi.temperature !== 0.85 || hi.top_p !== 0.92 || lo.temperature !== 0.55 || lo.top_p !== 0.75) {
+if (hi.temperature !== 0.72 || hi.top_p !== 0.92 || lo.temperature !== 0.55 || lo.top_p !== 0.75) {
   throw new Error('Dynamic sampling clamp breached: ' + JSON.stringify({ hi, lo }));
 }
 

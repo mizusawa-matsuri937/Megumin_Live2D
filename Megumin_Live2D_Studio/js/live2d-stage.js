@@ -2069,6 +2069,7 @@ export class MeguminLive2DStage {
     initialCameraMode = 'half',
     initialVfxPreset = 'crimson_magic_circle',
     initialSfxEnabled = false,
+    petMode = false,
   } = {}) {
     this.canvas = canvas;
     this.stageArea = stageArea;
@@ -2270,6 +2271,19 @@ export class MeguminLive2DStage {
     this._talkPhase = 0;
     this._talkEnergySmooth = 0;
     this._resizeObserver = null;
+    this._canvasRect = null;
+    this._boundRefreshCanvasRect = null;
+    this.petMode = Boolean(petMode);
+    this._petMaskRawGrid = null;
+    this._petMaskPacked = null;
+    this._petMaskLastHash = 0;
+    this._petMaskEncodedHash = -1;
+    this._petMaskLastB64 = '';
+    this._petMaskLastNonZeroCount = 0;
+    this._petMaskLastHitRatio = 0;
+    this._petMaskLastBounds = null;
+    this._petMaskLastUiRects = [];
+    this._petMaskLastFallbackUsed = false;
 
     this.lastLipSync = null;
     this.lastAppliedMouth = {
@@ -2314,7 +2328,7 @@ export class MeguminLive2DStage {
       resizeTo: this.stageArea,
       backgroundAlpha: 0,
       antialias: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       autoDensity: true,
     });
@@ -3225,8 +3239,35 @@ export class MeguminLive2DStage {
     return resolved;
   }
 
+  _refreshCanvasRect() {
+    if (!this.canvas || typeof this.canvas.getBoundingClientRect !== 'function') {
+      this._canvasRect = null;
+      return null;
+    }
+    const r = this.canvas.getBoundingClientRect();
+    if (r && r.width > 0 && r.height > 0) {
+      this._canvasRect = {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+      };
+    } else {
+      this._canvasRect = null;
+    }
+    return this._canvasRect;
+  }
+
+  _getCanvasRect() {
+    if (this._canvasRect && this._canvasRect.width > 0 && this._canvasRect.height > 0) {
+      return this._canvasRect;
+    }
+    return this._refreshCanvasRect();
+  }
+
   _bindStageInteractions() {
     const canvas = this.canvas;
+    this._refreshCanvasRect();
 
     canvas.addEventListener(
       'wheel',
@@ -3234,7 +3275,8 @@ export class MeguminLive2DStage {
         if (!this.model) return;
         e.preventDefault();
         this._camTween.active = false;
-        const rect = canvas.getBoundingClientRect();
+        const rect = this._getCanvasRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
         const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -3294,15 +3336,26 @@ export class MeguminLive2DStage {
       this.setFraming(this.framing, { immediate: true });
     });
 
+    this._boundRefreshCanvasRect = () => {
+      this._refreshCanvasRect();
+    };
+    window.addEventListener('resize', this._boundRefreshCanvasRect, { passive: true });
+    window.addEventListener('scroll', this._boundRefreshCanvasRect, { passive: true, capture: true });
+
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         if (this.app) this.app.resize();
         this.setFraming(this.framing, { immediate: true });
+        this._refreshCanvasRect();
       });
-      this._resizeObserver.observe(this.stageArea);
+      if (this.stageArea) this._resizeObserver.observe(this.stageArea);
+      if (canvas && canvas !== this.stageArea) this._resizeObserver.observe(canvas);
     } else {
       window.addEventListener('resize', () => {
-        setTimeout(() => this.setFraming(this.framing, { immediate: true }), 60);
+        setTimeout(() => {
+          this.setFraming(this.framing, { immediate: true });
+          this._refreshCanvasRect();
+        }, 60);
       });
     }
   }
@@ -3318,8 +3371,8 @@ export class MeguminLive2DStage {
     this.gaze.pointerActive = true;
     if (!this.followPointer || !this.model || !this.app) return;
 
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    const rect = this._getCanvasRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
 
     const px = clientX - rect.left;
     const py = clientY - rect.top;
@@ -6206,6 +6259,433 @@ export class MeguminLive2DStage {
       carrierReloaded,
       carrierId: this._currentCarrierId,
       slots: { ...this._standardSlots },
+    };
+  }
+
+  setPetMode(enabled) {
+    this.petMode = Boolean(enabled);
+    return this.petMode;
+  }
+
+  /**
+   * Zero-readback CPU-side Cubism geometric projection onto a cols x rows hit grid.
+   * Compatible with WebGL preserveDrawingBuffer: false (zero framebuffer copy / zero GPU stall).
+   */
+  rasterizeModelHitGrid(outGrid, cols = 96, rows = 144, opts = {}) {
+    const c = Math.max(1, (Number(cols) | 0) || 96);
+    const r = Math.max(1, (Number(rows) | 0) || 144);
+    const total = c * r;
+    const grid = outGrid && outGrid.length >= total ? outGrid : new Uint8Array(total);
+    grid.fill(0);
+
+    const model = this.model;
+    if (!model || model.visible === false || (Number.isFinite(model.alpha) && model.alpha <= 0.01)) {
+      return { grid, filledCount: 0, source: 'empty' };
+    }
+
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const vp = this._getViewportSize();
+    const vw = Number.isFinite(Number(safeOpts.viewportW)) && Number(safeOpts.viewportW) > 0
+      ? Number(safeOpts.viewportW)
+      : vp.w;
+    const vh = Number.isFinite(Number(safeOpts.viewportH)) && Number(safeOpts.viewportH) > 0
+      ? Number(safeOpts.viewportH)
+      : vp.h;
+    if (vw <= 0 || vh <= 0) {
+      return { grid, filledCount: 0, source: 'empty' };
+    }
+
+    const fallbackCam = computeNormalizedCameraTransform({
+      mode: this.framing === 'closeup' ? 'closeup' : this._cameraMode,
+      viewportW: vw,
+      viewportH: vh,
+      minYDefault: this._minYDefault,
+    });
+    const scaleX =
+      model.scale && Number.isFinite(model.scale.x) && model.scale.x > 0
+        ? model.scale.x
+        : fallbackCam.scale;
+    const scaleY =
+      model.scale && Number.isFinite(model.scale.y) && model.scale.y > 0
+        ? model.scale.y
+        : scaleX;
+    const mx = Number.isFinite(model.x) ? model.x : fallbackCam.x;
+    const my = Number.isFinite(model.y) ? model.y : fallbackCam.y;
+
+    const cm = model.internalModel?.coreModel || this._lastCoreModel || null;
+    const raw = cm && (cm._model || cm);
+    const drawables = raw && raw.drawables;
+    if (drawables && Number(drawables.count) > 0 && drawables.vertexPositions) {
+      const count = drawables.count | 0;
+      const ops = drawables.opacities || null;
+      const flags = drawables.dynamicFlags || null;
+      const vps = drawables.vertexPositions;
+      const idxs = drawables.indices || null;
+      const ci = raw.canvasinfo || null;
+      const ppu = Number(ci?.PixelsPerUnit) > 0 ? Number(ci.PixelsPerUnit) : 1.0;
+      const originX = Number.isFinite(Number(ci?.CanvasOriginX))
+        ? Number(ci.CanvasOriginX)
+        : CANVAS_ORIGIN_X;
+      const originY = Number.isFinite(Number(ci?.CanvasOriginY))
+        ? Number(ci.CanvasOriginY)
+        : CANVAS_ORIGIN_Y;
+
+      const invW = c / vw;
+      const invH = r / vh;
+      const sxScale = scaleX * ppu * invW;
+      const syScale = scaleY * ppu * invH;
+      const ox = (mx + scaleX * originX) * invW;
+      const oy = (my + scaleY * originY) * invH;
+      let filledCount = 0;
+
+      for (let d = 0; d < count; d += 1) {
+        if (ops && ops[d] <= 0.05) continue;
+        if (flags && (flags[d] & 1) === 0) continue;
+        const vpArr = vps[d];
+        if (!vpArr || vpArr.length < 6) continue;
+        const ind = idxs && idxs[d];
+
+        if (ind && ind.length >= 3) {
+          const indLen = ind.length;
+          for (let t = 0; t < indLen; t += 3) {
+            const i0 = ind[t] << 1;
+            const i1 = ind[t + 1] << 1;
+            const i2 = ind[t + 2] << 1;
+            if (i0 + 1 >= vpArr.length || i1 + 1 >= vpArr.length || i2 + 1 >= vpArr.length) continue;
+            const x0 = ox + vpArr[i0] * sxScale;
+            const y0 = oy - vpArr[i0 + 1] * syScale;
+            const x1 = ox + vpArr[i1] * sxScale;
+            const y1 = oy - vpArr[i1 + 1] * syScale;
+            const x2 = ox + vpArr[i2] * sxScale;
+            const y2 = oy - vpArr[i2 + 1] * syScale;
+            if (
+              !Number.isFinite(x0) || !Number.isFinite(y0) ||
+              !Number.isFinite(x1) || !Number.isFinite(y1) ||
+              !Number.isFinite(x2) || !Number.isFinite(y2)
+            ) {
+              continue;
+            }
+            const minX = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+            const maxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+            const minY = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+            const maxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+            const gx0 = minX < 0 ? 0 : (minX >= c ? c : minX | 0);
+            const gx1 = maxX < 0 ? -1 : (maxX >= c ? c - 1 : maxX | 0);
+            const gy0 = minY < 0 ? 0 : (minY >= r ? r : minY | 0);
+            const gy1 = maxY < 0 ? -1 : (maxY >= r ? r - 1 : maxY | 0);
+            if (gx0 > gx1 || gy0 > gy1) continue;
+            if (gx0 === gx1 && gy0 === gy1) {
+              const cell = gy0 * c + gx0;
+              if (!grid[cell]) {
+                grid[cell] = 1;
+                filledCount += 1;
+              }
+              continue;
+            }
+            const dx01 = x1 - x0;
+            const dy01 = y1 - y0;
+            const dx12 = x2 - x1;
+            const dy12 = y2 - y1;
+            const dx20 = x0 - x2;
+            const dy20 = y0 - y2;
+            const area = dx01 * (y2 - y0) - dy01 * (x2 - x0);
+            if (area > -1e-4 && area < 1e-4) {
+              const cell = gy0 * c + gx0;
+              if (!grid[cell]) {
+                grid[cell] = 1;
+                filledCount += 1;
+              }
+              continue;
+            }
+            const sign = area > 0 ? 1 : -1;
+            for (let gy = gy0; gy <= gy1; gy += 1) {
+              const py = gy + 0.5;
+              const rowOff = gy * c;
+              for (let gx = gx0; gx <= gx1; gx += 1) {
+                if (grid[rowOff + gx]) continue;
+                const px = gx + 0.5;
+                if ((dx01 * (py - y0) - dy01 * (px - x0)) * sign < -0.25) continue;
+                if ((dx12 * (py - y1) - dy12 * (px - x1)) * sign < -0.25) continue;
+                if ((dx20 * (py - y2) - dy20 * (px - x2)) * sign < -0.25) continue;
+                grid[rowOff + gx] = 1;
+                filledCount += 1;
+              }
+            }
+          }
+        } else {
+          // Vertex-envelope fallback when indices are unavailable
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          for (let k = 0; k < vpArr.length; k += 2) {
+            const gx = ox + vpArr[k] * sxScale;
+            const gy = oy - vpArr[k + 1] * syScale;
+            if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
+            if (gx < minX) minX = gx;
+            if (gx > maxX) maxX = gx;
+            if (gy < minY) minY = gy;
+            if (gy > maxY) maxY = gy;
+          }
+          const gx0 = minX < 0 ? 0 : (minX >= c ? c : minX | 0);
+          const gx1 = maxX < 0 ? -1 : (maxX >= c ? c - 1 : maxX | 0);
+          const gy0 = minY < 0 ? 0 : (minY >= r ? r : minY | 0);
+          const gy1 = maxY < 0 ? -1 : (maxY >= r ? r - 1 : maxY | 0);
+          for (let gy = gy0; gy <= gy1; gy += 1) {
+            const rowOff = gy * c;
+            for (let gx = gx0; gx <= gx1; gx += 1) {
+              if (!grid[rowOff + gx]) {
+                grid[rowOff + gx] = 1;
+                filledCount += 1;
+              }
+            }
+          }
+        }
+      }
+      if (filledCount > 0) {
+        return { grid, filledCount, source: 'cubism_drawables' };
+      }
+    }
+
+    // Geometric parts-envelope fallback from PIXI model bounds (for lightweight/mock models)
+    let bx = mx;
+    let by = my;
+    let bw = Number.isFinite(model.width) && model.width > 0 ? model.width : scaleX * 3000.0;
+    let bh = Number.isFinite(model.height) && model.height > 0 ? model.height : scaleY * 4500.0;
+    if (typeof model.getBounds === 'function') {
+      try {
+        const b = model.getBounds();
+        if (b && Number.isFinite(b.width) && b.width > 1 && Number.isFinite(b.height) && b.height > 1) {
+          bx = b.x;
+          by = b.y;
+          bw = b.width;
+          bh = b.height;
+        }
+      } catch {}
+    }
+    const normX0 = clamp(bx / vw, 0, 1);
+    const normY0 = clamp(by / vh, 0, 1);
+    const normX1 = clamp((bx + bw) / vw, 0, 1);
+    const normY1 = clamp((by + bh) / vh, 0, 1);
+    const spanX = normX1 - normX0;
+    const spanY = normY1 - normY0;
+    if (spanX <= 0.01 || spanY <= 0.01) {
+      return { grid, filledCount: 0, source: 'empty' };
+    }
+
+    const gyLo = Math.max(0, Math.floor(normY0 * r));
+    const gyHi = Math.min(r - 1, Math.ceil(normY1 * r));
+    const gxLo = Math.max(0, Math.floor(normX0 * c));
+    const gxHi = Math.min(c - 1, Math.ceil(normX1 * c));
+    let filledCount = 0;
+    for (let gy = gyLo; gy <= gyHi; gy += 1) {
+      const uY = ((gy + 0.5) / r - normY0) / spanY;
+      let halfW = 0.28;
+      if (uY < 0.14) halfW = 0.44;
+      else if (uY < 0.30) halfW = 0.30;
+      else if (uY < 0.66) halfW = 0.36;
+      else halfW = 0.22;
+      const rowOff = gy * c;
+      for (let gx = gxLo; gx <= gxHi; gx += 1) {
+        const uX = ((gx + 0.5) / c - normX0) / spanX;
+        if (Math.abs(uX - 0.5) <= halfW) {
+          grid[rowOff + gx] = 1;
+          filledCount += 1;
+        }
+      }
+    }
+    return { grid, filledCount, source: filledCount > 0 ? 'model_bounds' : 'empty' };
+  }
+
+  /**
+   * Compute 96x144 3x3-dilated 1-bit alpha hit-mask (1728 bytes) for ?mode=pet without GPU readback.
+   * Lazy-skips in non-pet mode; computes FNV-1a hash first and skips Base64 encoding when unchanged.
+   */
+  computePetAlphaMask(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cols = Math.max(1, (Number(safeOpts.cols) | 0) || 96);
+    const rows = Math.max(1, (Number(safeOpts.rows) | 0) || 144);
+    const total = cols * rows;
+    const byteLength = Math.ceil(total / 8);
+    const uiRects = Array.isArray(safeOpts.uiRects) ? safeOpts.uiRects : [];
+
+    if (
+      !this.petMode &&
+      safeOpts.forceCompute !== true &&
+      safeOpts.forcePost !== true &&
+      !safeOpts.rgbaBytes &&
+      safeOpts.forceCapsuleFallback !== true
+    ) {
+      return {
+        cols,
+        rows,
+        byteLength,
+        maskB64: this._petMaskLastB64,
+        hash: this._petMaskLastHash,
+        nonZeroCount: this._petMaskLastNonZeroCount,
+        hitRatio: this._petMaskLastHitRatio,
+        characterBounds: this._petMaskLastBounds,
+        uiRects: this._petMaskLastUiRects,
+        fallbackUsed: this._petMaskLastFallbackUsed,
+        skipped: true,
+      };
+    }
+
+    const useDefaultBufs = cols === 96 && rows === 144;
+    if (useDefaultBufs) {
+      if (!this._petMaskRawGrid) this._petMaskRawGrid = new Uint8Array(total);
+      if (!this._petMaskPacked) this._petMaskPacked = new Uint8Array(byteLength);
+    }
+    const rawHit = useDefaultBufs ? this._petMaskRawGrid : new Uint8Array(total);
+    const packed = useDefaultBufs ? this._petMaskPacked : new Uint8Array(byteLength);
+
+    if (safeOpts.rgbaBytes) {
+      rawHit.fill(0);
+      const alphaThreshold = Number.isFinite(Number(safeOpts.alphaThreshold))
+        ? Number(safeOpts.alphaThreshold)
+        : 18;
+      const rgbaBytes = safeOpts.rgbaBytes;
+      const maxRgba = Math.min(total, Math.floor(rgbaBytes.length / 4));
+      for (let i = 0; i < maxRgba; i += 1) {
+        if (rgbaBytes[i * 4 + 3] >= alphaThreshold) rawHit[i] = 1;
+      }
+    } else {
+      this.rasterizeModelHitGrid(rawHit, cols, rows, safeOpts);
+    }
+
+    packed.fill(0);
+    let hash = 0x811c9dc5;
+    let nonZeroCount = 0;
+    let minCol = cols;
+    let minRow = rows;
+    let maxCol = -1;
+    let maxRow = -1;
+
+    for (let y = 0; y < rows; y += 1) {
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y + 1 < rows ? y + 1 : rows - 1;
+      for (let x = 0; x < cols; x += 1) {
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x + 1 < cols ? x + 1 : cols - 1;
+        let hit = 0;
+        for (let ny = y0; ny <= y1 && !hit; ny += 1) {
+          const rowOff = ny * cols;
+          for (let nx = x0; nx <= x1; nx += 1) {
+            if (rawHit[rowOff + nx]) {
+              hit = 1;
+              break;
+            }
+          }
+        }
+        const idx = y * cols + x;
+        if (hit) {
+          packed[idx >> 3] |= 1 << (idx & 7);
+          nonZeroCount += 1;
+          if (x < minCol) minCol = x;
+          if (x > maxCol) maxCol = x;
+          if (y < minRow) minRow = y;
+          if (y > maxRow) maxRow = y;
+        }
+        if ((idx & 7) === 7) {
+          hash ^= packed[idx >> 3];
+          hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+      }
+    }
+
+    let fallbackUsed = false;
+    let characterBounds =
+      nonZeroCount > 0
+        ? {
+            minX: Number((minCol / cols).toFixed(4)),
+            minY: Number((minRow / rows).toFixed(4)),
+            maxX: Number(((maxCol + 1) / cols).toFixed(4)),
+            maxY: Number(((maxRow + 1) / rows).toFixed(4)),
+          }
+        : null;
+
+    if (nonZeroCount === 0 && (Boolean(this.model) || safeOpts.forceCapsuleFallback === true)) {
+      packed.fill(0);
+      const xLo = Math.floor(0.24 * cols);
+      const xHi = Math.min(cols - 1, Math.ceil(0.76 * cols));
+      const yLo = Math.floor(0.08 * rows);
+      const yHi = Math.min(rows - 1, Math.ceil(0.95 * rows));
+      hash = 0x811c9dc5;
+      nonZeroCount = 0;
+      for (let y = 0; y < rows; y += 1) {
+        const inY = y >= yLo && y <= yHi;
+        for (let x = 0; x < cols; x += 1) {
+          const idx = y * cols + x;
+          if (inY && x >= xLo && x <= xHi) {
+            packed[idx >> 3] |= 1 << (idx & 7);
+            nonZeroCount += 1;
+          }
+          if ((idx & 7) === 7) {
+            hash ^= packed[idx >> 3];
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+          }
+        }
+      }
+      characterBounds = { minX: 0.24, minY: 0.08, maxX: 0.76, maxY: 0.95 };
+      fallbackUsed = true;
+    }
+
+    // Fold normalized DOM uiRects into FNV-1a hash BEFORE deciding whether to Base64-encode
+    let combinedHash = hash >>> 0;
+    for (let i = 0; i < uiRects.length; i += 1) {
+      const rc = uiRects[i];
+      if (!rc) continue;
+      const vals = [
+        i + 1,
+        Math.round((Number(rc.x) || 0) * 10000),
+        Math.round((Number(rc.y) || 0) * 10000),
+        Math.round((Number(rc.w) || 0) * 10000),
+        Math.round((Number(rc.h) || 0) * 10000),
+      ];
+      for (let j = 0; j < vals.length; j += 1) {
+        const v = vals[j] | 0;
+        combinedHash ^= v & 0xff;
+        combinedHash = Math.imul(combinedHash, 0x01000193) >>> 0;
+        combinedHash ^= (v >> 8) & 0xff;
+        combinedHash = Math.imul(combinedHash, 0x01000193) >>> 0;
+      }
+    }
+    combinedHash = combinedHash >>> 0;
+
+    const hashChanged = combinedHash !== this._petMaskEncodedHash;
+    let maskB64 = this._petMaskLastB64;
+    if (hashChanged) {
+      let binary = '';
+      for (let i = 0; i < packed.length; i += 512) {
+        const end = Math.min(packed.length, i + 512);
+        for (let j = i; j < end; j += 1) {
+          binary += String.fromCharCode(packed[j]);
+        }
+      }
+      maskB64 = typeof btoa === 'function' ? btoa(binary) : '';
+      this._petMaskLastB64 = maskB64;
+      this._petMaskEncodedHash = combinedHash;
+    }
+
+    const hitRatio = Number((total > 0 ? nonZeroCount / total : 0).toFixed(6));
+    this._petMaskLastHash = combinedHash;
+    this._petMaskLastNonZeroCount = nonZeroCount;
+    this._petMaskLastHitRatio = hitRatio;
+    this._petMaskLastBounds = characterBounds;
+    this._petMaskLastUiRects = uiRects;
+    this._petMaskLastFallbackUsed = fallbackUsed;
+
+    return {
+      cols,
+      rows,
+      byteLength,
+      maskB64,
+      hash: combinedHash,
+      nonZeroCount,
+      hitRatio,
+      characterBounds,
+      uiRects,
+      fallbackUsed,
     };
   }
 

@@ -25,24 +25,37 @@ import {
 } from './audio-dynamics.js';
 
 export const CLOCK_WATCHDOG_DELAY_MS = 220;
+export const STREAM_INITIAL_PREBUFFER_SEC = 0.095;
+export const STREAM_COSINE_RAMP_SEC = 0.0025;
+export const TTS_CHUNK_IDLE_TIMEOUT_MS = 15000;
 
+// Task 9.5: raise streaming first-chunk jitter pre-buffer from 0.032s (0.068s WSOLA)
+// to 0.095s (95ms) so macOS CoreAudio + chunk arrival jitter never underruns.
 export function computeInitialLeadSec(speedRate = 1.0) {
   const r = Number(speedRate);
-  return Number.isFinite(r) && r > 1.01 ? 0.068 : 0.032;
+  return Number.isFinite(r) && r > 1.01
+    ? STREAM_INITIAL_PREBUFFER_SEC
+    : STREAM_INITIAL_PREBUFFER_SEC;
 }
 
 /**
- * Apply a 2ms raised-cosine micro-ramp on splice boundaries (without mutating the input array)
- * so mid-stream underrun re-anchoring produces zero audible clicks or pops.
+ * Apply a 2.5ms raised-cosine micro-ramp on splice/final boundaries (without mutating the input array)
+ * so mid-stream underrun re-anchoring and final chunk endings produce zero audible clicks or pops.
  */
 export function applyCosineMicroRamp(
   samples,
   sampleRate = 24000,
-  { fadeIn = true, fadeOut = false } = {},
+  { fadeIn = true, fadeOut = false, rampSec = STREAM_COSINE_RAMP_SEC } = {},
 ) {
   if (!samples || !samples.length) return new Float32Array(0);
   const out = new Float32Array(samples);
-  const rampN = Math.min(out.length, computeSpliceRampSamples(sampleRate));
+  const sr = Math.max(8000, Number(sampleRate) || 24000);
+  const requestedSec =
+    Number.isFinite(Number(rampSec)) && Number(rampSec) > 0
+      ? Number(rampSec)
+      : STREAM_COSINE_RAMP_SEC;
+  const maxRamp = fadeIn && fadeOut ? Math.floor(out.length / 2) : out.length;
+  const rampN = Math.min(maxRamp, Math.max(1, Math.round(sr * requestedSec)));
   if (rampN <= 0) return out;
   if (fadeIn) {
     for (let i = 0; i < rampN; i += 1) {
@@ -760,7 +773,11 @@ export class MeguminTTSAudioBus {
     });
   }
 
-  _resolveSegmentDynamicsOpts(payload = null, opts = {}) {
+  _resolveSegmentDynamicsOpts(
+    payload = null,
+    opts = {},
+    { defaultEnableTimeStretch = true } = {},
+  ) {
     const ad =
       opts && opts.audioDynamics && typeof opts.audioDynamics === 'object'
         ? opts.audioDynamics
@@ -805,10 +822,14 @@ export class MeguminTTSAudioBus {
     const temperature = Number.isFinite(rawTemp) ? rawTemp : 0.7;
     const topP = Number.isFinite(rawTopP) ? rawTopP : 0.85;
 
+    const rawTempo = Number(ad?.tempo ?? opts?.tempo);
+    const hasNonUnitTempo = Number.isFinite(rawTempo) && Math.abs(rawTempo - 1.0) >= 0.01;
     const enableTimeStretch =
       ad && typeof ad.enableTimeStretch === 'boolean'
         ? ad.enableTimeStretch
-        : (typeof opts?.enableTimeStretch === 'boolean' ? opts.enableTimeStretch : true);
+        : (typeof opts?.enableTimeStretch === 'boolean'
+            ? opts.enableTimeStretch
+            : (hasNonUnitTempo ? true : Boolean(defaultEnableTimeStretch)));
 
     return {
       dynamicAudioEnabled,
@@ -840,14 +861,158 @@ export class MeguminTTSAudioBus {
   }
 
   getOutputLatencySec() {
-    if (this.lipSyncEngine && typeof this.lipSyncEngine.getAnalysisDelaySec === 'function') {
-      return this.lipSyncEngine.getAnalysisDelaySec();
+    if (
+      this.lipSyncEngine &&
+      typeof this.lipSyncEngine.getEstimatedAcousticLatencySec === 'function'
+    ) {
+      return this.lipSyncEngine.getEstimatedAcousticLatencySec();
     }
     const ctx = this.audioCtx;
-    if (!ctx) return 0;
+    if (!ctx) return 0.060;
+    const out = Number(ctx.outputLatency);
+    if (!Number.isFinite(out) || out < 0.035) {
+      return 0.060;
+    }
     const base = Number.isFinite(ctx.baseLatency) && ctx.baseLatency > 0 ? ctx.baseLatency : 0;
-    const out = Number.isFinite(ctx.outputLatency) && ctx.outputLatency > 0 ? ctx.outputLatency : 0;
-    return Math.max(0, Math.min(0.75, base + out));
+    return Math.max(0, Math.min(1.0, base + out));
+  }
+
+  async _resumeAudioContextIfNeeded(timeoutMs = 280) {
+    const ctx = this.audioCtx;
+    if (!ctx || this._outputDriver === 'html5') return false;
+    if (ctx.state !== 'suspended' && ctx.state !== 'interrupted') {
+      return ctx.state === 'running';
+    }
+    if (typeof ctx.resume !== 'function') {
+      return false;
+    }
+    let timerId = null;
+    try {
+      await Promise.race([
+        Promise.resolve(ctx.resume()).catch(() => {}),
+        new Promise((resolve) => {
+          if (typeof setTimeout === 'function') {
+            timerId = setTimeout(resolve, timeoutMs);
+          } else {
+            resolve();
+          }
+        }),
+      ]);
+    } finally {
+      if (timerId !== null && typeof clearTimeout === 'function') {
+        clearTimeout(timerId);
+      }
+    }
+    this._autoplayBlocked = !this.audioCtx || this.audioCtx.state !== 'running';
+    return Boolean(this.audioCtx && this.audioCtx.state === 'running');
+  }
+
+  async _buildHttpError(resp) {
+    let errMsg = `HTTP ${resp.status}`;
+    let body = null;
+    try {
+      if (typeof resp.json === 'function') {
+        const j = await resp.json();
+        if (j && typeof j === 'object') {
+          body = j;
+          if (j.error) errMsg = j.error;
+        }
+      }
+    } catch {}
+    const err = new Error(errMsg);
+    err.status = resp.status;
+    err.httpStatus = resp.status;
+    if (body) {
+      err.body = body;
+      err.payload = body;
+      const errCode = body.error_code || body.code || null;
+      if (errCode) {
+        err.code = errCode;
+        err.error_code = errCode;
+      }
+      if ('reason' in body) {
+        err.reason = body.reason;
+      }
+      if ('preempted_by_other' in body) {
+        err.preempted_by_other = Boolean(body.preempted_by_other);
+        err.preemptedByOther = Boolean(body.preempted_by_other);
+      }
+      if ('owner_client_id' in body) {
+        err.owner_client_id = body.owner_client_id;
+      } else if (body.audio_lease && 'owner_client_id' in body.audio_lease) {
+        err.owner_client_id = body.audio_lease.owner_client_id;
+      }
+      if ('lease_epoch' in body) {
+        err.lease_epoch = body.lease_epoch;
+      } else if (body.audio_lease && 'lease_epoch' in body.audio_lease) {
+        err.lease_epoch = body.audio_lease.lease_epoch;
+      }
+      if (body.audio_lease && typeof body.audio_lease === 'object') {
+        err.audio_lease = body.audio_lease;
+      }
+    }
+    return err;
+  }
+
+  _scheduleDeadlineTimer(delayMs, onFire) {
+    if (typeof setTimeout !== 'function') {
+      return { cancel() {} };
+    }
+    const ms = Math.max(0, Math.round(Number(delayMs) || 0));
+    const deadline = nowClockMs() + ms;
+    let cancelled = false;
+    let tid = null;
+    const step = () => {
+      tid = null;
+      if (cancelled) return;
+      const remain = deadline - nowClockMs();
+      if (remain <= 2) {
+        cancelled = true;
+        onFire();
+        return;
+      }
+      tid = setTimeout(step, Math.min(200, Math.ceil(remain)));
+    };
+    tid = setTimeout(step, Math.min(200, ms));
+    return {
+      cancel() {
+        if (cancelled) return;
+        cancelled = true;
+        if (tid !== null && typeof clearTimeout === 'function') {
+          try {
+            clearTimeout(tid);
+          } catch {}
+          tid = null;
+        }
+      },
+    };
+  }
+
+  _withIdleTimeout(promise, timeoutMs = TTS_CHUNK_IDLE_TIMEOUT_MS, onTimeout = null) {
+    const ms = Number(timeoutMs);
+    if (!Number.isFinite(ms) || ms <= 0 || typeof setTimeout !== 'function') {
+      return promise;
+    }
+    let handle = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      handle = this._scheduleDeadlineTimer(ms, () => {
+        handle = null;
+        try {
+          if (typeof onTimeout === 'function') onTimeout();
+        } catch {}
+        const err = new Error(`TTS 合成响应超时（${Math.max(1, Math.round(ms / 1000))}s 无数据）`);
+        err.name = 'TimeoutError';
+        err.code = 'TTS_IDLE_TIMEOUT';
+        err.timeoutMs = ms;
+        reject(err);
+      });
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (handle) {
+        handle.cancel();
+        handle = null;
+      }
+    });
   }
 
   _getAudioContextCtor() {
@@ -1369,7 +1534,7 @@ export class MeguminTTSAudioBus {
     }
 
     // 2. Pure-JS PCM waveform vowel follower (works even when AudioContext is completely suspended!)
-    //    Uses +0.030s predictive lookahead to compensate for polling + frame render latency (R08 / B6).
+    //    Sample exact currentTime (zero future lookahead) to prevent premature mouth opening.
     if (
       pcmInfo &&
       pcmInfo.samples &&
@@ -1384,7 +1549,7 @@ export class MeguminTTSAudioBus {
         const frame = estimateWaveformLipSyncFrame(
           pcmInfo.samples,
           pcmInfo.sampleRate,
-          Math.max(0, (Number(audioEl.currentTime) || 0) + 0.030),
+          Math.max(0, Number(audioEl.currentTime) || 0),
         );
         this.lipSyncEngine.setExternalFrame(frame);
       };
@@ -2121,9 +2286,13 @@ export class MeguminTTSAudioBus {
   }
 
   _clearAudioEndTimers() {
-    for (const id of Array.from(this._audioEndTimers)) {
+    for (const entry of Array.from(this._audioEndTimers)) {
       try {
-        clearTimeout(id);
+        if (entry && typeof entry.cancel === 'function') {
+          entry.cancel();
+        } else {
+          clearTimeout(entry);
+        }
       } catch {}
     }
     this._audioEndTimers.clear();
@@ -2189,8 +2358,8 @@ export class MeguminTTSAudioBus {
     const inAudibleWindow = Boolean(
       this.audioCtx &&
         this._audibleEndTime > 0 &&
-        nowCtx >= this._audibleStartTime - 0.015 &&
-        nowCtx < this._audibleEndTime + 0.04,
+        nowCtx >= this._audibleStartTime &&
+        nowCtx <= this._audibleEndTime + 0.02,
     );
     return (
       inAudibleWindow ||
@@ -2532,13 +2701,17 @@ export class MeguminTTSAudioBus {
           if (session.webAudioHealthy && this.audioCtx && session.busNode) {
             const sr = session.sampleRate || 24000;
             const nowCtx = this.audioCtx.currentTime;
-            let playF32 = flushed.lipSyncF32;
-            if (this._nextPlayTime < nowCtx) {
+            const isReanchor = this._nextPlayTime < nowCtx;
+            if (isReanchor) {
               this._nextPlayTime = nowCtx + 0.012;
-              playF32 = applyCosineMicroRamp(flushed.lipSyncF32, sr, { fadeIn: true });
             } else if (this._nextPlayTime <= 0 || this._nextPlayTime > nowCtx + 30) {
               this._nextPlayTime = nowCtx + computeInitialLeadSec(session.dynamicsSession.getEffectiveSpeedRate());
             }
+            const playF32 = applyCosineMicroRamp(flushed.lipSyncF32, sr, {
+              fadeIn: isReanchor,
+              fadeOut: true,
+              rampSec: STREAM_COSINE_RAMP_SEC,
+            });
             const abuf = this.audioCtx.createBuffer(1, playF32.length, sr);
             abuf.copyToChannel(playF32, 0);
             const src = this.audioCtx.createBufferSource();
@@ -2587,8 +2760,10 @@ export class MeguminTTSAudioBus {
     if (isCurrentTurn) {
       this._streamingActive = false;
       this._busy = false;
-      const built = this._buildReplayWavFromSession(session);
-      wavUrl = built.wavUrl;
+      if (!(session.skipReplayWav && session.webAudioHealthy)) {
+        const built = this._buildReplayWavFromSession(session);
+        wavUrl = built.wavUrl;
+      }
       if (!session.webAudioHealthy && session.html5Relay) {
         session.html5Relay.onStreamDone();
       } else {
@@ -2606,6 +2781,8 @@ export class MeguminTTSAudioBus {
       onAudioStart = null,
       keepSessionOpen = false,
       continuationToken = null,
+      skipReplayWav = false,
+      chunkIdleTimeoutMs = TTS_CHUNK_IDLE_TIMEOUT_MS,
     } = opts || {};
     if (signal?.aborted) {
       return { aborted: true };
@@ -2627,16 +2804,24 @@ export class MeguminTTSAudioBus {
 
     const dynOpts = isContinuation
       ? activeCont.dynOpts
-      : this._resolveSegmentDynamicsOpts(payload, opts);
+      : this._resolveSegmentDynamicsOpts(payload, opts, { defaultEnableTimeStretch: false });
 
     const ctrl = makeAbortController();
     let activeReader = null;
+    let idleTimedOut = false;
     const cancelReader = () => {
       if (activeReader && typeof activeReader.cancel === 'function') {
         try {
           Promise.resolve(activeReader.cancel()).catch(() => {});
         } catch {}
       }
+    };
+    const triggerIdleAbort = () => {
+      idleTimedOut = true;
+      try {
+        ctrl.abort();
+      } catch {}
+      cancelReader();
     };
     const onExternalAbort = () => {
       try {
@@ -2703,9 +2888,15 @@ export class MeguminTTSAudioBus {
           speakerPcmChunks: [],
           passthroughPcm16Chunks: [],
           isDialogue: Boolean(isDialogue),
+          skipReplayWav: Boolean(skipReplayWav),
+          lastScheduledBuf: null,
+          lastScheduledEndAt: 0,
         };
     if (isDialogue) {
       session.isDialogue = true;
+    }
+    if (typeof opts?.skipReplayWav === 'boolean') {
+      session.skipReplayWav = opts.skipReplayWav;
     }
 
     let streamFinished = false;
@@ -2825,18 +3016,12 @@ export class MeguminTTSAudioBus {
       this._emitState();
     };
 
-    // R04 / B2: Strict zero-advance clock check (>= 220ms, audioCtx.currentTime === watchT0)
-    // ONLY enabled when `_needsClockCheck === true` (first start or post-interrupted recovery).
-    // Once hardware clock advances by any amount (> watchT0), `_clockProvenLive = true` &
-    // `_needsClockCheck = false` so active WebAudio is NEVER torn down mid-speech!
+    // R04 / B2 + Task 9.5: Strict zero-advance clock watchdog (>= 220ms, audioCtx.currentTime === watchT0)
+    // runs on every WebAudio playback (removed permanent _clockProvenLive blinding short-circuit)
+    // so post-sleep / Bluetooth HAL clock freezes are always detected and auto-failovered.
     const armWebAudioClockWatchdog = () => {
       clearWatchdog();
-      if (
-        this._needsClockCheck !== true ||
-        this._clockProvenLive ||
-        !this.audioCtx ||
-        typeof setTimeout !== 'function'
-      ) {
+      if (!this.audioCtx || typeof setTimeout !== 'function') {
         return;
       }
       watchT0 = Number(this.audioCtx.currentTime) || 0;
@@ -2885,9 +3070,24 @@ export class MeguminTTSAudioBus {
     };
 
     const ensureAudioPathDecided = async () => {
-      if (session.audioDecided) return;
+      if (session.audioDecided) {
+        if (
+          session.webAudioHealthy &&
+          this.audioCtx &&
+          (this.audioCtx.state === 'suspended' || this.audioCtx.state === 'interrupted')
+        ) {
+          await this._resumeAudioContextIfNeeded(280);
+        }
+        return;
+      }
       if (this._outputDriver !== 'html5') {
         await audioReadyPromise;
+        if (
+          this.audioCtx &&
+          (this.audioCtx.state === 'suspended' || this.audioCtx.state === 'interrupted')
+        ) {
+          await this._resumeAudioContextIfNeeded(280);
+        }
       }
       session.audioDecided = true;
       if (ctrl.signal.aborted || signal?.aborted) return;
@@ -2897,7 +3097,12 @@ export class MeguminTTSAudioBus {
         Boolean(this.audioCtx && this.audioCtx.state === 'running' && session.busNode);
     };
 
-    const emitProcessedBlock = (speakerPcm16, lipSyncF32, rawPassthroughPcm16 = null) => {
+    const emitProcessedBlock = (
+      speakerPcm16,
+      lipSyncF32,
+      rawPassthroughPcm16 = null,
+      { isFinalChunk = false } = {},
+    ) => {
       if (!lipSyncF32 || !lipSyncF32.length) return;
       session.lipChunks.push(lipSyncF32);
       if (speakerPcm16 && speakerPcm16.length > 0) {
@@ -2922,7 +3127,10 @@ export class MeguminTTSAudioBus {
           clearWatchdog();
         }
 
-        if (this.audioCtx.state !== 'running' && typeof this.audioCtx.resume === 'function') {
+        if (
+          (this.audioCtx.state === 'suspended' || this.audioCtx.state === 'interrupted') &&
+          typeof this.audioCtx.resume === 'function'
+        ) {
           try {
             Promise.resolve(this.audioCtx.resume()).catch(() => {});
           } catch {}
@@ -2941,12 +3149,20 @@ export class MeguminTTSAudioBus {
 
         const nowCtx = this.audioCtx.currentTime;
         let playbackF32 = lipSyncF32;
+        let isReanchor = false;
         if (isFirstScheduledBlock || this._nextPlayTime <= 0 || this._nextPlayTime > nowCtx + 30) {
           this._nextPlayTime = nowCtx + initialLeadSec;
         } else if (this._nextPlayTime < nowCtx) {
-          // R05 / B3: System jitter underrun -> re-anchor with 2ms cosine micro-ramp (zero clicks)
+          // R05 / B3 + Task 9.5: System jitter underrun -> re-anchor with 2.5ms cosine micro-ramp
           this._nextPlayTime = nowCtx + 0.012;
-          playbackF32 = applyCosineMicroRamp(lipSyncF32, sr, { fadeIn: true });
+          isReanchor = true;
+        }
+        if (isReanchor || isFinalChunk) {
+          playbackF32 = applyCosineMicroRamp(lipSyncF32, sr, {
+            fadeIn: isReanchor,
+            fadeOut: Boolean(isFinalChunk),
+            rampSec: STREAM_COSINE_RAMP_SEC,
+          });
         }
         const chunkStartAt = this._nextPlayTime;
 
@@ -2971,6 +3187,8 @@ export class MeguminTTSAudioBus {
 
         if (startedOk && session.webAudioHealthy) {
           this._nextPlayTime += abuf.duration;
+          session.lastScheduledBuf = abuf;
+          session.lastScheduledEndAt = this._nextPlayTime;
           const win = this._recordAudibleWindow(chunkStartAt, abuf.duration);
 
           this._activeSources.add(src);
@@ -3050,6 +3268,7 @@ export class MeguminTTSAudioBus {
             session.webAudioHealthy ? null : pcm16,
             f32Raw,
             pcm16,
+            { isFinalChunk: Boolean(msg.is_final || msg.final) },
           );
         } else {
           if (!session.dynamicsSession) {
@@ -3076,7 +3295,9 @@ export class MeguminTTSAudioBus {
             ...processed.telemetry,
             driver: session.webAudioHealthy ? 'webaudio' : 'html5',
           };
-          emitProcessedBlock(processed.speakerPcm16, processed.lipSyncF32, null);
+          emitProcessedBlock(processed.speakerPcm16, processed.lipSyncF32, null, {
+            isFinalChunk: Boolean(msg.is_final || msg.final),
+          });
         }
 
         this._emitState();
@@ -3095,17 +3316,16 @@ export class MeguminTTSAudioBus {
     };
 
     try {
-      const resp = await fetchPromise;
+      const resp = await this._withIdleTimeout(
+        fetchPromise,
+        chunkIdleTimeoutMs,
+        triggerIdleAbort,
+      );
       if (ctrl.signal.aborted || signal?.aborted) {
         return { aborted: true };
       }
       if (!resp.ok) {
-        let errMsg = `HTTP ${resp.status}`;
-        try {
-          const j = await resp.json();
-          if (j && j.error) errMsg = j.error;
-        } catch {}
-        throw new Error(errMsg);
+        throw await this._buildHttpError(resp);
       }
 
       if (resp.body && typeof resp.body.getReader === 'function') {
@@ -3115,7 +3335,11 @@ export class MeguminTTSAudioBus {
         let leftover = '';
 
         while (true) {
-          const { value, done } = await reader.read();
+          const { value, done } = await this._withIdleTimeout(
+            reader.read(),
+            chunkIdleTimeoutMs,
+            triggerIdleAbort,
+          );
           if (done) break;
           leftover += dec.decode(value, { stream: true });
           const lines = leftover.split('\n');
@@ -3131,7 +3355,11 @@ export class MeguminTTSAudioBus {
           await handleLine(leftover);
         }
       } else {
-        const rawText = await resp.text();
+        const rawText = await this._withIdleTimeout(
+          resp.text(),
+          chunkIdleTimeoutMs,
+          triggerIdleAbort,
+        );
         for (const line of rawText.split('\n')) {
           await handleLine(line);
           if (ctrl.signal.aborted || signal?.aborted) break;
@@ -3173,11 +3401,16 @@ export class MeguminTTSAudioBus {
         };
       }
 
-      // Flush WSOLA overlap tail before closing the stream so final 10ms tail is never truncated
+      // Flush WSOLA overlap tail before closing the stream so final 10ms tail is never truncated;
+      // apply 2.5ms cosine micro fade-out on the final chunk to eliminate ending step clicks.
+      let emittedFinalFlush = false;
       if (session.dynamicsSession) {
         const flushed = session.dynamicsSession.flush();
         if (flushed && flushed.lipSyncF32 && flushed.lipSyncF32.length > 0) {
-          emitProcessedBlock(flushed.speakerPcm16, flushed.lipSyncF32, null);
+          emitProcessedBlock(flushed.speakerPcm16, flushed.lipSyncF32, null, {
+            isFinalChunk: true,
+          });
+          emittedFinalFlush = true;
         }
         this._lastDynamicsTelemetry = {
           ...session.dynamicsSession.getTelemetry(),
@@ -3215,6 +3448,33 @@ export class MeguminTTSAudioBus {
         };
       }
 
+      // For non-WSOLA streams where done arrives while the final chunk's tail is still queued in
+      // WebAudio, apply a 2.5ms cosine micro fade-out on the queued AudioBuffer tail (without mutating
+      // session.lipChunks or adding extra AudioBufferSourceNodes).
+      if (
+        !emittedFinalFlush &&
+        session.webAudioHealthy &&
+        session.lastScheduledBuf &&
+        this.audioCtx &&
+        session.lastScheduledEndAt > (Number(this.audioCtx.currentTime) || 0) + 0.015 &&
+        typeof session.lastScheduledBuf.getChannelData === 'function'
+      ) {
+        try {
+          const ch0 = session.lastScheduledBuf.getChannelData(0);
+          const sr = session.lastScheduledBuf.sampleRate || session.sampleRate || 24000;
+          const rampN = Math.min(
+            Math.floor(ch0.length / 2),
+            Math.max(1, Math.round(sr * STREAM_COSINE_RAMP_SEC)),
+          );
+          if (rampN > 0) {
+            const startIdx = ch0.length - rampN;
+            for (let i = 0; i < rampN; i += 1) {
+              ch0[startIdx + i] *= 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / rampN));
+            }
+          }
+        } catch {}
+      }
+
       streamFinished = true;
       if (this._streamTurnToken === myTurnToken) {
         this._streamingActive = false;
@@ -3223,9 +3483,11 @@ export class MeguminTTSAudioBus {
       let wavUrl = null;
       let wavBlob = null;
       if (session.totalPcmSamples > 0) {
-        const built = this._buildReplayWavFromSession(session);
-        wavUrl = built.wavUrl;
-        wavBlob = built.wavBlob;
+        if (!(session.skipReplayWav && session.webAudioHealthy)) {
+          const built = this._buildReplayWavFromSession(session);
+          wavUrl = built.wavUrl;
+          wavBlob = built.wavBlob;
+        }
 
         if (!session.webAudioHealthy) {
           const relay = ensureHtml5Relay();
@@ -3286,9 +3548,10 @@ export class MeguminTTSAudioBus {
         dynamicsTelemetry: this._lastDynamicsTelemetry ? { ...this._lastDynamicsTelemetry } : null,
       };
     } catch (err) {
-      const isAbort = Boolean(
-        (err && err.name === 'AbortError') || ctrl.signal.aborted || signal?.aborted,
-      );
+      const isIdleTimeout = Boolean(idleTimedOut || err?.code === 'TTS_IDLE_TIMEOUT');
+      const isAbort =
+        !isIdleTimeout &&
+        Boolean((err && err.name === 'AbortError') || ctrl.signal.aborted || signal?.aborted);
       if (isAbort) {
         clearWatchdog();
         if (session.html5Relay) {
@@ -3374,12 +3637,20 @@ export class MeguminTTSAudioBus {
 
   /**
    * Non-destructive background WAV synthesis & decode for pipelined dialogue prefetch.
-   * CRITICAL (R03 / B1): ONLY fetches HTTP stream & decodes PCM in memory; NEVER calls
+   * CRITICAL (R03 / B1): ONLY fetches HTTP stream/WAV & decodes PCM in memory; NEVER calls
    * `ensureAudioReady()` or `_verifyAndHealAudioContext()` so live Segment 0 playback is
    * never interrupted or torn down. Produces at most ONE native 24kHz AudioBuffer (R06 / B4).
+   * Pass `{ preferBinaryWav: true }` to directly fetch binary WAV from `/api/synth/qwen`
+   * (zero Base64 bloat) and `{ skipReplayWav: true }` to skip synchronous CPU `Math.tanh`
+   * speaker WAV re-encoding on the WebAudio dialogue path.
    */
   async synthesizeWav(payload, opts = {}) {
-    const { signal = null } = opts || {};
+    const {
+      signal = null,
+      preferBinaryWav = false,
+      skipReplayWav = false,
+      chunkIdleTimeoutMs = TTS_CHUNK_IDLE_TIMEOUT_MS,
+    } = opts || {};
     if (signal?.aborted) {
       throw makeAbortError();
     }
@@ -3388,15 +3659,26 @@ export class MeguminTTSAudioBus {
 
     const reqCtrl = makeAbortController();
     let activeReader = null;
-    const onExternalAbort = () => {
-      try {
-        reqCtrl.abort();
-      } catch {}
+    let idleTimedOut = false;
+    const cancelActiveReader = () => {
       if (activeReader && typeof activeReader.cancel === 'function') {
         try {
           Promise.resolve(activeReader.cancel()).catch(() => {});
         } catch {}
       }
+    };
+    const triggerIdleAbort = () => {
+      idleTimedOut = true;
+      try {
+        reqCtrl.abort();
+      } catch {}
+      cancelActiveReader();
+    };
+    const onExternalAbort = () => {
+      try {
+        reqCtrl.abort();
+      } catch {}
+      cancelActiveReader();
     };
     if (signal) {
       if (signal.aborted) {
@@ -3405,17 +3687,69 @@ export class MeguminTTSAudioBus {
       signal.addEventListener('abort', onExternalAbort, { once: true });
     }
 
-    const streamPayload = {
-      ...(payload && typeof payload === 'object' ? payload : {}),
-      streaming_interval: Math.max(0.5, Number(payload?.streaming_interval) || 0.5),
-    };
+    const decodeBinaryWavResponse = async (wavResp) => {
+      if (!wavResp.ok) {
+        throw await this._buildHttpError(wavResp);
+      }
+      const nextMeta = {
+        gen_time_s: parseFloat(wavResp.headers?.get?.('X-Gen-Time') || '0') || null,
+        duration_s: parseFloat(wavResp.headers?.get?.('X-Audio-Duration') || '0') || null,
+        rtf: parseFloat(wavResp.headers?.get?.('X-RTF') || '0') || null,
+        rss_mb: parseFloat(wavResp.headers?.get?.('X-RSS-MB') || '0') || null,
+        sr: parseInt(wavResp.headers?.get?.('X-Sample-Rate') || '24000', 10),
+        backend: wavResp.headers?.get?.('X-Backend') || null,
+      };
+      let nextArrayBuf = await this._withIdleTimeout(
+        wavResp.arrayBuffer(),
+        chunkIdleTimeoutMs,
+        triggerIdleAbort,
+      );
+      if (signal?.aborted || reqCtrl.signal.aborted) {
+        throw makeAbortError();
+      }
+      let nextPcmInfo = null;
+      let nextSpeakerPcm = null;
+      let nextLipPcm = null;
+      let nextDynResult = null;
+      try {
+        nextPcmInfo = extractPcmMonoFromWav(nextArrayBuf);
+      } catch {}
 
-    const streamFetchPromise = fetch('/api/synth/qwen/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(streamPayload),
-      signal: reqCtrl.signal,
-    });
+      if (!dynOpts.isPassthrough && nextPcmInfo && nextPcmInfo.samples && nextPcmInfo.samples.length > 0) {
+        const useHwStages = Boolean(skipReplayWav);
+        nextDynResult = processFullWavDynamics(nextPcmInfo.samples, {
+          sampleRate: nextPcmInfo.sampleRate,
+          emotion: dynOpts.emotion,
+          intensity: dynOpts.intensity,
+          flavor: dynOpts.flavor,
+          dynamicAudioEnabled: dynOpts.dynamicAudioEnabled,
+          masterVolume: dynOpts.masterVolume,
+          mode: dynOpts.mode,
+          driver: this._outputDriver,
+          temperature: dynOpts.temperature,
+          topP: dynOpts.topP,
+          enableTimeStretch: dynOpts.enableTimeStretch,
+          hardwareSpeakerStages: useHwStages,
+        });
+        const sr = nextPcmInfo.sampleRate;
+        const dur = nextDynResult.lipSyncF32.length / sr;
+        nextLipPcm = { samples: nextDynResult.lipSyncF32, sampleRate: sr, duration: dur };
+        if (!useHwStages && nextDynResult.speakerPcm16 && nextDynResult.speakerF32) {
+          nextArrayBuf = encodeWavBufferFromInt16([nextDynResult.speakerPcm16], sr);
+          nextSpeakerPcm = { samples: nextDynResult.speakerF32, sampleRate: sr, duration: dur };
+        }
+        nextPcmInfo = nextLipPcm;
+        nextMeta.duration_s = Number(dur.toFixed(3));
+      }
+      return {
+        arrayBuf: nextArrayBuf,
+        pcmInfo: nextPcmInfo,
+        speakerPcmInfo: nextSpeakerPcm,
+        lipSyncPcmInfo: nextLipPcm,
+        dynResult: nextDynResult,
+        meta: nextMeta,
+      };
+    };
 
     try {
       let arrayBuf = null;
@@ -3425,214 +3759,215 @@ export class MeguminTTSAudioBus {
       let dynResult = null;
       let meta = null;
 
-      const resp = await streamFetchPromise;
-      if (signal?.aborted || reqCtrl.signal.aborted) {
-        throw makeAbortError();
-      }
-
-      if (resp.status === 404 || resp.status === 405) {
-        if (resp.body && typeof resp.body.cancel === 'function') {
-          try {
-            Promise.resolve(resp.body.cancel()).catch(() => {});
-          } catch {}
-        }
-        const fbResp = await fetch('/api/synth/qwen', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: reqCtrl.signal,
-        });
+      if (preferBinaryWav) {
+        const binaryPayload = payload && typeof payload === 'object' ? { ...payload } : {};
+        const binResp = await this._withIdleTimeout(
+          fetch('/api/synth/qwen', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(binaryPayload),
+            signal: reqCtrl.signal,
+          }),
+          chunkIdleTimeoutMs,
+          triggerIdleAbort,
+        );
         if (signal?.aborted || reqCtrl.signal.aborted) {
           throw makeAbortError();
         }
-        if (!fbResp.ok) {
-          let errMsg = `HTTP ${fbResp.status}`;
-          try {
-            const j = await fbResp.json();
-            if (j && j.error) errMsg = j.error;
-          } catch {}
-          throw new Error(errMsg);
-        }
-
-        meta = {
-          gen_time_s: parseFloat(fbResp.headers?.get?.('X-Gen-Time') || '0') || null,
-          duration_s: parseFloat(fbResp.headers?.get?.('X-Audio-Duration') || '0') || null,
-          rtf: parseFloat(fbResp.headers?.get?.('X-RTF') || '0') || null,
-          rss_mb: parseFloat(fbResp.headers?.get?.('X-RSS-MB') || '0') || null,
-          sr: parseInt(fbResp.headers?.get?.('X-Sample-Rate') || '24000', 10),
-          backend: fbResp.headers?.get?.('X-Backend') || null,
-        };
-        arrayBuf = await fbResp.arrayBuffer();
-        if (signal?.aborted || reqCtrl.signal.aborted) {
-          throw makeAbortError();
-        }
-        try {
-          pcmInfo = extractPcmMonoFromWav(arrayBuf);
-        } catch {}
-
-        if (!dynOpts.isPassthrough && pcmInfo && pcmInfo.samples && pcmInfo.samples.length > 0) {
-          dynResult = processFullWavDynamics(pcmInfo.samples, {
-            sampleRate: pcmInfo.sampleRate,
-            emotion: dynOpts.emotion,
-            intensity: dynOpts.intensity,
-            flavor: dynOpts.flavor,
-            dynamicAudioEnabled: dynOpts.dynamicAudioEnabled,
-            masterVolume: dynOpts.masterVolume,
-            mode: dynOpts.mode,
-            driver: this._outputDriver,
-            temperature: dynOpts.temperature,
-            topP: dynOpts.topP,
-            enableTimeStretch: dynOpts.enableTimeStretch,
-          });
-          const sr = pcmInfo.sampleRate;
-          arrayBuf = encodeWavBufferFromInt16([dynResult.speakerPcm16], sr);
-          const dur = dynResult.speakerF32.length / sr;
-          speakerPcmInfo = { samples: dynResult.speakerF32, sampleRate: sr, duration: dur };
-          lipSyncPcmInfo = { samples: dynResult.lipSyncF32, sampleRate: sr, duration: dur };
-          pcmInfo = lipSyncPcmInfo;
-          meta.duration_s = Number(dur.toFixed(3));
-        }
+        const decoded = await decodeBinaryWavResponse(binResp);
+        ({ arrayBuf, pcmInfo, speakerPcmInfo, lipSyncPcmInfo, dynResult, meta } = decoded);
       } else {
-        if (!resp.ok) {
-          let errMsg = `HTTP ${resp.status}`;
-          try {
-            const j = await resp.json();
-            if (j && j.error) errMsg = j.error;
-          } catch {}
-          throw new Error(errMsg);
+        const streamPayload = {
+          ...(payload && typeof payload === 'object' ? payload : {}),
+          streaming_interval: Math.max(0.5, Number(payload?.streaming_interval) || 0.5),
+        };
+
+        const resp = await this._withIdleTimeout(
+          fetch('/api/synth/qwen/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(streamPayload),
+            signal: reqCtrl.signal,
+          }),
+          chunkIdleTimeoutMs,
+          triggerIdleAbort,
+        );
+        if (signal?.aborted || reqCtrl.signal.aborted) {
+          throw makeAbortError();
         }
 
-        const pcmChunks = [];
-        let totalSamples = 0;
-        let sampleRate = 24000;
-        let finalMeta = null;
-
-        const parseNdjsonLine = (rawLine) => {
+        if (resp.status === 404 || resp.status === 405) {
+          if (resp.body && typeof resp.body.cancel === 'function') {
+            try {
+              Promise.resolve(resp.body.cancel()).catch(() => {});
+            } catch {}
+          }
+          const fbResp = await this._withIdleTimeout(
+            fetch('/api/synth/qwen', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+              signal: reqCtrl.signal,
+            }),
+            chunkIdleTimeoutMs,
+            triggerIdleAbort,
+          );
           if (signal?.aborted || reqCtrl.signal.aborted) {
             throw makeAbortError();
           }
-          const line = rawLine.trim();
-          if (!line) return;
-          const msg = JSON.parse(line);
-          if (msg.type === 'error') {
-            throw new Error(msg.error || '流式推理返回错误');
+          const decoded = await decodeBinaryWavResponse(fbResp);
+          ({ arrayBuf, pcmInfo, speakerPcmInfo, lipSyncPcmInfo, dynResult, meta } = decoded);
+        } else {
+          if (!resp.ok) {
+            throw await this._buildHttpError(resp);
           }
-          if (msg.type === 'chunk') {
-            sampleRate = Number(msg.sr) || sampleRate;
-            const pcm16 = base64ToInt16(msg.pcm16_b64);
-            if (pcm16.length > 0) {
-              pcmChunks.push(pcm16);
-              totalSamples += pcm16.length;
-            }
-          } else if (msg.type === 'done') {
-            finalMeta = msg;
-          }
-        };
 
-        if (resp.body && typeof resp.body.getReader === 'function') {
-          const reader = resp.body.getReader();
-          activeReader = reader;
-          const dec = createUtf8StreamDecoder();
-          let leftover = '';
-          try {
-            while (true) {
-              if (signal?.aborted || reqCtrl.signal.aborted) {
-                throw makeAbortError();
-              }
-              const { value, done } = await reader.read();
-              if (signal?.aborted || reqCtrl.signal.aborted) {
-                throw makeAbortError();
-              }
-              if (done) break;
-              leftover += dec.decode(value, { stream: true });
-              const lines = leftover.split('\n');
-              leftover = lines.pop();
-              for (const line of lines) {
-                parseNdjsonLine(line);
-              }
-            }
-            leftover += dec.decode();
-            if (leftover.trim()) {
-              parseNdjsonLine(leftover);
-            }
-          } finally {
-            activeReader = null;
+          const pcmChunks = [];
+          let totalSamples = 0;
+          let sampleRate = 24000;
+          let finalMeta = null;
+
+          const parseNdjsonLine = (rawLine) => {
             if (signal?.aborted || reqCtrl.signal.aborted) {
-              try {
-                Promise.resolve(reader.cancel()).catch(() => {});
-              } catch {}
+              throw makeAbortError();
+            }
+            const line = rawLine.trim();
+            if (!line) return;
+            const msg = JSON.parse(line);
+            if (msg.type === 'error') {
+              throw new Error(msg.error || '流式推理返回错误');
+            }
+            if (msg.type === 'chunk') {
+              sampleRate = Number(msg.sr) || sampleRate;
+              const pcm16 = base64ToInt16(msg.pcm16_b64);
+              if (pcm16.length > 0) {
+                pcmChunks.push(pcm16);
+                totalSamples += pcm16.length;
+              }
+            } else if (msg.type === 'done') {
+              finalMeta = msg;
+            }
+          };
+
+          if (resp.body && typeof resp.body.getReader === 'function') {
+            const reader = resp.body.getReader();
+            activeReader = reader;
+            const dec = createUtf8StreamDecoder();
+            let leftover = '';
+            try {
+              while (true) {
+                if (signal?.aborted || reqCtrl.signal.aborted) {
+                  throw makeAbortError();
+                }
+                const { value, done } = await this._withIdleTimeout(
+                  reader.read(),
+                  chunkIdleTimeoutMs,
+                  triggerIdleAbort,
+                );
+                if (signal?.aborted || reqCtrl.signal.aborted) {
+                  throw makeAbortError();
+                }
+                if (done) break;
+                leftover += dec.decode(value, { stream: true });
+                const lines = leftover.split('\n');
+                leftover = lines.pop();
+                for (const line of lines) {
+                  parseNdjsonLine(line);
+                }
+              }
+              leftover += dec.decode();
+              if (leftover.trim()) {
+                parseNdjsonLine(leftover);
+              }
+            } finally {
+              activeReader = null;
+              if (signal?.aborted || reqCtrl.signal.aborted) {
+                try {
+                  Promise.resolve(reader.cancel()).catch(() => {});
+                } catch {}
+              }
+            }
+          } else {
+            const rawText = await this._withIdleTimeout(
+              resp.text(),
+              chunkIdleTimeoutMs,
+              triggerIdleAbort,
+            );
+            for (const line of rawText.split('\n')) {
+              parseNdjsonLine(line);
             }
           }
-        } else {
-          const rawText = await resp.text();
-          for (const line of rawText.split('\n')) {
-            parseNdjsonLine(line);
+
+          if (signal?.aborted || reqCtrl.signal.aborted) {
+            throw makeAbortError();
           }
-        }
+          if (totalSamples <= 0) {
+            throw new Error('流式合成返回空音频');
+          }
 
-        if (signal?.aborted || reqCtrl.signal.aborted) {
-          throw makeAbortError();
-        }
-        if (totalSamples <= 0) {
-          throw new Error('流式合成返回空音频');
-        }
-
-        if (dynOpts.isPassthrough) {
-          arrayBuf = encodeWavBufferFromInt16(pcmChunks, sampleRate);
-          const samples = new Float32Array(totalSamples);
-          let writeOff = 0;
-          for (const c of pcmChunks) {
-            for (let i = 0; i < c.length; i++) {
-              samples[writeOff++] = c[i] / 32768.0;
+          if (dynOpts.isPassthrough) {
+            if (!skipReplayWav) {
+              arrayBuf = encodeWavBufferFromInt16(pcmChunks, sampleRate);
             }
+            const samples = new Float32Array(totalSamples);
+            let writeOff = 0;
+            for (const c of pcmChunks) {
+              for (let i = 0; i < c.length; i++) {
+                samples[writeOff++] = c[i] / 32768.0;
+              }
+            }
+            const durationSec = totalSamples / sampleRate;
+            pcmInfo = { samples, sampleRate, duration: durationSec };
+            meta = {
+              gen_time_s: finalMeta?.gen_time_s ?? null,
+              duration_s: finalMeta?.duration_s ?? Number(durationSec.toFixed(2)),
+              rtf: finalMeta?.rtf ?? null,
+              rss_mb: finalMeta?.rss_mb ?? null,
+              sr: sampleRate,
+              backend: finalMeta?.backend ?? null,
+              ttfa_s: finalMeta?.ttfa_s ?? null,
+              chunks: finalMeta?.chunks ?? pcmChunks.length,
+            };
+          } else {
+            const mergedRaw16 = new Int16Array(totalSamples);
+            let rawOff = 0;
+            for (const c of pcmChunks) {
+              mergedRaw16.set(c, rawOff);
+              rawOff += c.length;
+            }
+            const useHwStages = Boolean(skipReplayWav);
+            dynResult = processFullWavDynamics(mergedRaw16, {
+              sampleRate,
+              emotion: dynOpts.emotion,
+              intensity: dynOpts.intensity,
+              flavor: dynOpts.flavor,
+              dynamicAudioEnabled: dynOpts.dynamicAudioEnabled,
+              masterVolume: dynOpts.masterVolume,
+              mode: dynOpts.mode,
+              driver: this._outputDriver,
+              temperature: dynOpts.temperature,
+              topP: dynOpts.topP,
+              enableTimeStretch: dynOpts.enableTimeStretch,
+              hardwareSpeakerStages: useHwStages,
+            });
+            const durationSec = dynResult.lipSyncF32.length / sampleRate;
+            lipSyncPcmInfo = { samples: dynResult.lipSyncF32, sampleRate, duration: durationSec };
+            if (!useHwStages && dynResult.speakerPcm16 && dynResult.speakerF32) {
+              arrayBuf = encodeWavBufferFromInt16([dynResult.speakerPcm16], sampleRate);
+              speakerPcmInfo = { samples: dynResult.speakerF32, sampleRate, duration: durationSec };
+            }
+            pcmInfo = lipSyncPcmInfo;
+            meta = {
+              gen_time_s: finalMeta?.gen_time_s ?? null,
+              duration_s: Number(durationSec.toFixed(3)),
+              rtf: finalMeta?.rtf ?? null,
+              rss_mb: finalMeta?.rss_mb ?? null,
+              sr: sampleRate,
+              backend: finalMeta?.backend ?? null,
+              ttfa_s: finalMeta?.ttfa_s ?? null,
+              chunks: finalMeta?.chunks ?? pcmChunks.length,
+            };
           }
-          const durationSec = totalSamples / sampleRate;
-          pcmInfo = { samples, sampleRate, duration: durationSec };
-          meta = {
-            gen_time_s: finalMeta?.gen_time_s ?? null,
-            duration_s: finalMeta?.duration_s ?? Number(durationSec.toFixed(2)),
-            rtf: finalMeta?.rtf ?? null,
-            rss_mb: finalMeta?.rss_mb ?? null,
-            sr: sampleRate,
-            backend: finalMeta?.backend ?? null,
-            ttfa_s: finalMeta?.ttfa_s ?? null,
-            chunks: finalMeta?.chunks ?? pcmChunks.length,
-          };
-        } else {
-          const mergedRaw16 = new Int16Array(totalSamples);
-          let rawOff = 0;
-          for (const c of pcmChunks) {
-            mergedRaw16.set(c, rawOff);
-            rawOff += c.length;
-          }
-          dynResult = processFullWavDynamics(mergedRaw16, {
-            sampleRate,
-            emotion: dynOpts.emotion,
-            intensity: dynOpts.intensity,
-            flavor: dynOpts.flavor,
-            dynamicAudioEnabled: dynOpts.dynamicAudioEnabled,
-            masterVolume: dynOpts.masterVolume,
-            mode: dynOpts.mode,
-            driver: this._outputDriver,
-            temperature: dynOpts.temperature,
-            topP: dynOpts.topP,
-            enableTimeStretch: dynOpts.enableTimeStretch,
-          });
-          arrayBuf = encodeWavBufferFromInt16([dynResult.speakerPcm16], sampleRate);
-          const durationSec = dynResult.speakerF32.length / sampleRate;
-          speakerPcmInfo = { samples: dynResult.speakerF32, sampleRate, duration: durationSec };
-          lipSyncPcmInfo = { samples: dynResult.lipSyncF32, sampleRate, duration: durationSec };
-          pcmInfo = lipSyncPcmInfo;
-          meta = {
-            gen_time_s: finalMeta?.gen_time_s ?? null,
-            duration_s: Number(durationSec.toFixed(3)),
-            rtf: finalMeta?.rtf ?? null,
-            rss_mb: finalMeta?.rss_mb ?? null,
-            sr: sampleRate,
-            backend: finalMeta?.backend ?? null,
-            ttfa_s: finalMeta?.ttfa_s ?? null,
-            chunks: finalMeta?.chunks ?? pcmChunks.length,
-          };
         }
       }
 
@@ -3640,7 +3975,7 @@ export class MeguminTTSAudioBus {
         throw makeAbortError();
       }
 
-      const wavBlob = typeof Blob === 'function' ? new Blob([arrayBuf], { type: 'audio/wav' }) : null;
+      const wavBlob = arrayBuf && typeof Blob === 'function' ? new Blob([arrayBuf], { type: 'audio/wav' }) : null;
       const effectiveLipPcm = lipSyncPcmInfo || pcmInfo;
       let audioBuffer = null;
 
@@ -3692,7 +4027,8 @@ export class MeguminTTSAudioBus {
         meta,
       };
     } catch (err) {
-      if ((err && err.name === 'AbortError') || signal?.aborted || reqCtrl.signal.aborted) {
+      const isIdleTimeout = Boolean(idleTimedOut || err?.code === 'TTS_IDLE_TIMEOUT');
+      if (!isIdleTimeout && ((err && err.name === 'AbortError') || signal?.aborted || reqCtrl.signal.aborted)) {
         throw makeAbortError();
       }
       throw err;
@@ -3722,6 +4058,7 @@ export class MeguminTTSAudioBus {
       emotionOffsetDb = null,
       bakedMasterVolume = null,
       onAudioStart = null,
+      skipReplayWav = false,
     } = {},
   ) {
     if (!audioBuffer && !wavBlob) {
@@ -3735,8 +4072,16 @@ export class MeguminTTSAudioBus {
     this._clearWatchdogTimers();
     this._stopActiveRelay();
 
-    if (this._outputDriver !== 'html5' && (!this.audioCtx || this.audioCtx.state !== 'running')) {
-      await this.ensureAudioReady().catch(() => {});
+    if (this._outputDriver !== 'html5') {
+      if (
+        this.audioCtx &&
+        (this.audioCtx.state === 'suspended' || this.audioCtx.state === 'interrupted')
+      ) {
+        await this._resumeAudioContextIfNeeded(280);
+      }
+      if (!this.audioCtx || this.audioCtx.state !== 'running') {
+        await this.ensureAudioReady().catch(() => {});
+      }
       if (signal?.aborted) {
         return { aborted: true };
       }
@@ -3761,8 +4106,13 @@ export class MeguminTTSAudioBus {
     ) {
       try {
         const nativeSr = Math.max(8000, Number(effectiveLipPcm.sampleRate) || 24000);
-        playBuf = this.audioCtx.createBuffer(1, effectiveLipPcm.samples.length, nativeSr);
-        playBuf.copyToChannel(effectiveLipPcm.samples, 0);
+        const ramped = applyCosineMicroRamp(effectiveLipPcm.samples, nativeSr, {
+          fadeIn: true,
+          fadeOut: true,
+          rampSec: STREAM_COSINE_RAMP_SEC,
+        });
+        playBuf = this.audioCtx.createBuffer(1, ramped.length, nativeSr);
+        playBuf.copyToChannel(ramped, 0);
         playBuf._ctxVersion = this._ctxVersion;
       } catch {
         playBuf = null;
@@ -3780,6 +4130,15 @@ export class MeguminTTSAudioBus {
         ...dynamicsTelemetry,
         driver: canUseWebAudio ? 'webaudio' : 'html5',
       };
+    }
+
+    // Task 9.5 (BUG 1): Clear residual inter-segment lip-sync mouth envelope before playback starts
+    // so prior segment open-mouth state never leaks into the onset of the next segment.
+    if (
+      this.lipSyncEngine &&
+      typeof this.lipSyncEngine.resetSegmentEnvelope === 'function'
+    ) {
+      this.lipSyncEngine.resetSegmentEnvelope();
     }
 
     if (!canUseWebAudio) {
@@ -3815,7 +4174,8 @@ export class MeguminTTSAudioBus {
       this._nextPlayTime > nowCtx && this._nextPlayTime <= nowCtx + 30 ? this._nextPlayTime : 0;
     const startAt = Math.max(nowCtx + 0.005, safeNext);
 
-    // R06 / B4: Single native 24kHz AudioBufferSourceNode -> persistent voiceSourceBus (isomorphic with speakStream)
+    // R06 / B4: Single native 24kHz AudioBufferSourceNode -> persistent voiceSourceBus
+    // (splits in hardware to both speaker destination path and lip-sync analysis path)
     const src = this.audioCtx.createBufferSource();
     src.buffer = playBuf;
     src.connect(busNode);
@@ -3825,7 +4185,7 @@ export class MeguminTTSAudioBus {
     this._lastMode = 'dialogue';
     this._pendingBlockedBlob = null;
 
-    if (wavBlob) {
+    if (wavBlob && !skipReplayWav) {
       this._revokeLastDialogueWavUrl();
       const wavUrl = URL.createObjectURL(wavBlob);
       this._lastDialogueWavUrl = wavUrl;
@@ -3840,29 +4200,40 @@ export class MeguminTTSAudioBus {
     }
 
     this._activeSources.add(src);
+    const expectedRemainingSec = Math.max(
+      0,
+      win.audEnd - (this.audioCtx ? Number(this.audioCtx.currentTime) || 0 : startAt),
+    );
+    const maxWallWaitMs = Math.ceil(expectedRemainingSec * 1500 + 1800);
 
     return new Promise((resolve, reject) => {
       let settled = false;
       let tailTimerId = null;
+      let wallTimerHandle = null;
 
-      const clearTailTimer = () => {
+      const clearTimers = () => {
         if (tailTimerId !== null) {
           clearTimeout(tailTimerId);
           this._audioEndTimers.delete(tailTimerId);
           tailTimerId = null;
         }
+        if (wallTimerHandle !== null) {
+          wallTimerHandle.cancel();
+          this._audioEndTimers.delete(wallTimerHandle);
+          wallTimerHandle = null;
+        }
       };
 
-      const finish = (aborted = false) => {
+      const finish = (aborted = false, { timedOut = false } = {}) => {
         if (settled) return;
         settled = true;
-        clearTailTimer();
+        clearTimers();
         this._playbackWaiters.delete(onWaiterWake);
         if (signal) {
           signal.removeEventListener('abort', onAbort);
         }
         src.onended = null;
-        if (aborted) {
+        if (aborted || timedOut) {
           try {
             src.stop();
           } catch {}
@@ -3871,6 +4242,20 @@ export class MeguminTTSAudioBus {
         try {
           src.disconnect();
         } catch {}
+        if (timedOut) {
+          this._needsClockCheck = true;
+          for (const residual of Array.from(this._activeSources)) {
+            try {
+              residual.onended = null;
+              residual.stop();
+              residual.disconnect();
+            } catch {}
+          }
+          this._activeSources.clear();
+          this._audibleStartTime = 0;
+          this._audibleEndTime = 0;
+          this._nextPlayTime = 0;
+        }
         this._emitState();
         if (
           !aborted &&
@@ -3882,7 +4267,7 @@ export class MeguminTTSAudioBus {
         ) {
           this._wakePlaybackWaiters('idle');
         }
-        resolve({ aborted, driver: 'webaudio' });
+        resolve(timedOut ? { aborted: false, driver: 'webaudio', timedOut: true } : { aborted, driver: 'webaudio' });
       };
 
       const onWaiterWake = (reason) => {
@@ -3927,6 +4312,16 @@ export class MeguminTTSAudioBus {
 
       try {
         src.start(startAt);
+        if (typeof setTimeout === 'function') {
+          wallTimerHandle = this._scheduleDeadlineTimer(maxWallWaitMs, () => {
+            if (wallTimerHandle) {
+              this._audioEndTimers.delete(wallTimerHandle);
+              wallTimerHandle = null;
+            }
+            finish(false, { timedOut: true });
+          });
+          this._audioEndTimers.add(wallTimerHandle);
+        }
         const audibleDelayMs = Math.max(
           0,
           Math.round((win.audStart - this.audioCtx.currentTime) * 1000),
@@ -3939,7 +4334,7 @@ export class MeguminTTSAudioBus {
         });
         this._emitState();
       } catch (err) {
-        clearTailTimer();
+        clearTimers();
         this._playbackWaiters.delete(onWaiterWake);
         if (signal) {
           signal.removeEventListener('abort', onAbort);
@@ -4007,6 +4402,38 @@ export class MeguminTTSAudioBus {
         ),
       );
       let pollId = null;
+      let wallTimerHandle = null;
+      let lastAudibleEndSeen = this._audibleEndTime;
+
+      const clearWallTimer = () => {
+        if (wallTimerHandle !== null) {
+          wallTimerHandle.cancel();
+          this._audioEndTimers.delete(wallTimerHandle);
+          wallTimerHandle = null;
+        }
+      };
+
+      const computeExpectedRemainingSec = () => {
+        let rem = 0;
+        if (this.audioCtx && this._audibleEndTime > 0) {
+          const cur = Number(this.audioCtx.currentTime) || 0;
+          if (this._audibleEndTime > cur) {
+            rem = Math.max(rem, this._audibleEndTime - cur);
+          }
+        }
+        for (const el of watchedEls) {
+          if (this._isElemPlaying(el)) {
+            const dur = Number(el.duration);
+            const cur = Number(el.currentTime) || 0;
+            if (Number.isFinite(dur) && dur > cur) {
+              rem = Math.max(rem, dur - cur);
+            } else {
+              rem = Math.max(rem, 1.0);
+            }
+          }
+        }
+        return Math.max(0, rem);
+      };
 
       const isDone = () => {
         if (signal?.aborted) return true;
@@ -4027,6 +4454,7 @@ export class MeguminTTSAudioBus {
       const finish = () => {
         if (settled) return;
         settled = true;
+        clearWallTimer();
         if (pollId !== null) {
           clearInterval(pollId);
           pollId = null;
@@ -4045,6 +4473,52 @@ export class MeguminTTSAudioBus {
           el.removeEventListener('pause', onElemEvent);
         }
         resolve();
+      };
+
+      const armWallTimer = () => {
+        clearWallTimer();
+        if (typeof setTimeout !== 'function') return;
+        const expectedRemainingSec = computeExpectedRemainingSec();
+        const maxWallWaitMs = Math.ceil(expectedRemainingSec * 1500 + 1800);
+        wallTimerHandle = this._scheduleDeadlineTimer(maxWallWaitMs, () => {
+          if (wallTimerHandle) {
+            this._audioEndTimers.delete(wallTimerHandle);
+            wallTimerHandle = null;
+          }
+          if (settled) return;
+          if (
+            this._streamingActive &&
+            this._audibleEndTime > lastAudibleEndSeen + 0.05
+          ) {
+            lastAudibleEndSeen = this._audibleEndTime;
+            armWallTimer();
+            return;
+          }
+          // Hard anti-deadlock wall-clock timeout: force-clean residual sources and resolve
+          this._needsClockCheck = true;
+          this._clearWatchdogTimers();
+          this._clearAudioStartTimers();
+          this._clearAudioEndTimers();
+          this._stopActiveRelay();
+          this._stopHtml5LipSyncMirror();
+          for (const src of Array.from(this._activeSources)) {
+            try {
+              src.onended = null;
+              src.stop();
+              src.disconnect();
+            } catch {}
+          }
+          this._activeSources.clear();
+          this._streamingActive = false;
+          this._continuationSession = null;
+          this._speechAudioPlaying = false;
+          this._audibleStartTime = 0;
+          this._audibleEndTime = 0;
+          this._nextPlayTime = 0;
+          this._emitState();
+          finish();
+        });
+        this._audioEndTimers.add(wallTimerHandle);
       };
 
       const onWaiterWake = (reason) => {
@@ -4090,6 +4564,8 @@ export class MeguminTTSAudioBus {
 
       if (isDone()) {
         finish();
+      } else {
+        armWallTimer();
       }
     });
   }
@@ -4104,28 +4580,42 @@ export class MeguminTTSAudioBus {
     });
 
     const ctrl = makeAbortController();
+    const chunkIdleTimeoutMs =
+      opts && Number.isFinite(Number(opts.chunkIdleTimeoutMs))
+        ? Number(opts.chunkIdleTimeoutMs)
+        : TTS_CHUNK_IDLE_TIMEOUT_MS;
+    let idleTimedOut = false;
+    const triggerIdleAbort = () => {
+      idleTimedOut = true;
+      try {
+        ctrl.abort();
+      } catch {}
+    };
     this._abortCtrl = ctrl;
     this._busy = true;
     this._lastMode = 'full';
     this._emitState();
 
     try {
-      const resp = await fetch('/api/synth/qwen', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: ctrl.signal,
-      });
+      const resp = await this._withIdleTimeout(
+        fetch('/api/synth/qwen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: ctrl.signal,
+        }),
+        chunkIdleTimeoutMs,
+        triggerIdleAbort,
+      );
       if (!resp.ok) {
-        let errMsg = `HTTP ${resp.status}`;
-        try {
-          const j = await resp.json();
-          if (j && j.error) errMsg = j.error;
-        } catch {}
-        throw new Error(errMsg);
+        throw await this._buildHttpError(resp);
       }
 
-      let arrayBuf = await resp.arrayBuffer();
+      let arrayBuf = await this._withIdleTimeout(
+        resp.arrayBuffer(),
+        chunkIdleTimeoutMs,
+        triggerIdleAbort,
+      );
       let pcmInfo = null;
       try {
         pcmInfo = extractPcmMonoFromWav(arrayBuf);
@@ -4205,7 +4695,8 @@ export class MeguminTTSAudioBus {
         backend,
       };
     } catch (err) {
-      if (err && err.name === 'AbortError') {
+      const isIdleTimeout = Boolean(idleTimedOut || err?.code === 'TTS_IDLE_TIMEOUT');
+      if (!isIdleTimeout && err && err.name === 'AbortError') {
         return { aborted: true };
       }
       throw err;

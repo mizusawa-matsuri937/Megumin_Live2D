@@ -4,16 +4,18 @@
  * Zero DOM / WebAudio top-level globals (100% bare macOS `jsc -m` loadable & testable).
  * Four-stage deterministic 24kHz mono time-domain DSP pipeline:
  *   Stage 1: 24kHz mono WSOLA pitch-preserving time-stretch (0.93x..1.14x, periodic Hann 50% COLA + NCC)
- *   Stage 2: 20ms voiced-frame gated (-42.0 dBFS) RMS loudness equalization -> -18.0 dBFS (+/-9.0 dB clamp)
+ *   Stage 2: 20ms voiced-frame gated (-32.0 dBFS) RMS loudness equalization -> -18.0 dBFS (+/-9.0 dB clamp)
  *            with pre-gain `lipSyncF32` branch decoupled from emotion offset & masterVolume
  *   Stage 3: Bidirectional (emotion, intensity, flavor) dB offset (-2.5..+4.5 dB) x masterVolume (0.0..1.5)
  *   Stage 4: C1-continuous True-Peak Soft-Knee limiter (knee -3.0 dBFS -> ceiling -1.0 dBFS / 0.89125)
  */
 
 export const TARGET_VOICED_RMS_DBFS = -18.0;
-export const VOICED_GATE_DBFS = -42.0;
+export const VOICED_GATE_DBFS = -32.0;
 export const MAX_MAKEUP_GAIN_DB = 9.0;
 export const MIN_MAKEUP_GAIN_DB = -9.0;
+export const STREAM_SEED_MAX_GAIN_DB = 4.0;
+export const STREAM_SHORT_CHUNK_SEC = 0.6;
 export const SOFT_KNEE_START_DBFS = -3.0;
 export const LIMITER_CEILING_DBFS = -1.0;
 export const SOFT_KNEE_CURVE_SAMPLES = 4097;
@@ -25,10 +27,11 @@ const EMPTY_F32 = new Float32Array(0);
 const EMPTY_I16 = new Int16Array(0);
 
 const TARGET_RMS_LIN = Math.pow(10, TARGET_VOICED_RMS_DBFS / 20); // ~0.12589254
-const GATE_RMS_LIN = Math.pow(10, VOICED_GATE_DBFS / 20);         // ~0.00794328
+const GATE_RMS_LIN = Math.pow(10, VOICED_GATE_DBFS / 20);         // ~0.02511886
 const GATE_RMS_SQ = GATE_RMS_LIN * GATE_RMS_LIN;
 const MAX_GAIN_LIN = Math.pow(10, MAX_MAKEUP_GAIN_DB / 20);       // ~2.81838293
 const MIN_GAIN_LIN = Math.pow(10, MIN_MAKEUP_GAIN_DB / 20);       // ~0.35481339
+const STREAM_SEED_MAX_GAIN_LIN = Math.pow(10, STREAM_SEED_MAX_GAIN_DB / 20); // ~1.58489319
 const KNEE_LIN = Math.pow(10, SOFT_KNEE_START_DBFS / 20);         // ~0.70794578
 const CEILING_LIN = Math.pow(10, LIMITER_CEILING_DBFS / 20);      // ~0.89125094
 const KNEE_WIDTH = CEILING_LIN - KNEE_LIN;                        // ~0.18330515
@@ -783,7 +786,7 @@ export function timeStretchMonoWsola(samples, rate = 1.0, sampleRate = 24000) {
 
 /**
  * Two-pass voiced-frame gated RMS loudness normalization for full mono buffers.
- * Excludes silence/breath frames below -42.0 dBFS, normalizes active speech to -18.0 dBFS,
+ * Excludes silence/breath frames below -32.0 dBFS, normalizes active speech to -18.0 dBFS,
  * and clamps makeup gain to [-9.0, +9.0] dB (returns 0 dB gain if no voiced frames exist).
  */
 export function normalizeVoicedRmsMono(samples, sampleRate = 24000) {
@@ -828,7 +831,7 @@ export function normalizeVoicedRmsMono(samples, sampleRate = 24000) {
  *   - First-voiced-chunk immediate gain initialization (zero onset jump / pumping)
  *   - 20ms subframe voiced energy tracking (leaky window)
  *   - Asymmetric envelope smoothing (35ms attack / 160ms release)
- *   - Gain freeze on silence/breath frames (< -42.0 dBFS)
+ *   - Gain freeze on silence/breath frames (< -32.0 dBFS)
  *   - Per-sample linear gain interpolation (zero zipper noise)
  */
 export class StreamingVoicedRmsNormalizer {
@@ -878,7 +881,12 @@ export class StreamingVoicedRmsNormalizer {
     let chunkVoicedSq = 0;
     let chunkVoicedSamples = 0;
 
-    // Pre-scan frame energies once when uninitialized so onset seeds accurately without double scanning
+    // Pre-scan frame energies once when uninitialized so onset seeds accurately without double scanning.
+    // Clamp streaming short first-chunk (< 0.6s) seedGain ceiling to +4.0 dB across the initial short
+    // chunk so initial breath/quantization noise plus emotion gain cannot spike into the soft clipper.
+    const chunkSec = n / sr;
+    const isShortSeedChunk = !this._initialized && chunkSec < STREAM_SHORT_CHUNK_SEC;
+    const chunkMaxGainLin = isShortSeedChunk ? STREAM_SEED_MAX_GAIN_LIN : MAX_GAIN_LIN;
     let seedGain = null;
     let seedRms = 0;
     let preFrameSq = null;
@@ -903,7 +911,7 @@ export class StreamingVoicedRmsNormalizer {
       }
       if (vCnt > 0) {
         seedRms = Math.sqrt(vSq / vCnt);
-        seedGain = clampVal(TARGET_RMS_LIN / Math.max(1e-7, seedRms), MIN_GAIN_LIN, MAX_GAIN_LIN);
+        seedGain = clampVal(TARGET_RMS_LIN / Math.max(1e-7, seedRms), MIN_GAIN_LIN, chunkMaxGainLin);
       }
     }
 
@@ -937,7 +945,7 @@ export class StreamingVoicedRmsNormalizer {
           const initRms = seedRms > 0 ? seedRms : Math.sqrt(sq / len);
           const initGain = seedGain !== null
             ? seedGain
-            : clampVal(TARGET_RMS_LIN / Math.max(1e-7, initRms), MIN_GAIN_LIN, MAX_GAIN_LIN);
+            : clampVal(TARGET_RMS_LIN / Math.max(1e-7, initRms), MIN_GAIN_LIN, chunkMaxGainLin);
           this._leakySumSq = initRms * initRms * len;
           this._leakySamples = len;
           this._currentGain = initGain;
@@ -962,12 +970,12 @@ export class StreamingVoicedRmsNormalizer {
         const targetGain = clampVal(
           TARGET_RMS_LIN / Math.max(1e-7, estVoicedRms),
           MIN_GAIN_LIN,
-          MAX_GAIN_LIN,
+          chunkMaxGainLin,
         );
 
         const tc = targetGain < prevGain ? this.attackSec : this.releaseSec;
         const alpha = 1 - Math.exp(-frameSec / tc);
-        nextGain = clampVal(prevGain + (targetGain - prevGain) * alpha, MIN_GAIN_LIN, MAX_GAIN_LIN);
+        nextGain = clampVal(prevGain + (targetGain - prevGain) * alpha, MIN_GAIN_LIN, chunkMaxGainLin);
         this._currentGain = nextGain;
         this._appliedGainDb = Number((20 * Math.log10(nextGain)).toFixed(3));
       }
@@ -1374,6 +1382,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
     temperature = 0.7,
     topP = 0.85,
     enableTimeStretch = true,
+    hardwareSpeakerStages = false,
   } = opts || {};
 
   const sr = Math.max(8000, Number(sampleRate) || 24000);
@@ -1486,6 +1495,49 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
   // Stage 2 Pass 2 + Stage 3 + Stage 4 fused into a single tight loop (zero extra passes)
   const emotionLinear = dynOn ? Math.pow(10, profile.emotionOffsetDb / 20) : 1.0;
   const postGain = emotionLinear * safeVol;
+
+  if (hardwareSpeakerStages) {
+    const lipSyncF32 = new Float32Array(n);
+    let maxLip = 0;
+    let lipSumSq = 0;
+    for (let i = 0; i < n; i += 1) {
+      const lip = stretched[i] * normGain;
+      lipSyncF32[i] = lip;
+      lipSumSq += lip * lip;
+      const a = lip < 0 ? -lip : lip;
+      if (a > maxLip) maxLip = a;
+    }
+    const peakLin = postGain <= 0 ? 0 : applySoftKneeLimiterSample(maxLip * postGain);
+    const lipRms = n > 0 ? Math.sqrt(lipSumSq / n) : 0;
+    const procMs = Math.max(0, nowClockMs() - t0);
+    return {
+      speakerF32: null,
+      speakerPcm16: null,
+      lipSyncF32,
+      outputFloat32: null,
+      lipSyncFloat32: lipSyncF32,
+      profile,
+      telemetry: {
+        mode: safeMode,
+        driver,
+        emotion: emo,
+        intensity: inten,
+        flavor: flv,
+        speedRate: effectiveRate,
+        wsolaBypassed,
+        inputVoicedRmsDbfs,
+        normMakeupGainDb: Number(normMakeupGainDb.toFixed(3)),
+        emotionOffsetDb: dynOn ? profile.emotionOffsetDb : 0.0,
+        masterVolume: Number(safeVol.toFixed(3)),
+        outputPeakLinear: Number(peakLin.toFixed(5)),
+        outputPeakDbfs: peakLin > 0 ? toSafeDbfs(peakLin) : null,
+        lipSyncRmsLinear: Number(lipRms.toFixed(5)),
+        temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.7,
+        topP: Number.isFinite(Number(topP)) ? Number(topP) : 0.85,
+        processingTimeMs: Number(procMs.toFixed(3)),
+      },
+    };
+  }
 
   const lipSyncF32 = new Float32Array(n);
   const speakerF32 = new Float32Array(n);

@@ -79,6 +79,8 @@ ALIGNED_LEGACY_METHODS = {
                                 "test_07_audit_regressions_frozen_lipsync_preemption_merge_and_post_return_failover"},
     "test_task4_exhausted_and_audio_dynamics.py": {
         "test_01_stdlib_only_ast_workspace_boundaries_and_39_readonly_anchors",
+        "test_08_voiced_rms_eq_bidirectional_emotion_db_limiter_and_lipsync_decoupling",
+        "test_10_qwen_sampling_coupling_clamp_and_manual_direct_passthrough",
         "test_11_dual_driver_decoupled_lipsync_3seg_arc_and_interrupt",
         "test_12_ui_controls_exhausted_preset_zero_unsafe_html_and_40_hooks",
     },
@@ -1402,8 +1404,8 @@ async function measureLead(opts) {
 
 const fastLead = await measureLead({ isDialogue: true, emotion: 'excited', intensity: 'high', flavor: 'chant', mode: 'dialogue' });
 const normLead = await measureLead({ isDialogue: true, emotion: 'neutral', intensity: 'low', flavor: 'default', mode: 'dialogue' });
-if (Math.abs(fastLead - 0.068) > 0.005) throw new Error('Expected 0.068s lead for 1.14x WSOLA, got ' + fastLead);
-if (Math.abs(normLead - 0.032) > 0.005) throw new Error('Expected 0.032s lead for 1.00x, got ' + normLead);
+if (Math.abs(fastLead - 0.095) > 0.006) throw new Error('Expected 0.095s jitter prebuffer lead for chant (tempo=1.0 passthrough), got ' + fastLead);
+if (Math.abs(normLead - 0.095) > 0.006) throw new Error('Expected 0.095s jitter prebuffer lead for 1.00x, got ' + normLead);
 
 // Re-anchor jitter -> 2ms (48 samples @ 24kHz) cosine micro-ramp at boundary without mutating cached lossless PCM
 const ctx = new InstrumentedAudioContext({ sampleRate: 48000 });
@@ -1552,7 +1554,7 @@ const r0b = await bus.speakStream(
   { text: '红魔族随一の魔法使い！', lang: 'zh' },
   { isDialogue: true, continuationToken: r0a.continuationToken, onAudioStart() { contAudioStarts += 1; } },
 );
-await delayMs(120);
+await delayMs(210);
 if (r0b.aborted || contAudioStarts !== 1) {
   throw new Error(`clause0a->0b continuation failed: aborted=${r0b.aborted}, audioStarts=${contAudioStarts}`);
 }
@@ -1680,13 +1682,13 @@ if (blockSizeVal !== 256 || blockSizeWrites !== 0) {
   throw new Error(`blockSize mutated at runtime! val=${blockSizeVal}, writes=${blockSizeWrites}`);
 }
 
-// (B6) netSyncDelayNode = clamp(hwOutputLatencySec - 0.048 + syncOffsetSec, 0, 0.75)
+// (B6) netSyncDelayNode = clamp(getEstimatedAcousticLatencySec() - 0.012 + syncOffsetSec, 0, 0.75)
 const delayCases = [
-  [0.010, 0.0, 0.0],
-  [0.060, 0.0, 0.012],
-  [0.060, 0.030, 0.042],
+  [0.010, 0.0, 0.048],
+  [0.060, 0.0, 0.048],
+  [0.060, 0.030, 0.078],
   [0.900, 0.0, 0.75],
-  [0.220, 0.060, 0.232],
+  [0.220, 0.060, 0.268],
 ];
 for (const [hw, off, expected] of delayCases) {
   ctx.baseLatency = 0;
@@ -1714,14 +1716,14 @@ const reachesDelay = (node, seen = new Set()) => {
 };
 if (reachesDelay(h5Src)) throw new Error('HTML5 zero-delay mirror path traverses netSyncDelayNode!');
 
-// (B7) Check attack/release response & _runningPeak floor 0.085
+// (B7) Check attack/release response & _runningPeak floor 0.13
 const srcText = __LIP_SRC__;
 for (const [label, pat] of [
   ['volAttackTc=0.010', /volAttackTc\s*[:=]\s*0\.01(?:0)?\b/],
   ['gateAttackTc=0.008', /gateAttackTc\s*[:=]\s*0\.008\b/],
   ['vowelAttackTc=0.016', /vowelAttackTc\s*[:=]\s*0\.016\b/],
   ['openAttackTc=0.012', /openAttackTc\s*[:=]\s*0\.012\b/],
-  ['runningPeak floor 0.085', /0\.085\b/],
+  ['runningPeak floor 0.13', /0\.13\b/],
 ]) {
   if (!pat.test(srcText)) throw new Error('Missing R09 constant in lipsync-engine.js: ' + label);
 }
@@ -1893,8 +1895,8 @@ const ctrl = new DialogueController({
     getAudioDynamicsState: () => ({ dynamicAudioEnabled: true, masterVolume: 1.0 }),
     speakStream: async (payload, opts = {}) => {
       speakCalls.push({ payload, opts });
+      if (typeof opts.onAudioStart === 'function') { onAudioStartCount += 1; opts.onAudioStart({ driver: 'webaudio' }); }
       if (opts.keepSessionOpen) {
-        if (typeof opts.onAudioStart === 'function') { onAudioStartCount += 1; opts.onAudioStart({ driver: 'webaudio' }); }
         return { aborted: false, driver: 'webaudio', continuationToken: 'tok-0a' };
       }
       return { aborted: false, driver: 'webaudio' };
@@ -1925,19 +1927,19 @@ const ctrl = new DialogueController({
 ctrl.setConfig({ emotions: { neutral: __EMAP_JSON__.neutral }, director_config: __EMAP_JSON__ });
 
 const turnRes = await ctrl.sendMessage('自我介绍一下吧');
-if (!turnRes.ok || speakCalls.length !== 2) {
-  throw new Error('Expected clause0a + clause0b speakStream calls, got ' + speakCalls.length);
+if (!turnRes.ok || speakCalls.length !== 1) {
+  throw new Error('Expected single-pass coherent seg0 speakStream call (no comma split), got ' + speakCalls.length);
 }
-if (speakCalls[0].payload.text !== rLong.clause0a || speakCalls[0].payload.streaming_interval !== 0.25 || !speakCalls[0].opts.keepSessionOpen) {
-  throw new Error('clause0a contract mismatch: ' + JSON.stringify(speakCalls[0].payload));
+if (speakCalls[0].payload.text !== longQuote || speakCalls[0].payload.streaming_interval !== 0.32 || speakCalls[0].opts.keepSessionOpen !== false) {
+  throw new Error('Single-pass seg0 contract mismatch: ' + JSON.stringify(speakCalls[0].payload));
 }
-if (speakCalls[1].payload.text !== rLong.clause0b || speakCalls[1].opts.continuationToken !== 'tok-0a') {
-  throw new Error('clause0b continuationToken mismatch: ' + JSON.stringify({ p: speakCalls[1].payload, tok: speakCalls[1].opts.continuationToken }));
+if (!(speakCalls[0].payload.max_new_tokens >= 80 && speakCalls[0].payload.max_new_tokens <= 400) || speakCalls[0].opts.skipReplayWav !== true) {
+  throw new Error('Dynamic max_new_tokens / skipReplayWav mismatch: ' + JSON.stringify({ p: speakCalls[0].payload, opts: speakCalls[0].opts }));
 }
-if (onAudioStartCount !== 1) throw new Error('Expected strictly 1 onAudioStart across clause0a+0b, got ' + onAudioStartCount);
+if (onAudioStartCount !== 1) throw new Error('Expected strictly 1 onAudioStart for coherent seg0, got ' + onAudioStartCount);
 if (preloadedPlans.length < 1) throw new Error('Segment 0 motion was not preloaded');
 const segApplies = appliedPlans.filter((p) => p && p.recipeId !== 'settle:neutral');
-if (segApplies.length !== 2) throw new Error('Expected 2 segment motion applies (0 re-switch between 0a and 0b), got ' + JSON.stringify(segApplies));
+if (segApplies.length !== 2) throw new Error('Expected 2 segment motion applies (seg0 + seg1), got ' + JSON.stringify(segApplies));
 if (prefetchCalls.length !== 1 || prefetchCalls[0].text !== seg1.ja) {
   throw new Error('Segment 1 WAV prefetch missing: ' + JSON.stringify(prefetchCalls));
 }
