@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>惠惠桌宠</string>
+    <key>CFBundleExecutable</key>
+    <string>MeguminDesktopPet</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.megumin.desktop-pet</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>MeguminDesktopPet</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>惠惠桌宠需要完整访问日历权限，以便在您点击允许后查看、创建、更新或取消系统日程。</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>惠惠桌宠需要访问日历权限，以便在您确认后同步系统日程。</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>惠惠桌宠需要完整访问提醒事项权限，以便在您点击允许后查看、创建、完成或删除系统提醒。</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>惠惠桌宠需要访问提醒事项权限，以便在您确认后同步系统提醒事项。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>惠惠桌宠仅在您开启看屏档位或手动框选截图时按需捕获单帧内存画面用于识别与互动，绝不保存截图到磁盘。</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

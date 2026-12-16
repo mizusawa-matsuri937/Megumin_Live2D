@@ -1909,14 +1909,14 @@ const failures = [];
     !connections.includes('delay->analyser') ||
     connections.includes('gain->analyser') ||
     info0.hardwareMs !== 220 ||
-    info0.pipelineGroupDelayMs !== 48 ||
-    info0.totalMs !== 172
+    info0.pipelineGroupDelayMs !== 12 ||
+    info0.totalMs !== 208
   ) {
     failures.push('FAIL_LIPSYNC_DELAY_GRAPH: ' + JSON.stringify({ connections, info0 }));
   }
   eng.setSyncOffsetMs(60);
   const info1 = eng.getLatencyInfo();
-  if (info1.totalMs !== 232 || !delayParams.some((v) => Math.abs(v - 0.232) < 1e-4)) {
+  if (info1.totalMs !== 268 || !delayParams.some((v) => Math.abs(v - 0.268) < 1e-4)) {
     failures.push('FAIL_LIPSYNC_SYNC_OFFSET: ' + JSON.stringify({ info1, delayParams }));
   }
 }

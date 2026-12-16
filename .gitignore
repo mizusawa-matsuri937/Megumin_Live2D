@@ -39,3 +39,8 @@ Megumin_3D_Reference/
 为美好世界献上祝福epub（截止绕道而行4）/
 doc/megumin_persona/
 *.zip
+
+# SwiftPM & macOS Desktop Pet build artifacts
+Megumin_Desktop_Pet/.build/
+Megumin_Desktop_Pet/.swiftpm/
+Megumin_Desktop_Pet/build/

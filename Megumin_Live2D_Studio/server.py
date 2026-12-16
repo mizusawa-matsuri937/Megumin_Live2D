@@ -8,11 +8,14 @@ plus Studio frontend assets on a single origin (default http://127.0.0.1:8790/).
 
 import argparse
 import atexit
+import contextlib
 import copy
 import http.client
 import importlib
+import io
 import json
 import os
+import re
 import select
 import signal
 import socket
@@ -24,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.response
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -65,6 +69,24 @@ try:
 except ImportError:
     _MEMORY_CONSOLIDATOR_MOD = None
     LongTermMemoryConsolidator = None
+
+try:
+    _AGENT_BRAIN_MOD = importlib.import_module("agent_brain")
+    AgentBrain = getattr(_AGENT_BRAIN_MOD, "AgentBrain", None)
+    MAX_MULTIMODAL_BODY_BYTES = int(
+        getattr(_AGENT_BRAIN_MOD, "MAX_MULTIMODAL_BODY_BYTES", 12 * 1024 * 1024)
+    )
+except ImportError:
+    _AGENT_BRAIN_MOD = None
+    AgentBrain = None
+    MAX_MULTIMODAL_BODY_BYTES = 12 * 1024 * 1024
+
+try:
+    _REALTIME_HUB_MOD = importlib.import_module("realtime_hub")
+    RealtimeHub = getattr(_REALTIME_HUB_MOD, "RealtimeHub", None)
+except ImportError:
+    _REALTIME_HUB_MOD = None
+    RealtimeHub = None
 
 WORKSPACE_DIR = os.path.dirname(STUDIO_DIR)
 PLAYGROUND_DIR = os.path.join(WORKSPACE_DIR, "Megumin_Live_Playground")
@@ -563,25 +585,187 @@ WORKER_STATE = {
     "log_fp": None,
 }
 
-# Bypass any system/env HTTP_PROXY for local 127.0.0.1 worker calls
-LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class _LocalKeepAlivePool:
+    """Thread-safe HTTP/1.1 Keep-Alive pool for loopback `:18761` worker calls (zero ResourceWarning)."""
+
+    def __init__(self, max_per_host: int = 4):
+        self._lock = threading.Lock()
+        self._max_per_host = max_per_host
+        self._idle: dict[tuple[str, int], list[http.client.HTTPConnection]] = {}
+
+    def _checkout(self, host: str, port: int, timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+        key = (host, port)
+        with self._lock:
+            bucket = self._idle.get(key)
+            while bucket:
+                conn = bucket.pop()
+                if getattr(conn, "sock", None) is not None:
+                    try:
+                        conn.timeout = timeout
+                        conn.sock.settimeout(timeout)
+                        return conn, True
+                    except OSError:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        return conn, False
+
+    def _checkin(self, host: str, port: int, conn: http.client.HTTPConnection) -> None:
+        if getattr(conn, "sock", None) is None:
+            with contextlib.suppress(Exception):
+                conn.close()
+            return
+        key = (host, port)
+        with self._lock:
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) < self._max_per_host:
+                bucket.append(conn)
+                return
+        with contextlib.suppress(Exception):
+            conn.close()
+
+    def request(self, req: urllib.request.Request, timeout: float = 300.0):
+        parsed = urllib.parse.urlsplit(req.full_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        headers = {k: v for k, v in req.header_items() if k.lower() != "connection"}
+        headers["Connection"] = "keep-alive"
+        body = req.data
+        method = req.get_method()
+
+        last_exc = None
+        for attempt in range(2):
+            conn, reused = self._checkout(host, port, timeout)
+            try:
+                if getattr(conn, "sock", None) is None:
+                    conn.connect()
+                _try_set_tcp_nodelay(getattr(conn, "sock", None))
+                conn.request(method, target, body=body, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = resp.status
+                reason = resp.reason
+                msg = resp.msg
+                will_close = resp.will_close
+                resp.close()
+                if will_close:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                else:
+                    self._checkin(host, port, conn)
+                wrapped = urllib.response.addinfourl(io.BytesIO(raw), msg, req.full_url, code=status)
+                wrapped.msg = reason
+                return wrapped
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError) as exc:
+                last_exc = exc
+                with contextlib.suppress(Exception):
+                    conn.close()
+                if reused and attempt == 0:
+                    continue
+                raise urllib.error.URLError(exc) from exc
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    conn.close()
+                if isinstance(exc, urllib.error.URLError):
+                    raise
+                raise urllib.error.URLError(exc) from exc
+        raise urllib.error.URLError(last_exc)
+
+    def close_all(self) -> None:
+        with self._lock:
+            buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in buckets:
+            for conn in bucket:
+                with contextlib.suppress(Exception):
+                    conn.close()
 
 
-def fetch_health(port, timeout=2.5):
+_LOCAL_QWEN_POOL = _LocalKeepAlivePool(max_per_host=4)
+atexit.register(_LOCAL_QWEN_POOL.close_all)
+
+
+class _KeepAliveLocalHTTPHandler(urllib.request.HTTPHandler):
+    """Loopback HTTP/1.1 Keep-Alive handler for `LOCAL_OPENER` (preserves `LOCAL_OPENER.open` mocks)."""
+
+    def http_open(self, req):
+        timeout = getattr(req, "timeout", None)
+        eff_timeout = float(timeout) if isinstance(timeout, (int, float)) else 300.0
+        return _LOCAL_QWEN_POOL.request(req, timeout=eff_timeout)
+
+
+# Bypass any system/env HTTP_PROXY for local 127.0.0.1 worker calls (with Keep-Alive reuse)
+LOCAL_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _KeepAliveLocalHTTPHandler(),
+)
+
+_QWEN_HEALTH_LOCK = threading.Lock()
+_active_qwen_requests = 0
+_QWEN_HEALTH_CACHE: dict[int, tuple[float, dict]] = {}
+QWEN_HEALTH_CACHE_TTL_S = 15.0
+
+
+@contextlib.contextmanager
+def _track_active_qwen_request():
+    """Atomic active `:18761` request counter shielding GPU inference from `/health` probes."""
+    global _active_qwen_requests
+    with _QWEN_HEALTH_LOCK:
+        _active_qwen_requests += 1
+    try:
+        yield
+    finally:
+        with _QWEN_HEALTH_LOCK:
+            _active_qwen_requests = max(0, _active_qwen_requests - 1)
+
+
+def _invalidate_qwen_health_cache(port=None):
+    with _QWEN_HEALTH_LOCK:
+        if port is None:
+            _QWEN_HEALTH_CACHE.clear()
+        else:
+            _QWEN_HEALTH_CACHE.pop(port, None)
+
+
+def fetch_health(port, timeout=2.5, *, force_refresh=False):
+    now_m = time.monotonic()
+    with _QWEN_HEALTH_LOCK:
+        active = _active_qwen_requests
+        cached = _QWEN_HEALTH_CACHE.get(port)
+    if not force_refresh:
+        if active > 0:
+            if cached is not None:
+                return dict(cached[1])
+            return {
+                "reachable": True,
+                "loaded": True,
+                "loading": False,
+                "cached": True,
+            }
+        if cached is not None and (now_m - cached[0]) < QWEN_HEALTH_CACHE_TTL_S:
+            return dict(cached[1])
     try:
         with LOCAL_OPENER.open(
             f"http://127.0.0.1:{port}/health", timeout=timeout
         ) as r:
             d = json.loads(r.read().decode("utf-8"))
             d["reachable"] = True
+            with _QWEN_HEALTH_LOCK:
+                _QWEN_HEALTH_CACHE[port] = (time.monotonic(), dict(d))
             return d
     except Exception as e:
-        return {
+        res = {
             "reachable": False,
             "loaded": False,
             "loading": False,
             "error": str(e),
         }
+        with _QWEN_HEALTH_LOCK:
+            _QWEN_HEALTH_CACHE[port] = (time.monotonic(), dict(res))
+        return res
 
 
 _WORKER_STRIPPED_ENV_KEYS = (
@@ -597,7 +781,7 @@ _WORKER_STRIPPED_ENV_KEYS = (
 def ensure_qwen_worker(worker_port, preload=True):
     """Reuse an already-running worker on worker_port, otherwise spawn one."""
     WORKER_STATE["port"] = worker_port
-    existing = fetch_health(worker_port, timeout=1.0)
+    existing = fetch_health(worker_port, timeout=1.0, force_refresh=True)
     if existing.get("reachable"):
         print(
             f"[Studio] Reusing existing Qwen3-TTS worker on http://127.0.0.1:{worker_port} "
@@ -640,6 +824,7 @@ def ensure_qwen_worker(worker_port, preload=True):
     WORKER_STATE["proc"] = proc
     WORKER_STATE["spawned_by_us"] = True
     WORKER_STATE["log_fp"] = log_fp
+    _invalidate_qwen_health_cache(worker_port)
     print(
         f"[Studio] Spawned worker_qwen (pid={proc.pid}, :{worker_port}, "
         f"preload={'1' if preload else '0'}, log={log_path})",
@@ -766,8 +951,21 @@ def patch_maid_moc3_in_memory(raw_bytes):
     return raw_bytes
 
 
+_MODEL_METADATA_CACHE_LOCK = threading.Lock()
+_MODEL_METADATA_CACHE: dict[tuple[str, bool], tuple[int, dict]] = {}
+
+
+def _clone_model_metadata_fast(meta: dict) -> dict:
+    return {
+        **meta,
+        "motions": [dict(m) for m in meta["motions"]],
+        "expressions": [dict(e) for e in meta["expressions"]],
+        "exclusive_motions": list(meta["exclusive_motions"]),
+    }
+
+
 def build_model_metadata(costume_id=None, carrier_id=None):
-    """Read Live2D model3.json & motions.
+    """Read Live2D model3.json & motions with `(carrier_id, mtime_ns)` in-memory cache (`< 0.05ms` hit).
 
     When called with no arguments (legacy contract), returns Megumin_School_Outfit with legacy
     `/models/Megumin%20(Explosive%20Devotion).model3.json` modelUrl (19 motions x 9 expressions).
@@ -810,6 +1008,13 @@ def build_model_metadata(costume_id=None, carrier_id=None):
         model_url = carrier_meta["model_url"]
 
     m3_path = os.path.join(model_dir, model3_filename)
+    m3_mtime_ns = os.stat(m3_path).st_mtime_ns
+    cache_key = (resolved_carrier_id, is_legacy)
+    with _MODEL_METADATA_CACHE_LOCK:
+        cached = _MODEL_METADATA_CACHE.get(cache_key)
+        if cached is not None and cached[0] == m3_mtime_ns:
+            return _clone_model_metadata_fast(cached[1])
+
     with open(m3_path, "r", encoding="utf-8") as f:
         m3 = json.load(f)
 
@@ -870,7 +1075,7 @@ def build_model_metadata(costume_id=None, carrier_id=None):
     exp_rank = {name: i for i, name in enumerate(EXPRESSION_ORDER)}
     expressions.sort(key=lambda e: (exp_rank.get(e["name"], 999), e["index"]))
 
-    return {
+    built = {
         "id": resolved_carrier_id,
         "name": carrier_meta["name"],
         "modelUrl": model_url,
@@ -885,6 +1090,9 @@ def build_model_metadata(costume_id=None, carrier_id=None):
         "debut_motion": carrier_meta["debut_motion"],
         "exclusive_motions": list(carrier_meta["exclusive_motions"]),
     }
+    with _MODEL_METADATA_CACHE_LOCK:
+        _MODEL_METADATA_CACHE[cache_key] = (m3_mtime_ns, built)
+    return _clone_model_metadata_fast(built)
 
 
 def _split_request_target(raw_target):
@@ -937,6 +1145,40 @@ def resolve_demo_sample(query_string):
 
 MAX_CHAT_BODY_BYTES = 65536
 MAX_CHAT_MESSAGE_CHARS = 2000
+_TEMPORAL_CONTEXT_CUE_RE = (
+    "几点",
+    "时间",
+    "日期",
+    "星期",
+    "周几",
+    "几号",
+    "哪天",
+    "今天",
+    "现在",
+    "早安",
+    "早上好",
+    "午安",
+    "下午好",
+    "晚上好",
+    "晚安",
+    "熬夜",
+    "通宵",
+    "多久",
+    "休息",
+    "活跃",
+    "回来",
+    "刚回来",
+    "刚才",
+    "陪伴",
+    "凌晨",
+    "深夜",
+    "傍晚",
+    "中午",
+    "time",
+    "date",
+    "today",
+    "now",
+)
 KNOWN_PROXY_POST_ROUTES = frozenset(
     {
         "/api/qwen/precision",
@@ -1040,6 +1282,78 @@ def _format_standard_slots_zh(slots):
     return f"头饰={hg}；披风={cp}；眼罩={ep}"
 
 
+def _compact_old_assistant_raw(raw_content: str) -> str:
+    """Compact an older assistant JSON turn into minimal valid {"segments":[...]} without metadata bloat."""
+    if not isinstance(raw_content, str):
+        return str(raw_content or "")
+    s = raw_content.strip()
+    if not s or not s.startswith("{") or '"segments"' not in s:
+        return raw_content
+    try:
+        obj = json.loads(s)
+    except json.JSONDecodeError:
+        return raw_content
+    if not isinstance(obj, dict) or not isinstance(obj.get("segments"), list) or not obj["segments"]:
+        return raw_content
+    segs = [seg for seg in obj["segments"] if isinstance(seg, dict)]
+    if not segs:
+        return raw_content
+    ja_parts = [str(seg.get("ja") or "").strip() for seg in segs if str(seg.get("ja") or "").strip()]
+    zh_parts = [str(seg.get("zh") or "").strip() for seg in segs if str(seg.get("zh") or "").strip()]
+    emo = str(segs[0].get("emotion") or "neutral").strip() or "neutral"
+    all_zh = all(str(seg.get("lang") or "").strip().lower() == "zh" for seg in segs)
+    compact_seg: dict = {
+        "ja": "" if all_zh else " ".join(ja_parts)[:90],
+        "zh": " ".join(zh_parts)[:130],
+        "emotion": emo,
+    }
+    if all_zh:
+        compact_seg["lang"] = "zh"
+    return json.dumps({"segments": [compact_seg]}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact_old_history_messages(context_messages, *, keep_recent_turns: int = 4):
+    """Preserve exact history turn count & user text while compacting older (>keep_recent_turns) assistant JSON."""
+    if not isinstance(context_messages, list):
+        return context_messages
+    keep_msgs = max(0, int(keep_recent_turns)) * 2
+    cutoff = len(context_messages) - keep_msgs
+    if cutoff <= 0:
+        return context_messages
+    out = []
+    for idx, msg in enumerate(context_messages):
+        if idx < cutoff and isinstance(msg, dict) and msg.get("role") == "assistant":
+            out.append({"role": "assistant", "content": _compact_old_assistant_raw(msg.get("content", ""))})
+        else:
+            out.append(msg)
+    return out
+
+
+def _strip_companion_echo_from_l1_context(l1_context: str) -> str:
+    """Drop duplicated `[桌面陪伴记忆:` archive echo lines from l1_context when live proactive context is present."""
+    if not isinstance(l1_context, str) or "[桌面陪伴记忆:" not in l1_context:
+        return l1_context
+    kept_blocks = []
+    for block in l1_context.split("\n\n"):
+        lines = block.splitlines()
+        if not lines:
+            continue
+        if len(lines) == 1:
+            if "[桌面陪伴记忆:" not in lines[0]:
+                kept_blocks.append(lines[0])
+            continue
+        header, body = lines[0], lines[1:]
+        if header.startswith("["):
+            kept_body = [ln for ln in body if "[桌面陪伴记忆:" not in ln]
+            if kept_body:
+                kept_blocks.append("\n".join([header, *kept_body]))
+        else:
+            kept_all = [ln for ln in lines if "[桌面陪伴记忆:" not in ln]
+            if kept_all:
+                kept_blocks.append("\n".join(kept_all))
+    return "\n\n".join(kept_blocks)
+
+
 def _build_costume_dynamic_context(
     costume_state,
     ledger_snap,
@@ -1048,10 +1362,23 @@ def _build_costume_dynamic_context(
     effective_target,
     auto_ctx,
     auto_ready,
+    *,
+    compact=False,
 ):
     """Build [当前装扮状态与换装协议] block for dynamic_context (keeps messages[0] prefix cache intact)."""
     outfit_id = costume_state["outfit"]
     outfit_meta = COSTUME_OUTFITS_BY_ID.get(outfit_id, COSTUME_OUTFITS_BY_ID["school_outfit"])
+    if compact:
+        slot_txt = (
+            f"常服三槽（魔导帽/兽耳、披风、眼罩）：{_format_standard_slots_zh(costume_state.get('slots'))}。"
+            if outfit_id == "standard"
+            else ""
+        )
+        auto_txt = "自主换装就绪（仅强场景契合时可换，闲聊勿换）。" if auto_ready else "自主换装冷却中，闲聊勿换。"
+        return (
+            "[当前装扮状态与换装协议]\n"
+            f"当前穿着：{outfit_meta['name']}（outfit={outfit_id}）。{slot_txt}{auto_txt}"
+        )
     lines = [
         "[当前装扮状态与换装协议]",
         f"当前穿着：{outfit_meta['name']}（outfit={outfit_id}）。外观细节：{outfit_meta['summary']}",
@@ -1162,6 +1489,91 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self._extraction_cond = threading.Condition()
         self._pending_extractions = 0
 
+        self.agent_brain = None
+        if AgentBrain is not None:
+            try:
+                self.agent_brain = AgentBrain(
+                    memory_db_path=cfg.memory_db_path,
+                    memory_backend=cfg.memory_backend,
+                    config_path=self.llm_client.config_path,
+                    env_path=getattr(self.llm_client, "env_path", None),
+                    environ=getattr(self.llm_client, "environ", None),
+                    pool=getattr(self.llm_client, "_pool", None),
+                    store=self.memory_store,
+                    consolidator=self.memory_consolidator,
+                    enable_background_ioreg=False,
+                    get_clear_epoch_fn=lambda: int(getattr(self, "memory_clear_epoch", 0)),
+                    get_ltm_epoch_fn=(
+                        lambda: int(self.memory_consolidator.get_memory_epoch())
+                        if self.memory_consolidator is not None
+                        and callable(getattr(self.memory_consolidator, "get_memory_epoch", None))
+                        else 0
+                    ),
+                )
+            except Exception as exc:
+                print(
+                    f"[Studio] Warning: AgentBrain init failed "
+                    f"({redact_secrets(str(exc), extra_secret=cfg.api_key)}).",
+                    flush=True,
+                )
+                self.agent_brain = None
+
+        self.realtime_hub = None
+        if RealtimeHub is not None:
+            try:
+                def _on_proactive_emitted(rec):
+                    brain_ref = getattr(self, "agent_brain", None)
+                    if brain_ref is not None and callable(
+                        getattr(brain_ref, "commit_proactive_utterance", None)
+                    ):
+                        brain_ref.commit_proactive_utterance(rec)
+
+                def _on_screen_mode_changed(_prev_mode, new_mode):
+                    if str(new_mode or "").strip().upper() == "L0":
+                        brain_ref = getattr(self, "agent_brain", None)
+                        if brain_ref is not None and callable(
+                            getattr(brain_ref, "flush_pending_proactive_episodes", None)
+                        ):
+                            brain_ref.flush_pending_proactive_episodes(
+                                force=True,
+                                reason="screen_mode_l0",
+                            )
+
+                self.realtime_hub = RealtimeHub(
+                    agent_brain=self.agent_brain,
+                    llm_client_inst=self.llm_client,
+                    memory_store_inst=self.memory_store,
+                    memory_consolidator=self.memory_consolidator,
+                    chat_lock=self.chat_lock,
+                    get_chat_epoch_fn=lambda: self.chat_epoch,
+                    config_path=self.llm_client.config_path,
+                    memory_db_path=cfg.memory_db_path,
+                    memory_backend=cfg.memory_backend,
+                    start_timer_daemon=True,
+                    on_proactive_emitted=_on_proactive_emitted,
+                    on_screen_mode_changed=_on_screen_mode_changed,
+                )
+                if self.agent_brain is not None and callable(
+                    getattr(self.agent_brain, "attach_hub", None)
+                ):
+                    self.agent_brain.attach_hub(self.realtime_hub)
+            except Exception as exc:
+                print(
+                    f"[Studio] Warning: RealtimeHub init failed "
+                    f"({redact_secrets(str(exc), extra_secret=cfg.api_key)}).",
+                    flush=True,
+                )
+                self.realtime_hub = None
+
+    def shutdown(self) -> None:
+        try:
+            hub = getattr(self, "realtime_hub", None)
+            if hub is not None and callable(getattr(hub, "begin_shutdown", None)):
+                hub.begin_shutdown()
+        except Exception:
+            pass
+        super().shutdown()
+
     def reserve_extraction_slot(self) -> None:
         with self._extraction_cond:
             self._pending_extractions += 1
@@ -1188,7 +1600,19 @@ class StudioHTTPServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         try:
+            hub = getattr(self, "realtime_hub", None)
+            if hub is not None and hasattr(hub, "close"):
+                hub.close()
+        except Exception:
+            pass
+        try:
             self.wait_for_extractions(timeout=2.0)
+        except Exception:
+            pass
+        try:
+            brain = getattr(self, "agent_brain", None)
+            if brain is not None and hasattr(brain, "close"):
+                brain.close()
         except Exception:
             pass
         try:
@@ -1209,7 +1633,53 @@ class StudioHTTPServer(ThreadingHTTPServer):
                 store.close()
         except Exception:
             pass
+        try:
+            _LOCAL_QWEN_POOL.close_all()
+        except Exception:
+            pass
         super().server_close()
+
+
+_TTS_NON_PRONOUNCEABLE_RE = re.compile(
+    r"[\s\u3000.,!?;:'\"()\[\]{}<>~`@#$%^&*_+=|\\/\-—–…·、。，！？；：「」『』【】（）《》〈〉]"
+)
+
+
+def _compute_dynamic_tts_max_tokens(text: str) -> int:
+    pronounceable = len(_TTS_NON_PRONOUNCEABLE_RE.sub("", text or ""))
+    return max(80, min(400, pronounceable * 14 + 48))
+
+
+def _normalize_qwen_synth_payload(parsed_obj: dict, *, is_stream: bool) -> dict:
+    """Strip internal lease keys & clamp dynamic TTS parameters (`max_new_tokens`, `temperature`, `streaming_interval`)."""
+    out = {k: v for k, v in parsed_obj.items() if k not in ("client_id", "lease_epoch")}
+    raw_max = out.get("max_new_tokens")
+    if raw_max is not None:
+        try:
+            out["max_new_tokens"] = max(80, min(400, int(raw_max)))
+        except (TypeError, ValueError):
+            out["max_new_tokens"] = _compute_dynamic_tts_max_tokens(str(out.get("text") or ""))
+    elif isinstance(out.get("text"), str) and out["text"].strip():
+        out["max_new_tokens"] = _compute_dynamic_tts_max_tokens(out["text"])
+
+    raw_temp = out.get("temperature")
+    if raw_temp is not None:
+        try:
+            temp_val = float(raw_temp)
+            out["temperature"] = round(max(0.05, min(0.72, temp_val)), 3)
+        except (TypeError, ValueError):
+            out["temperature"] = 0.70
+
+    if is_stream:
+        raw_iv = out.get("streaming_interval")
+        if raw_iv is not None:
+            try:
+                out["streaming_interval"] = round(max(0.25, min(2.0, float(raw_iv))), 3)
+            except (TypeError, ValueError):
+                out["streaming_interval"] = 0.32
+        else:
+            out["streaming_interval"] = 0.32
+    return out
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -1255,7 +1725,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if getattr(self, "_requests_handled", 0) == 0:
                 self.log_error("Request timed out: %r", e)
             self.close_connection = True
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             self.close_connection = True
 
     def log_message(self, fmt, *args):
@@ -1305,6 +1775,135 @@ class StudioHandler(BaseHTTPRequestHandler):
         if cons is None or type(cons).__module__.startswith("unittest.mock"):
             return None
         return cons if callable(getattr(cons, "build_turn_memory_context", None)) else None
+
+    def _get_agent_brain(self):
+        srv = getattr(self, "server", None)
+        if srv is None or type(srv).__module__.startswith("unittest.mock"):
+            return None
+        brain = getattr(srv, "agent_brain", None)
+        if brain is None or type(brain).__module__.startswith("unittest.mock"):
+            return None
+        cur_store = self._get_memory_store()
+        if getattr(brain, "_store", None) is not cur_store and callable(
+            getattr(brain, "attach_store", None)
+        ):
+            brain.attach_store(cur_store)
+        cur_cons = self._get_memory_consolidator()
+        if getattr(brain, "_consolidator", None) is not cur_cons and callable(
+            getattr(brain, "attach_consolidator", None)
+        ):
+            brain.attach_consolidator(cur_cons)
+        if getattr(brain, "_get_clear_epoch_fn", None) is None and callable(
+            getattr(brain, "attach_epoch_getters", None)
+        ):
+            brain.attach_epoch_getters(
+                get_clear_epoch_fn=self._get_memory_clear_epoch,
+                get_ltm_epoch_fn=(
+                    lambda: int(cons_ref.get_memory_epoch())
+                    if (cons_ref := self._get_memory_consolidator()) is not None
+                    and callable(getattr(cons_ref, "get_memory_epoch", None))
+                    else 0
+                ),
+            )
+        return brain
+
+    def _get_realtime_hub(self):
+        srv = getattr(self, "server", None)
+        if srv is None or type(srv).__module__.startswith("unittest.mock"):
+            return None
+        hub = getattr(srv, "realtime_hub", None)
+        if hub is None or type(hub).__module__.startswith("unittest.mock"):
+            return None
+        if callable(getattr(hub, "bind_dependencies", None)):
+            cur_brain = self._get_agent_brain()
+            cur_client = self._get_llm_client()
+            cur_store = self._get_memory_store()
+            cur_cons = self._get_memory_consolidator()
+            cur_lock = self._get_chat_lock()
+            need_hooks = (
+                getattr(hub, "_on_proactive_emitted", None) is None
+                or getattr(hub, "_on_screen_mode_changed", None) is None
+            )
+            if (
+                getattr(hub, "_agent_brain", None) is not cur_brain
+                or getattr(hub, "_llm_client", None) is not cur_client
+                or getattr(hub, "_memory_store", None) is not cur_store
+                or getattr(hub, "_memory_consolidator", None) is not cur_cons
+                or getattr(hub, "_chat_lock", None) is not cur_lock
+                or need_hooks
+            ):
+                def _on_pro_emit(rec):
+                    b = getattr(srv, "agent_brain", None)
+                    if b is not None and callable(getattr(b, "commit_proactive_utterance", None)):
+                        b.commit_proactive_utterance(rec)
+
+                def _on_sm_chg(_prev_sm, new_sm):
+                    if str(new_sm or "").strip().upper() == "L0":
+                        b = getattr(srv, "agent_brain", None)
+                        if b is not None and callable(getattr(b, "flush_pending_proactive_episodes", None)):
+                            b.flush_pending_proactive_episodes(force=True, reason="screen_mode_l0")
+
+                hub.bind_dependencies(
+                    agent_brain=cur_brain,
+                    llm_client_inst=cur_client,
+                    memory_store_inst=cur_store,
+                    memory_consolidator=cur_cons,
+                    chat_lock=cur_lock,
+                    on_proactive_emitted=_on_pro_emit if getattr(hub, "_on_proactive_emitted", None) is None else None,
+                    on_screen_mode_changed=_on_sm_chg if getattr(hub, "_on_screen_mode_changed", None) is None else None,
+                )
+                if cur_brain is not None and callable(
+                    getattr(cur_brain, "attach_hub", None)
+                ):
+                    cur_brain.attach_hub(hub)
+        return hub
+
+    def _publish_memory_updated(self, reason: str, **extra):
+        hub = self._get_realtime_hub()
+        if hub is None or not callable(getattr(hub, "publish", None)):
+            return
+        consolidator = self._get_memory_consolidator()
+        mem_epoch = 0
+        if consolidator is not None and callable(getattr(consolidator, "get_memory_epoch", None)):
+            try:
+                mem_epoch = int(consolidator.get_memory_epoch())
+            except Exception:
+                mem_epoch = 0
+        payload = {"reason": reason, "memory_epoch": mem_epoch}
+        payload.update(extra)
+        try:
+            hub.publish("memory_updated", payload, origin_client_id="server")
+        except Exception:
+            pass
+
+    def _apply_costume_action_to_hub(self, final_costume_action, costume_turn_meta, origin_client_id=""):
+        hub = self._get_realtime_hub()
+        if (
+            hub is None
+            or not isinstance(final_costume_action, dict)
+            or final_costume_action.get("type") not in ("change", "slot_update")
+            or final_costume_action.get("compliance") == "refuse_tsundere"
+        ):
+            return
+        cur_state = dict(costume_turn_meta.get("costume_state") or {})
+        next_outfit = str(final_costume_action.get("outfit") or cur_state.get("outfit") or "school_outfit")
+        next_slots = final_costume_action.get("slots")
+        if not isinstance(next_slots, dict):
+            next_slots = cur_state.get("slots") or dict(DEFAULT_STANDARD_SLOTS_PY)
+        vfx = final_costume_action.get("vfx") or hub.state.costume_state.get("vfx_preset", "crimson_magic_circle")
+        try:
+            hub.update_sync_state(
+                {
+                    "costume_state": {
+                        "outfit": next_outfit,
+                        "slots": next_slots,
+                        "vfx_preset": vfx,
+                    }
+                },
+                origin_client_id=origin_client_id or "server",
+            )
+        except Exception:
+            pass
 
     def _wait_for_extractions(self, timeout=1.0):
         srv = getattr(self, "server", None)
@@ -1392,10 +1991,13 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Accept, Last-Event-ID, X-Megumin-Client-Id, X-Megumin-Lease-Epoch",
+        )
         self.send_header(
             "Access-Control-Expose-Headers",
-            ", ".join(PROXY_WAV_HEADERS + ("X-Sample-Name",)),
+            ", ".join(PROXY_WAV_HEADERS + ("X-Sample-Name", "X-Megumin-Lease-Epoch")),
         )
 
     def _should_keep_alive(self, force_close=False):
@@ -1420,13 +2022,16 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
 
-    def _send_json(self, code, obj, head_only=False, force_close=False):
+    def _send_json(self, code, obj, head_only=False, force_close=False, extra_headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self._send_cors_headers()
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, str(hv))
             self.send_header("Content-Length", str(len(body)))
             self._send_connection_header(force_close=(force_close or code >= 400))
             self.end_headers()
@@ -1618,10 +2223,88 @@ class StudioHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._handle_get(head_only=False)
 
+    def _execute_memory_clear(self, effective_scope: str) -> dict:
+        store = self._get_memory_store()
+        consolidator = self._get_memory_consolidator()
+        lock = self._get_chat_lock()
+        with lock:
+            self._bump_chat_epoch()
+            if effective_scope == "all":
+                self._bump_memory_clear_epoch()
+            _reset_costume_ledger(self._get_costume_ledger())
+            clear_res = dict(store.clear_by_scope(effective_scope))
+            cleared_ltm = False
+            if consolidator is not None and callable(
+                getattr(consolidator, "clear_by_scope", None)
+            ):
+                ltm_res = consolidator.clear_by_scope(effective_scope)
+                cleared_ltm = bool(
+                    isinstance(ltm_res, dict) and ltm_res.get("cleared_ltm")
+                )
+            clear_res["cleared_ltm"] = cleared_ltm
+            brain = self._get_agent_brain()
+            cleared_proactive = False
+            if brain is not None:
+                if callable(getattr(brain, "clear_proactive_memory", None)):
+                    try:
+                        brain.clear_proactive_memory()
+                        cleared_proactive = True
+                    except Exception:
+                        pass
+                if callable(getattr(brain, "clear_runtime_state", None)):
+                    try:
+                        brain.clear_runtime_state(scope=effective_scope)
+                    except Exception:
+                        pass
+            clear_res["cleared_proactive"] = cleared_proactive
+        hub = self._get_realtime_hub()
+        if hub is not None and callable(getattr(hub, "clear_proactive_contexts", None)):
+            hub.clear_proactive_contexts()
+        self._publish_memory_updated(
+            f"history_cleared:{effective_scope}", scope=effective_scope
+        )
+        return clear_res
+
+    def _handle_memory_clear_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=True)
+        if not ok:
+            return
+        raw_scope = ""
+        if isinstance(req_obj, dict) and req_obj.get("scope") is not None:
+            raw_scope = str(req_obj.get("scope") or "").strip()
+        else:
+            _path, query = _split_request_target(self.path)
+            qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            scope_vals = qs.get("scope")
+            if scope_vals is None:
+                raw_scope = ""
+            elif len(scope_vals) == 1:
+                raw_scope = scope_vals[0].strip()
+            else:
+                raw_scope = "__invalid__"
+        if raw_scope not in ("", "session", "all"):
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_SCOPE",
+                    "error": "无效的清理范围 scope，仅支持 session 或 all。",
+                    "emotion": "neutral",
+                },
+            )
+            return
+        effective_scope = "all" if raw_scope == "all" else "session"
+        clear_res = self._execute_memory_clear(effective_scope)
+        self._send_json(200, clear_res)
+
     def do_DELETE(self):
         path, query = _split_request_target(self.path)
         if not path.startswith("/") or path.startswith("//"):
             self._send_json(404, {"error": "not found"})
+            return
+
+        if path == "/api/timers":
+            self._handle_timers_delete(query)
             return
 
         if path == "/api/memory/item":
@@ -1679,6 +2362,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if status_code >= 400 and isinstance(body, dict) and "error" not in body:
                     body = dict(body)
                     body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+                if status_code == 200:
+                    self._publish_memory_updated("item_deleted", tier=tier, item_id=item_id)
                 self._send_json(status_code, body)
             except Exception as e:
                 self._send_json(
@@ -1713,24 +2398,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return
 
             effective_scope = "all" if raw_scope == "all" else "session"
-            store = self._get_memory_store()
-            consolidator = self._get_memory_consolidator()
-            lock = self._get_chat_lock()
-            with lock:
-                self._bump_chat_epoch()
-                if effective_scope == "all":
-                    self._bump_memory_clear_epoch()
-                _reset_costume_ledger(self._get_costume_ledger())
-                clear_res = dict(store.clear_by_scope(effective_scope))
-                cleared_ltm = False
-                if consolidator is not None and callable(
-                    getattr(consolidator, "clear_by_scope", None)
-                ):
-                    ltm_res = consolidator.clear_by_scope(effective_scope)
-                    cleared_ltm = bool(
-                        isinstance(ltm_res, dict) and ltm_res.get("cleared_ltm")
-                    )
-                clear_res["cleared_ltm"] = cleared_ltm
+            clear_res = self._execute_memory_clear(effective_scope)
             self._send_json(200, clear_res)
             return
 
@@ -1780,11 +2448,24 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(
                 200,
                 {
+                    "studio": "ok",
                     "hardware": HW_INFO,
                     "qwen": fetch_health(WORKER_STATE["port"]),
                 },
                 head_only=head_only,
             )
+            return
+
+        if path == "/api/events/stream":
+            self._handle_events_stream_get(query, head_only=head_only)
+            return
+
+        if path == "/api/sync/state":
+            self._handle_sync_state_get(head_only=head_only)
+            return
+
+        if path == "/api/timers":
+            self._handle_timers_get(query, head_only=head_only)
             return
 
         if path == "/api/costumes":
@@ -1895,6 +2576,35 @@ class StudioHandler(BaseHTTPRequestHandler):
                         if not _is_legacy_model_profile_type_error(exc):
                             raise
                         cfg_public = client.get_public_config()
+                if isinstance(cfg_public, dict):
+                    cfg_public = dict(cfg_public)
+                    brain = self._get_agent_brain()
+                    if brain is not None and callable(
+                        getattr(brain, "get_public_capabilities", None)
+                    ):
+                        cfg_public["agent_capabilities"] = brain.get_public_capabilities()
+                    elif _AGENT_BRAIN_MOD is not None:
+                        try:
+                            _ab_cfg = _AGENT_BRAIN_MOD.parse_agent_brain_config(
+                                config_path=getattr(client, "config_path", None)
+                            )
+                            _ab_keys = _AGENT_BRAIN_MOD.resolve_provider_api_keys(
+                                env_path=getattr(client, "env_path", None),
+                                environ=getattr(client, "environ", None),
+                            )
+                            cfg_public["agent_capabilities"] = (
+                                _AGENT_BRAIN_MOD.build_agent_capabilities_dict(
+                                    _ab_cfg,
+                                    deepseek_key_configured=bool(
+                                        _ab_keys.get("deepseek_api_key")
+                                    ),
+                                    gemini_key_configured=bool(
+                                        _ab_keys.get("gemini_api_key")
+                                    ),
+                                )
+                            )
+                        except Exception:
+                            pass
                 self._send_json(200, cfg_public, head_only=head_only)
             except ValueError as e:
                 self._send_json(
@@ -2168,7 +2878,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.wfile.write(raw)
                 self.wfile.flush()
         except urllib.error.HTTPError as e:
-            raw = e.read()
+            try:
+                raw = e.read()
+            finally:
+                with contextlib.suppress(Exception):
+                    e.close()
             try:
                 self.send_response(e.code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2293,7 +3007,79 @@ class StudioHandler(BaseHTTPRequestHandler):
             return None
         has_costume_state = "costume_state" in req_obj
         costume_state = normalize_costume_state_py(req_obj.get("costume_state"))
-        return user_msg, costume_state, has_costume_state, model_profile
+
+        raw_client_id = req_obj.get("client_id")
+        if raw_client_id is None:
+            client_id = ""
+        elif isinstance(raw_client_id, str):
+            client_id = raw_client_id.strip()[:64]
+        else:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "字段 client_id 必须为字符串。",
+                    "emotion": "neutral",
+                },
+            )
+            return None
+
+        raw_att_ids = req_obj.get("attachment_ids")
+        if raw_att_ids is None:
+            attachment_ids = []
+        elif isinstance(raw_att_ids, list):
+            attachment_ids = []
+            for aid in raw_att_ids[:6]:
+                if not isinstance(aid, str):
+                    self._send_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error_code": "INVALID_REQUEST",
+                            "error": "attachment_ids 元素必须为字符串。",
+                            "emotion": "neutral",
+                        },
+                    )
+                    return None
+                cleaned_aid = aid.strip()
+                if cleaned_aid:
+                    attachment_ids.append(cleaned_aid[:64])
+        else:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "字段 attachment_ids 必须为数组。",
+                    "emotion": "neutral",
+                },
+            )
+            return None
+
+        raw_pro_id = req_obj.get("proactive_reply_to_id")
+        if raw_pro_id is None:
+            proactive_reply_to_id = None
+        elif isinstance(raw_pro_id, str):
+            proactive_reply_to_id = raw_pro_id.strip()[:64] or None
+        else:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "字段 proactive_reply_to_id 必须为字符串或 null。",
+                    "emotion": "neutral",
+                },
+            )
+            return None
+
+        agent_opts = {
+            "client_id": client_id,
+            "attachment_ids": attachment_ids,
+            "proactive_reply_to_id": proactive_reply_to_id,
+        }
+        return user_msg, costume_state, has_costume_state, model_profile, agent_opts
 
     def _prepare_chat_turn_context(
         self,
@@ -2301,6 +3087,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         costume_state=None,
         has_costume_state=False,
         model_profile=None,
+        proactive_reply_to_id=None,
+        client_id="",
+        has_attachments=False,
     ):
         store = self._get_memory_store()
         consolidator = self._get_memory_consolidator()
@@ -2330,13 +3119,20 @@ class StudioHandler(BaseHTTPRequestHandler):
                 and callable(getattr(consolidator, "get_memory_epoch", None))
                 else 0
             )
-            context_messages = store.get_context_messages(cfg.max_history_turns)
             all_turns = store.get_history()
             recent_turns = (
                 all_turns[-cfg.max_history_turns :]
                 if getattr(cfg, "max_history_turns", 0) > 0
                 else all_turns
             )
+            if type(store).get_context_messages is MemoryStore.get_context_messages:
+                context_messages = []
+                for _t in recent_turns:
+                    context_messages.append({"role": "user", "content": _t["user"]})
+                    context_messages.append({"role": "assistant", "content": _t["assistant_raw"]})
+            else:
+                context_messages = store.get_context_messages(cfg.max_history_turns)
+            context_messages = _compact_old_history_messages(context_messages, keep_recent_turns=4)
             if hasattr(store, "get_default_voice_lang"):
                 default_voice_lang = store.get_default_voice_lang()
             else:
@@ -2409,6 +3205,13 @@ class StudioHandler(BaseHTTPRequestHandler):
             or prior_refusal
             or int(ledger_snap.get("last_change_turn", -1)) >= 0
         )
+        is_non_costume_turn = (
+            not inquiry_hit
+            and explicit_req is None
+            and not must_comply_now
+            and auto_ctx is None
+            and not prior_refusal
+        )
         costume_context = (
             _build_costume_dynamic_context(
                 norm_costume_state,
@@ -2418,6 +3221,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 effective_target,
                 auto_ctx,
                 auto_ready,
+                compact=is_non_costume_turn,
             )
             if should_inject_costume_ctx
             else ""
@@ -2481,9 +3285,110 @@ class StudioHandler(BaseHTTPRequestHandler):
                 )
                 l2_context = ""
 
+        temporal_context = ""
+        brain = self._get_agent_brain()
+        hub = self._get_realtime_hub()
+        msg_lower = user_msg.lower()
+        has_temporal_cue = any(cue in msg_lower for cue in _TEMPORAL_CONTEXT_CUE_RE)
+        has_idle_telemetry = bool(
+            brain is not None
+            and hasattr(brain, "temporal_tracker")
+            and float(getattr(brain.temporal_tracker, "_last_idle_sampled_at", 0.0)) > 0.0
+        )
+        should_inject_temporal_ctx = bool(
+            client_id
+            or has_costume_state
+            or has_attachments
+            or proactive_reply_to_id
+            or (hub is not None and hub.subscriber_count > 0)
+            or has_idle_telemetry
+            or has_temporal_cue
+            or bool(recent_turns)
+            or bool(l1_context.strip())
+            or bool(l2_context.strip())
+            or bool(costume_context.strip())
+        )
+        if brain is not None and should_inject_temporal_ctx:
+            try:
+                ab_cfg = brain.get_config()
+                if getattr(ab_cfg, "temporal_context_enabled", True):
+                    last_turn_ts = None
+                    if recent_turns and isinstance(recent_turns[-1], dict) and recent_turns[-1].get("timestamp"):
+                        with contextlib.suppress(TypeError, ValueError):
+                            last_turn_ts = float(recent_turns[-1]["timestamp"])
+                    try:
+                        temporal_context = brain.temporal_tracker.build_context_block(
+                            recent_turns=recent_turns,
+                            last_turn_ts=last_turn_ts,
+                            on_user_turn=True,
+                        )
+                    except TypeError:
+                        temporal_context = brain.temporal_tracker.build_context_block(
+                            last_turn_ts=last_turn_ts,
+                            on_user_turn=True,
+                        )
+            except Exception:
+                temporal_context = ""
+
+        stitched_proactive = None
+        proactive_stitch_context = ""
+        if (
+            proactive_reply_to_id
+            and hub is not None
+            and callable(getattr(hub, "consume_proactive_context", None))
+        ):
+            try:
+                stitched_proactive = hub.consume_proactive_context(proactive_reply_to_id)
+            except Exception:
+                stitched_proactive = None
+            if isinstance(stitched_proactive, dict) and stitched_proactive.get("segments"):
+                if brain is not None and callable(getattr(brain, "mark_proactive_stitched", None)):
+                    try:
+                        brain.mark_proactive_stitched(proactive_reply_to_id)
+                    except Exception:
+                        pass
+                p_src = str(stitched_proactive.get("source") or "screen_proactive")
+                p_evt = str(stitched_proactive.get("event_type") or "")
+                p_ctx = str(stitched_proactive.get("event_context") or "").strip()
+                p_zh = str(stitched_proactive.get("zh_text") or "").strip()
+                proactive_stitch_context = (
+                    "[刚刚惠惠主动搭话上下文]\n"
+                    f"来源：{p_src}{(' / ' + p_evt) if p_evt else ''}"
+                    + (f"｜场景：{p_ctx}" if p_ctx else "")
+                    + f"\n惠惠刚才主动说了：{p_zh}\n"
+                    "（用户此刻正在直接接你刚才这句主动吐槽/提醒的话，请自然承接刚才的话题。）"
+                )
+
+        recent_proactive_context = ""
+        if brain is not None and callable(
+            getattr(brain, "build_recent_proactive_chat_context", None)
+        ):
+            try:
+                recent_proactive_context = brain.build_recent_proactive_chat_context(
+                    exclude_id=(
+                        proactive_reply_to_id
+                        if isinstance(stitched_proactive, dict) and stitched_proactive.get("segments")
+                        else None
+                    ),
+                    max_items=5,
+                    max_age_s=1800.0,
+                )
+            except Exception:
+                recent_proactive_context = ""
+
+        if recent_proactive_context and l1_context:
+            l1_context = _strip_companion_echo_from_l1_context(l1_context)
+
         dyn_parts = [
             part.strip()
-            for part in (l1_context, l2_context, costume_context)
+            for part in (
+                temporal_context,
+                l1_context,
+                l2_context,
+                costume_context,
+                proactive_stitch_context,
+                recent_proactive_context,
+            )
             if isinstance(part, str) and part.strip()
         ]
         dynamic_context = "\n\n".join(dyn_parts)
@@ -2492,6 +3397,9 @@ class StudioHandler(BaseHTTPRequestHandler):
             if recent_turns and isinstance(recent_turns[-1], dict)
             else ()
         )
+        preferred_lang = default_voice_lang
+        if hub is not None and getattr(hub.state, "voice_lang_mode", "auto") in ("ja", "zh"):
+            preferred_lang = str(hub.state.voice_lang_mode)
         costume_turn_meta = {
             "costume_state": norm_costume_state,
             "ledger_snapshot": ledger_snap,
@@ -2500,6 +3408,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             "effective_target": effective_target,
             "auto_ctx": auto_ctx,
             "auto_ready": auto_ready,
+            "preferred_lang": preferred_lang,
+            "stitched_proactive": stitched_proactive,
         }
         return (
             store,
@@ -2732,141 +3642,20 @@ class StudioHandler(BaseHTTPRequestHandler):
         bg_thread.start()
 
     def _handle_chat_post(self):
-        parsed = self._parse_chat_request_body()
-        if parsed is None:
-            return
-        user_msg, costume_state, has_costume_state, model_profile = parsed
-
-        try:
-            (
-                store,
-                lock,
-                client,
-                cfg,
-                req_epoch,
-                req_clear_epoch,
-                req_clear_gen,
-                req_ltm_epoch,
-                context_messages,
-                dynamic_context,
-                prev_segments,
-                costume_turn_meta,
-            ) = self._prepare_chat_turn_context(
-                user_msg,
-                costume_state=costume_state,
-                has_costume_state=has_costume_state,
-                model_profile=model_profile,
-            )
-        except ValueError as e:
-            self._send_json(
-                400,
-                {
-                    "ok": False,
-                    "error_code": "INVALID_REQUEST",
-                    "error": f"无效的 model_profile：{redact_secrets(str(e))}",
-                    "emotion": "neutral",
-                },
-            )
-            return
-
-        try:
-            result = client.chat(
-                user_message=user_msg,
-                context_messages=context_messages,
-                config=cfg,
-                dynamic_context=dynamic_context,
-                costume_state=costume_turn_meta["costume_state"],
-                costume_ledger=costume_turn_meta["ledger_snapshot"],
-            )
-        except LLMClientError as e:
-            print(
-                f"[Studio] /api/chat error ({e.error_code}): {redact_secrets(e.detail, cfg.api_key)}",
-                flush=True,
-            )
-            self._send_json(e.status_code, e.to_response_dict())
-            return
-        except Exception as e:
-            detail = redact_secrets(f"Unexpected chat error: {e}", extra_secret=cfg.api_key)
-            print(f"[Studio] /api/chat unexpected error: {detail}", flush=True)
-            self._send_json(
-                502,
-                {
-                    "ok": False,
-                    "error_code": "UPSTREAM_ERROR",
-                    "error": cfg.error_messages["upstream_error"],
-                    "detail": detail,
-                    "emotion": "neutral",
-                },
-            )
-            return
-
-        with lock:
-            disconnected = self._is_client_disconnected()
-            is_latest = (
-                req_epoch == self._get_chat_epoch()
-                and req_clear_epoch == self._get_memory_clear_epoch()
-            )
-            should_persist = (not result.fallback) and (not disconnected) and is_latest
-            if should_persist:
-                reported_turn_count = min(cfg.max_history_turns, len(store) + 1)
-            else:
-                reported_turn_count = len(store)
-
-            if disconnected:
-                return
-
-            final_costume_action = self._finalize_costume_action_locked(
-                result.costume_action,
-                costume_turn_meta,
-                is_fallback=result.fallback,
-                is_latest=is_latest,
-            )
-            response_payload = result.to_response_dict(reported_turn_count)
-            response_payload["costume_action"] = final_costume_action
-
-            conn = getattr(self, "connection", None)
-            if conn is not None and hasattr(conn, "settimeout"):
-                try:
-                    conn.settimeout(5.0)
-                except OSError:
-                    pass
-
-            try:
-                if not should_persist:
-                    self._send_json(200, response_payload)
-                    return
-
-                self._reserve_extraction_slot()
-                slot_handed_off = False
-                try:
-                    sent_ok = self._send_json(200, response_payload)
-                    if sent_ok:
-                        self._persist_chat_turn_async(
-                            store,
-                            cfg,
-                            user_msg,
-                            result.segments,
-                            prev_segments,
-                            req_clear_epoch,
-                            req_clear_gen,
-                            req_ltm_epoch=req_ltm_epoch,
-                        )
-                        slot_handed_off = True
-                finally:
-                    if not slot_handed_off:
-                        self._release_extraction_slot()
-            finally:
-                if conn is not None and hasattr(conn, "settimeout"):
-                    try:
-                        conn.settimeout(getattr(self, "timeout", 15.0))
-                    except OSError:
-                        pass
+        self._execute_chat_turn(stream=False)
 
     def _handle_chat_stream_post(self):
+        self._execute_chat_turn(stream=True)
+
+    def _execute_chat_turn(self, *, stream: bool):
+        """Unified single-pass chat orchestration core shared by `/api/chat` and `/api/chat/stream`."""
         parsed = self._parse_chat_request_body()
         if parsed is None:
             return
-        user_msg, costume_state, has_costume_state, model_profile = parsed
+        user_msg, costume_state, has_costume_state, model_profile, agent_opts = parsed
+        client_id = agent_opts["client_id"]
+        attachment_ids = agent_opts["attachment_ids"]
+        proactive_reply_to_id = agent_opts["proactive_reply_to_id"]
 
         try:
             (
@@ -2887,6 +3676,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 costume_state=costume_state,
                 has_costume_state=has_costume_state,
                 model_profile=model_profile,
+                proactive_reply_to_id=proactive_reply_to_id,
+                client_id=client_id,
+                has_attachments=bool(attachment_ids),
             )
         except ValueError as e:
             self._send_json(
@@ -2901,11 +3693,48 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         cli_conn = getattr(self, "connection", None)
-        _try_set_tcp_nodelay(cli_conn)
+        if stream:
+            _try_set_tcp_nodelay(cli_conn)
+            if cli_conn is not None and hasattr(cli_conn, "settimeout"):
+                with contextlib.suppress(OSError):
+                    cli_conn.settimeout(90.0)
+
+        brain = self._get_agent_brain()
+        hub = self._get_realtime_hub()
+        lease_snap = None
+        turn_handle = None
+        turn_id = ""
+        turn_completed = False
+        origin_cid = client_id or "server"
+        resp_extra_headers = {}
+
+        if hub is not None:
+            if client_id:
+                lease_snap = hub.acquire_lease_for_turn(client_id)
+                if isinstance(lease_snap, dict) and lease_snap.get("lease_epoch") is not None:
+                    resp_extra_headers["X-Megumin-Lease-Epoch"] = str(lease_snap["lease_epoch"])
+            turn_handle = hub.begin_p0_turn(client_id=client_id)
+            turn_id = turn_handle.turn_id if turn_handle is not None else ""
+            if turn_id:
+                resp_extra_headers["X-Megumin-Turn-Id"] = turn_id
+            with contextlib.suppress(Exception):
+                hub.publish(
+                    "turn_started",
+                    {
+                        "turn_id": turn_id,
+                        "user_message": user_msg[:200],
+                        "client_id": client_id,
+                    },
+                    origin_client_id=origin_cid,
+                )
 
         headers_sent = False
         client_disconnected = False
         done_event = None
+        l2_ndjson_emitted = False
+
+        def _is_turn_aborted() -> bool:
+            return bool(turn_handle is not None and turn_handle.abort_event.is_set())
 
         def _send_stream_headers():
             nonlocal headers_sent, client_disconnected
@@ -2917,6 +3746,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Accel-Buffering", "no")
                 self._send_cors_headers()
+                for hk, hv in resp_extra_headers.items():
+                    self.send_header(hk, hv)
                 self.send_header("Connection", "close")
                 self.close_connection = True
                 self.end_headers()
@@ -2959,145 +3790,397 @@ class StudioHandler(BaseHTTPRequestHandler):
                 client_disconnected = True
                 return False
 
-        gen = client.chat_stream(
-            user_message=user_msg,
-            context_messages=context_messages,
-            config=cfg,
-            dynamic_context=dynamic_context,
-            abort_check=lambda: client_disconnected or self._is_client_disconnected(),
-            on_upstream_ready=_send_stream_headers,
-            client_conn=cli_conn,
-            costume_state=costume_turn_meta["costume_state"],
-            costume_ledger=costume_turn_meta["ledger_snapshot"],
-        )
-        try:
-            for ev in gen:
-                if client_disconnected or self._is_client_disconnected():
-                    client_disconnected = True
-                    break
-                ev_type = ev.get("type")
-                if ev_type == "segment":
-                    if not _write_ndjson(ev):
-                        client_disconnected = True
-                        break
-                elif ev_type == "done":
-                    done_event = ev
-                    break
-        except LLMClientError as e:
-            print(
-                f"[Studio] /api/chat/stream error ({e.error_code}): "
-                f"{redact_secrets(e.detail, cfg.api_key)}",
-                flush=True,
-            )
-            err_payload = e.to_response_dict()
-            if not headers_sent:
-                self._send_json(e.status_code, err_payload, force_close=True)
-            elif not client_disconnected:
-                _write_ndjson({"type": "error", **err_payload})
-            return
-        except Exception as e:
-            detail = redact_secrets(
-                f"Unexpected chat stream error: {e}", extra_secret=cfg.api_key
-            )
-            print(f"[Studio] /api/chat/stream unexpected error: {detail}", flush=True)
-            err_payload = {
-                "ok": False,
-                "error_code": "UPSTREAM_ERROR",
-                "error": cfg.error_messages["upstream_error"],
-                "detail": detail,
-                "emotion": "neutral",
-            }
-            if not headers_sent:
-                self._send_json(502, err_payload, force_close=True)
-            elif not client_disconnected:
-                _write_ndjson({"type": "error", **err_payload})
-            return
-        finally:
-            try:
-                gen.close()
-            except Exception:
-                pass
-
-        if client_disconnected or done_event is None:
-            return
-
-        done_segments = [dict(seg) for seg in (done_event.get("segments") or ())]
-        is_fallback = bool(done_event.get("fallback", False))
-
-        with lock:
-            disconnected = client_disconnected or self._is_client_disconnected()
-            is_latest = (
-                req_epoch == self._get_chat_epoch()
-                and req_clear_epoch == self._get_memory_clear_epoch()
-            )
-            should_persist = (not is_fallback) and (not disconnected) and is_latest
-            if should_persist:
-                reported_turn_count = min(cfg.max_history_turns, len(store) + 1)
+        def _send_err(status_code: int, err_payload: dict):
+            if stream:
+                if not headers_sent:
+                    self._send_json(status_code, err_payload, force_close=True)
+                elif not client_disconnected:
+                    _write_ndjson({"type": "error", **err_payload})
             else:
-                reported_turn_count = len(store)
+                self._send_json(status_code, err_payload)
 
-            if disconnected:
-                return
+        def _publish_sse(ev_name: str, payload: dict):
+            if hub is not None:
+                with contextlib.suppress(Exception):
+                    hub.publish(ev_name, payload, origin_client_id=origin_cid)
 
-            if cli_conn is not None and hasattr(cli_conn, "settimeout"):
-                try:
-                    cli_conn.settimeout(5.0)
-                except OSError:
-                    pass
-
-            final_costume_action = self._finalize_costume_action_locked(
-                done_event.get("costume_action"),
-                costume_turn_meta,
-                is_fallback=is_fallback,
-                is_latest=is_latest,
-            )
-
-            done_payload = {
-                "type": "done",
-                "ok": bool(done_event.get("ok", True)),
-                "fallback": is_fallback,
-                "retried": bool(done_event.get("retried", False)),
-                "provider": done_event.get("provider", cfg.provider),
-                "model": done_event.get("model", cfg.model),
-                "model_profile": done_event.get(
-                    "model_profile",
-                    getattr(cfg, "model_profile", DEFAULT_MODEL_PROFILE),
-                ),
-                "reasoning_effort": done_event.get(
-                    "reasoning_effort",
-                    getattr(cfg, "reasoning_effort", None),
-                ),
-                "segments": done_segments,
-                "turn_count": reported_turn_count,
-                "latency_ms": int(done_event.get("latency_ms", 0)),
-                "costume_action": final_costume_action,
-            }
-
-            if not should_persist:
-                _write_ndjson(done_payload)
-                return
-
-            self._reserve_extraction_slot()
-            slot_handed_off = False
+        try:
+            gen = None
             try:
-                sent_ok = _write_ndjson(done_payload)
-                if sent_ok:
-                    self._persist_chat_turn_async(
-                        store,
-                        cfg,
+                if brain is not None and callable(getattr(brain, "run_chat_turn_stream", None)):
+                    gen = brain.run_chat_turn_stream(
                         user_msg,
-                        done_segments,
-                        prev_segments,
-                        req_clear_epoch,
-                        req_clear_gen,
-                        req_ltm_epoch=req_ltm_epoch,
+                        client=client,
+                        context_messages=context_messages,
+                        config=cfg,
+                        dynamic_context=dynamic_context,
+                        attachment_ids=attachment_ids,
+                        preferred_lang=costume_turn_meta.get("preferred_lang", "ja"),
+                        costume_state=costume_turn_meta["costume_state"],
+                        costume_ledger=costume_turn_meta["ledger_snapshot"],
+                        abort_event=turn_handle.abort_event if turn_handle else None,
+                        abort_check=lambda: (
+                            client_disconnected
+                            or self._is_client_disconnected()
+                            or _is_turn_aborted()
+                        ),
+                        on_upstream_ready=_send_stream_headers if stream else None,
+                        client_conn=cli_conn if stream else None,
+                        turn_epoch=req_epoch,
+                        start_clear_epoch=req_clear_epoch,
+                        origin_client_id=client_id,
+                        stream=stream,
                     )
-                    slot_handed_off = True
-            finally:
-                if not slot_handed_off:
-                    self._release_extraction_slot()
+                elif stream:
+                    gen = client.chat_stream(
+                        user_message=user_msg,
+                        context_messages=context_messages,
+                        config=cfg,
+                        dynamic_context=dynamic_context,
+                        abort_check=lambda: (
+                            client_disconnected
+                            or self._is_client_disconnected()
+                            or _is_turn_aborted()
+                        ),
+                        on_upstream_ready=_send_stream_headers,
+                        client_conn=cli_conn,
+                        costume_state=costume_turn_meta["costume_state"],
+                        costume_ledger=costume_turn_meta["ledger_snapshot"],
+                    )
+                else:
+                    res = client.chat(
+                        user_message=user_msg,
+                        context_messages=context_messages,
+                        config=cfg,
+                        dynamic_context=dynamic_context,
+                        costume_state=costume_turn_meta["costume_state"],
+                        costume_ledger=costume_turn_meta["ledger_snapshot"],
+                    )
+                    done_event = {
+                        "type": "done",
+                        "ok": bool(res.ok),
+                        "aborted": False,
+                        "awaiting_confirmation": False,
+                        "fallback": bool(res.fallback),
+                        "retried": bool(res.retried),
+                        "provider": res.provider,
+                        "model": res.model,
+                        "model_profile": getattr(res, "model_profile", getattr(cfg, "model_profile", DEFAULT_MODEL_PROFILE)),
+                        "reasoning_effort": getattr(res, "reasoning_effort", getattr(cfg, "reasoning_effort", None)),
+                        "segments": [dict(s) for s in res.segments],
+                        "costume_action": res.costume_action,
+                        "citations": [],
+                        "tool_traces": [],
+                        "latency_ms": int(getattr(res, "latency_ms", 0)),
+                    }
 
-    def _read_json_post_body(self, *, allow_empty=False):
+                if gen is not None:
+                    for ev in gen:
+                        if client_disconnected or self._is_client_disconnected() or _is_turn_aborted():
+                            client_disconnected = True
+                            break
+                        if not isinstance(ev, dict):
+                            continue
+                        ev_type = ev.get("type")
+                        if ev_type == "transition":
+                            t_fields = {
+                                "transition": ev.get("transition"),
+                                "thinking_motion": ev.get("thinking_motion", "00_Puzzle_01"),
+                                "tool_names": list(ev.get("tool_names") or ()),
+                            }
+                            if stream:
+                                _write_ndjson({"type": "transition", **({"turn_id": turn_id} if turn_id else {}), **t_fields})
+                            _publish_sse("turn_transition", {"turn_id": turn_id, **t_fields})
+                        elif ev_type == "tool_status":
+                            s_fields = {
+                                "call_id": ev.get("call_id", ""),
+                                "tool_name": ev.get("tool_name", ""),
+                                "state": ev.get("state", "running"),
+                                "engine": ev.get("engine", "local"),
+                                "elapsed_ms": int(ev.get("elapsed_ms", 0)),
+                            }
+                            if stream:
+                                _write_ndjson({"type": "tool_status", **({"turn_id": turn_id} if turn_id else {}), **s_fields})
+                            _publish_sse("turn_tool_status", {"turn_id": turn_id, **s_fields})
+                        elif ev_type == "l2_confirm_required":
+                            if stream:
+                                _write_ndjson({
+                                    "type": "l2_confirm_required",
+                                    **({"turn_id": turn_id} if turn_id else {}),
+                                    "confirm_id": ev.get("confirm_id") or "",
+                                    "confirm": ev.get("confirm") or {},
+                                })
+                                l2_ndjson_emitted = True
+                        elif ev_type == "segment":
+                            if stream and not _write_ndjson(ev):
+                                client_disconnected = True
+                                break
+                            if isinstance(ev.get("segment"), dict):
+                                _publish_sse(
+                                    "turn_segment",
+                                    {
+                                        "turn_id": turn_id,
+                                        "index": int(ev.get("index", 0)),
+                                        "segment": dict(ev["segment"]),
+                                    },
+                                )
+                        elif ev_type == "done":
+                            done_event = ev
+                            break
+            except LLMClientError as e:
+                route_lbl = "/api/chat/stream" if stream else "/api/chat"
+                print(
+                    f"[Studio] {route_lbl} error ({e.error_code}): {redact_secrets(e.detail, cfg.api_key)}",
+                    flush=True,
+                )
+                _send_err(e.status_code, e.to_response_dict())
+                return
+            except Exception as e:
+                route_lbl = "/api/chat/stream" if stream else "/api/chat"
+                detail = redact_secrets(f"Unexpected chat error: {e}", extra_secret=cfg.api_key)
+                print(f"[Studio] {route_lbl} unexpected error: {detail}", flush=True)
+                _send_err(
+                    502,
+                    {
+                        "ok": False,
+                        "error_code": "UPSTREAM_ERROR",
+                        "error": cfg.error_messages["upstream_error"],
+                        "detail": detail,
+                        "emotion": "neutral",
+                    },
+                )
+                return
+            finally:
+                if gen is not None:
+                    with contextlib.suppress(Exception):
+                        gen.close()
+
+            if _is_turn_aborted() or (isinstance(done_event, dict) and done_event.get("aborted")):
+                if not client_disconnected:
+                    abort_obj = {
+                        **({"type": "done"} if stream else {}),
+                        "ok": False,
+                        "aborted": True,
+                        **({"turn_id": turn_id} if turn_id else {}),
+                        "segments": [],
+                        "turn_count": len(store),
+                    }
+                    if stream:
+                        _write_ndjson(abort_obj)
+                    else:
+                        self._send_json(200, abort_obj, extra_headers=resp_extra_headers or None)
+                return
+
+            if client_disconnected or done_event is None:
+                return
+
+            if done_event.get("awaiting_confirmation"):
+                confirm_card = done_event.get("confirm") or {}
+                confirm_id = str(done_event.get("confirm_id") or confirm_card.get("confirm_id") or "")
+                trans_seg = done_event.get("transition")
+                traces = list(done_event.get("tool_traces") or ())
+                if stream and not l2_ndjson_emitted:
+                    _write_ndjson({
+                        "type": "l2_confirm_required",
+                        **({"turn_id": turn_id} if turn_id else {}),
+                        "confirm_id": confirm_id,
+                        "confirm": confirm_card,
+                    })
+                suspend_obj = {
+                    **({"type": "done"} if stream else {}),
+                    "ok": True,
+                    "awaiting_confirmation": True,
+                    "confirm_id": confirm_id,
+                    "confirm": confirm_card,
+                    **({"transition": trans_seg} if not stream else {}),
+                    "fallback": False,
+                    "retried": False,
+                    "provider": done_event.get("provider", cfg.provider),
+                    "model": done_event.get("model", cfg.model),
+                    "model_profile": done_event.get("model_profile", getattr(cfg, "model_profile", DEFAULT_MODEL_PROFILE)),
+                    "reasoning_effort": done_event.get("reasoning_effort", getattr(cfg, "reasoning_effort", None)),
+                    "segments": ([] if stream else ([trans_seg] if isinstance(trans_seg, dict) else [])),
+                    "citations": [],
+                    "tool_traces": traces,
+                    "costume_action": None,
+                    "turn_count": len(store),
+                    **({"latency_ms": int(done_event.get("latency_ms", 0))} if stream else {}),
+                }
+                if turn_id:
+                    suspend_obj["turn_id"] = turn_id
+                if lease_snap is not None:
+                    suspend_obj["audio_lease"] = lease_snap
+                    suspend_obj["lease_epoch"] = lease_snap.get("lease_epoch")
+                if stream:
+                    _write_ndjson(suspend_obj)
+                else:
+                    self._send_json(200, suspend_obj, extra_headers=resp_extra_headers or None)
+                _publish_sse(
+                    "l2_confirm_required",
+                    {
+                        "confirm": confirm_card,
+                        "confirm_id": confirm_id,
+                        "tool_name": confirm_card.get("tool_name", ""),
+                        "title_zh": confirm_card.get("title_zh", ""),
+                        "summary_zh": confirm_card.get("summary_zh", ""),
+                        "preview_fields": confirm_card.get("preview_fields", []),
+                        "expires_at": confirm_card.get("expires_at", 0.0),
+                    },
+                )
+                _publish_sse(
+                    "turn_done",
+                    {
+                        "turn_id": turn_id,
+                        "ok": True,
+                        "awaiting_confirmation": True,
+                        "confirm_id": confirm_id,
+                        "confirm": confirm_card,
+                        "segments": [],
+                        "citations": [],
+                        "tool_traces": traces,
+                        "user_message": user_msg,
+                    },
+                )
+                return
+
+            done_segments = [dict(seg) for seg in (done_event.get("segments") or ())]
+            is_fallback = bool(done_event.get("fallback", False))
+            citations = list(done_event.get("citations") or ())
+            tool_traces = list(done_event.get("tool_traces") or ())
+            final_costume_action = None
+
+            with lock:
+                disconnected = (
+                    client_disconnected
+                    or self._is_client_disconnected()
+                    or _is_turn_aborted()
+                )
+                is_latest = (
+                    req_epoch == self._get_chat_epoch()
+                    and req_clear_epoch == self._get_memory_clear_epoch()
+                )
+                should_persist = (not is_fallback) and (not disconnected) and is_latest
+                stitched = costume_turn_meta.get("stitched_proactive")
+                has_stitched = bool(isinstance(stitched, dict) and stitched.get("segments"))
+                reported_turn_count = (
+                    min(cfg.max_history_turns, len(store) + (2 if has_stitched else 1))
+                    if should_persist
+                    else len(store)
+                )
+                if disconnected:
+                    return
+
+                final_costume_action = self._finalize_costume_action_locked(
+                    done_event.get("costume_action"),
+                    costume_turn_meta,
+                    is_fallback=is_fallback,
+                    is_latest=is_latest,
+                )
+                resp_payload = {
+                    **({"type": "done"} if stream else {}),
+                    "ok": bool(done_event.get("ok", True)),
+                    "fallback": is_fallback,
+                    "retried": bool(done_event.get("retried", False)),
+                    "provider": done_event.get("provider", cfg.provider),
+                    "model": done_event.get("model", cfg.model),
+                    "model_profile": done_event.get("model_profile", getattr(cfg, "model_profile", DEFAULT_MODEL_PROFILE)),
+                    "reasoning_effort": done_event.get("reasoning_effort", getattr(cfg, "reasoning_effort", None)),
+                    "segments": done_segments,
+                    "citations": citations,
+                    "tool_traces": tool_traces,
+                    "turn_count": reported_turn_count,
+                    "latency_ms": int(done_event.get("latency_ms", 0)),
+                    "costume_action": final_costume_action,
+                }
+                if turn_id:
+                    resp_payload["turn_id"] = turn_id
+                if lease_snap is not None:
+                    resp_payload["audio_lease"] = lease_snap
+                    resp_payload["lease_epoch"] = lease_snap.get("lease_epoch")
+
+                if cli_conn is not None and hasattr(cli_conn, "settimeout"):
+                    with contextlib.suppress(OSError):
+                        cli_conn.settimeout(5.0)
+                try:
+                    if not should_persist:
+                        if stream:
+                            _write_ndjson(resp_payload)
+                        else:
+                            self._send_json(200, resp_payload, extra_headers=resp_extra_headers or None)
+                    else:
+                        self._reserve_extraction_slot()
+                        slot_handed_off = False
+                        try:
+                            sent_ok = (
+                                _write_ndjson(resp_payload)
+                                if stream
+                                else self._send_json(200, resp_payload, extra_headers=resp_extra_headers or None)
+                            )
+                            if sent_ok:
+                                if has_stitched:
+                                    p_src = str(stitched.get("event_type") or stitched.get("source") or "proactive")
+                                    p_ctx = str(stitched.get("event_context") or "桌面主动陪伴").strip()[:120]
+                                    store.append_turn(
+                                        f"[主动陪伴:{p_src}] {p_ctx}",
+                                        stitched["segments"],
+                                        max_turns=cfg.max_history_turns,
+                                    )
+                                self._persist_chat_turn_async(
+                                    store,
+                                    cfg,
+                                    user_msg,
+                                    done_segments,
+                                    prev_segments,
+                                    req_clear_epoch,
+                                    req_clear_gen,
+                                    req_ltm_epoch=req_ltm_epoch,
+                                )
+                                slot_handed_off = True
+                        finally:
+                            if not slot_handed_off:
+                                self._release_extraction_slot()
+                finally:
+                    if not stream and cli_conn is not None and hasattr(cli_conn, "settimeout"):
+                        with contextlib.suppress(OSError):
+                            cli_conn.settimeout(getattr(self, "timeout", 15.0))
+
+            turn_completed = True
+            if brain is not None and hasattr(brain, "temporal_tracker"):
+                with contextlib.suppress(Exception):
+                    brain.temporal_tracker.note_turn_completed()
+            if hub is not None:
+                if not stream:
+                    for seg_idx, seg_obj in enumerate(done_segments):
+                        _publish_sse(
+                            "turn_segment",
+                            {"turn_id": turn_id, "index": seg_idx, "segment": dict(seg_obj)},
+                        )
+                _publish_sse(
+                    "turn_done",
+                    {
+                        "turn_id": turn_id,
+                        "ok": resp_payload["ok"],
+                        "awaiting_confirmation": False,
+                        "fallback": is_fallback,
+                        "provider": resp_payload["provider"],
+                        "model": resp_payload["model"],
+                        "segments": done_segments,
+                        "citations": citations,
+                        "tool_traces": tool_traces,
+                        "costume_action": final_costume_action,
+                        "user_message": user_msg,
+                    },
+                )
+                self._apply_costume_action_to_hub(
+                    final_costume_action, costume_turn_meta, origin_client_id=origin_cid
+                )
+        finally:
+            if hub is not None and turn_handle is not None:
+                hub.end_p0_turn(turn_handle, completed=turn_completed)
+
+    def _read_json_post_body(self, *, allow_empty=False, max_bytes=None):
+        limit_bytes = MAX_CHAT_BODY_BYTES if max_bytes is None else int(max_bytes)
+        limit_label = "12MB" if limit_bytes >= 1024 * 1024 else "64KB"
         raw_len = self.headers.get("Content-Length", "0")
         try:
             length = int(raw_len)
@@ -3123,13 +4206,13 @@ class StudioHandler(BaseHTTPRequestHandler):
             )
             return False, None
 
-        if length > MAX_CHAT_BODY_BYTES:
+        if length > limit_bytes:
             self._send_json(
                 413,
                 {
                     "ok": False,
                     "error_code": "PAYLOAD_TOO_LARGE",
-                    "error": "请求体超过最大允许长度（64KB）。",
+                    "error": f"请求体超过最大允许长度（{limit_label}）。",
                 },
             )
             return False, None
@@ -3139,13 +4222,13 @@ class StudioHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError):
             return False, None
 
-        if len(body) > MAX_CHAT_BODY_BYTES:
+        if len(body) > limit_bytes:
             self._send_json(
                 413,
                 {
                     "ok": False,
                     "error_code": "PAYLOAD_TOO_LARGE",
-                    "error": "请求体超过最大允许长度（64KB）。",
+                    "error": f"请求体超过最大允许长度（{limit_label}）。",
                 },
             )
             return False, None
@@ -3225,6 +4308,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             if status_code >= 400 and isinstance(body, dict) and "error" not in body:
                 body = dict(body)
                 body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            if status_code == 200:
+                self._publish_memory_updated(
+                    "item_upserted",
+                    tier=req_obj.get("tier"),
+                    item_id=(body.get("item", {}) or {}).get("item_id")
+                    if isinstance(body, dict)
+                    else None,
+                )
             self._send_json(status_code, body)
         except Exception as e:
             self._send_json(
@@ -3304,6 +4395,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 trigger_reason="manual",
                 store=self._get_memory_store(),
             )
+            if isinstance(res, dict) and res.get("ok"):
+                self._publish_memory_updated("consolidated", mode=mode)
             self._send_json(200, res)
         except Exception as e:
             self._send_json(
@@ -3343,6 +4436,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             if status_code >= 400 and isinstance(body, dict) and "error" not in body:
                 body = dict(body)
                 body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            if status_code == 200:
+                self._publish_memory_updated("undone")
             self._send_json(status_code, body)
         except Exception as e:
             self._send_json(
@@ -3424,6 +4519,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             if status_code >= 400 and isinstance(body, dict) and "error" not in body:
                 body = dict(body)
                 body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            if status_code == 200:
+                self._publish_memory_updated(
+                    "item_pinned", tier=tier, item_id=item_id, pinned=bool(pinned_raw)
+                )
             self._send_json(status_code, body)
         except Exception as e:
             self._send_json(
@@ -3433,6 +4532,837 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "error": f"failed to update memory pin: {self._redact_error(e)}",
                 },
             )
+
+    # -- Task 9 / Task 10 Frozen SSE, Sync, AgentBrain & Bridge Handlers ----
+
+    def _handle_events_stream_get(self, query, head_only=False):
+        hub = self._get_realtime_hub()
+        if hub is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+                head_only=head_only,
+            )
+            return
+
+        if head_only:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self._send_cors_headers()
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            return
+
+        qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+        raw_cid = (qs.get("client_id") or [""])[0].strip()
+        raw_kind = (qs.get("client_kind") or [""])[0].strip().lower()
+        last_event_id = self.headers.get("Last-Event-ID")
+        if last_event_id is None:
+            last_event_id = (qs.get("last_event_id") or [None])[0]
+
+        ok_sub, sub_or_err, initial_frames = hub.subscribe(
+            raw_cid,
+            raw_kind or None,
+            last_event_id=last_event_id,
+            is_alive_fn=lambda: not self._is_client_disconnected(),
+        )
+        if not ok_sub:
+            err_code = (
+                sub_or_err.get("error_code")
+                if isinstance(sub_or_err, dict)
+                else "SSE_SUBSCRIBE_FAILED"
+            )
+            http_code = 429 if err_code == "MAX_SSE_SUBSCRIBERS" else 503
+            self._send_json(http_code, sub_or_err, force_close=True)
+            return
+
+        sub = sub_or_err
+        cli_conn = getattr(self, "connection", None)
+        _try_set_tcp_nodelay(cli_conn)
+        if cli_conn is not None and hasattr(cli_conn, "settimeout"):
+            try:
+                cli_conn.settimeout(5.0)
+            except OSError:
+                pass
+
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self._send_cors_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+
+            for frame in initial_frames:
+                self.wfile.write(hub.format_sse_frame(frame))
+            self.wfile.flush()
+
+            last_write_mono = time.monotonic()
+            while not hub.shutdown_event.is_set() and not sub.closed:
+                if self._is_client_disconnected():
+                    break
+                hb_interval = max(0.2, float(getattr(hub, "_sse_heartbeat_interval_s", 8.0)))
+                elapsed = time.monotonic() - last_write_mono
+                wait_s = min(0.5, max(0.05, hb_interval - elapsed))
+                try:
+                    frame = sub.queue.get(timeout=wait_s)
+                except Exception:
+                    frame = "EMPTY"
+
+                if hub.shutdown_event.is_set() or sub.closed:
+                    break
+                if frame is None:
+                    break
+                if frame != "EMPTY":
+                    self.wfile.write(hub.format_sse_frame(frame))
+                    self.wfile.flush()
+                    last_write_mono = time.monotonic()
+                    continue
+
+                if (time.monotonic() - last_write_mono) >= hb_interval:
+                    self.wfile.write(hub.format_sse_ping(time.time()))
+                    self.wfile.flush()
+                    last_write_mono = time.monotonic()
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            TimeoutError,
+            socket.timeout,
+            OSError,
+        ):
+            pass
+        finally:
+            hub.unsubscribe(sub)
+
+    def _handle_sync_state_get(self, head_only=False):
+        hub = self._get_realtime_hub()
+        if hub is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+                head_only=head_only,
+            )
+            return
+        self._send_json(200, hub.get_sync_state(), head_only=head_only)
+
+    def _handle_sync_state_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        hub = self._get_realtime_hub()
+        if hub is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+            )
+            return
+        st, body = hub.update_sync_state(
+            req_obj,
+            origin_client_id=str(req_obj.get("client_id") or ""),
+        )
+        self._send_json(st, body)
+
+    def _handle_sync_lease_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        hub = self._get_realtime_hub()
+        if hub is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+            )
+            return
+        st, body = hub.update_lease(
+            client_id=req_obj.get("client_id"),
+            client_kind=req_obj.get("client_kind"),
+            action=str(req_obj.get("action") or "acquire"),
+            reason=str(req_obj.get("reason") or "manual"),
+        )
+        self._send_json(st, body)
+
+    def _handle_sync_activity_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        hub = self._get_realtime_hub()
+        if hub is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+            )
+            return
+        st, body = hub.update_activity(req_obj)
+        self._send_json(st, body)
+
+    def _handle_attachments_stage_post(self):
+        ok, req_obj = self._read_json_post_body(
+            allow_empty=False, max_bytes=MAX_MULTIMODAL_BODY_BYTES
+        )
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None or not hasattr(brain, "staging_pool"):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        st, body = brain.staging_pool.stage(req_obj)
+        self._send_json(st, body)
+
+    def _handle_chat_interrupt_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=True)
+        if not ok:
+            return
+        hub = self._get_realtime_hub()
+        if hub is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+            )
+            return
+        st, body = hub.interrupt_active_turns(
+            client_id=str(req_obj.get("client_id") or ""),
+            reason=str(req_obj.get("reason") or "manual_stop"),
+        )
+        if st == 200:
+            self._bump_chat_epoch()
+        self._send_json(st, body)
+
+    def _build_l2_fallback_segments(self, *, decision, executed, title_zh, prefer_zh=False):
+        clean_title = str(title_zh or "这件事").strip()[:36]
+        if decision == "reject":
+            zh = f"好吧，既然你喊停了，那「{clean_title}」本大魔法师就先不动手咯！"
+            ja = "" if prefer_zh else "わかりました、あなたが止めるなら今は見送っておきますよ！"
+            emo, flv = "neutral", "gentle"
+        elif executed:
+            zh = f"哼哼，「{clean_title}」已经顺利替你办妥啦！红魔族大魔法师出手果然可靠吧？"
+            ja = "" if prefer_zh else "ふふん、頼まれた件はばっちり片付けましたよ！紅魔族の天才に任せて正解でしたね！"
+            emo, flv = "proud", "smug"
+        else:
+            zh = f"唔……刚才处理「{clean_title}」时魔力回路有点不顺，暂时没能执行成功呢。"
+            ja = "" if prefer_zh else "うぅ……魔力回路の調子が悪くて、うまく処理できませんでした。"
+            emo, flv = "shy", "flustered"
+        return [
+            {
+                "ja": ja,
+                "zh": zh,
+                "emotion": emo,
+                "lang": "zh" if prefer_zh else "ja",
+                "intensity": "mid",
+                "flavor": flv,
+            }
+        ]
+
+    def _handle_tools_confirm_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None or not callable(getattr(brain, "decide_l2_confirmation", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+
+        confirm_id = str(req_obj.get("confirm_id") or "").strip()
+        decision = str(req_obj.get("decision") or "").strip().lower()
+        client_id = str(req_obj.get("client_id") or "").strip()[:64]
+
+        st, res = brain.decide_l2_confirmation(confirm_id, decision, client_id=client_id)
+        if st != 200:
+            self._send_json(st, res)
+            return
+
+        # Lost CAS race or already decided/expired -> immediate idempotent replay (0 side effects)
+        if res.get("idempotent_replay"):
+            self._send_json(200, res)
+            return
+
+        hub = self._get_realtime_hub()
+        store = self._get_memory_store()
+        lock = self._get_chat_lock()
+        client = self._get_llm_client()
+        origin_cid = client_id or "server"
+        tool_name = str(res.get("tool_name") or "")
+        user_msg = str(res.get("user_message") or "").strip()
+        model_profile = str(res.get("model_profile") or DEFAULT_MODEL_PROFILE).strip()
+        start_clear_epoch = int(res.get("start_clear_epoch", 0))
+        executed = bool(res.get("executed", False))
+        tool_result = res.get("tool_result") or {}
+
+        lease_snap = None
+        lease_headers = None
+        if hub is not None:
+            if client_id:
+                lease_snap = hub.acquire_lease_for_turn(client_id)
+                if isinstance(lease_snap, dict) and lease_snap.get("lease_epoch") is not None:
+                    lease_headers = {"X-Megumin-Lease-Epoch": str(lease_snap["lease_epoch"])}
+            try:
+                hub.publish(
+                    "l2_confirm_resolved",
+                    {
+                        "confirm_id": confirm_id,
+                        "tool_name": tool_name,
+                        "status": res.get("status", decision),
+                        "decision": res.get("decision", decision),
+                        "executed": executed,
+                        "decided_by_client_id": res.get("decided_by_client_id", origin_cid),
+                    },
+                    origin_client_id=origin_cid,
+                )
+            except Exception:
+                pass
+            if executed and tool_name in ("manage_timer_pomodoro", "manage_todo_calendar"):
+                try:
+                    snap_t = brain.list_timers_and_todos()
+                    hub.publish(
+                        "timer_updated",
+                        {
+                            "op": "l2_executed",
+                            "tool_name": tool_name,
+                            "timers": snap_t.get("timers", []),
+                            "todos": snap_t.get("todos", []),
+                            "active_timers_count": int(snap_t.get("active_timers_count", 0)),
+                        },
+                        origin_client_id=origin_cid,
+                    )
+                    hub.wake_timer_loop()
+                except Exception:
+                    pass
+                if tool_name == "manage_todo_calendar" or (
+                    isinstance(tool_result, dict)
+                    and isinstance(tool_result.get("timer"), dict)
+                    and tool_result["timer"].get("linked_loop_id")
+                ):
+                    self._publish_memory_updated("l2_tool_executed", tool_name=tool_name)
+
+        # Generate Phase B natural spoken feedback segments
+        prefer_zh = False
+        if hub is not None and getattr(hub.state, "voice_lang_mode", "auto") == "zh":
+            prefer_zh = True
+        elif hasattr(store, "get_default_voice_lang"):
+            try:
+                prefer_zh = store.get_default_voice_lang() == "zh"
+            except Exception:
+                prefer_zh = False
+
+        fallback_segs = self._build_l2_fallback_segments(
+            decision=decision,
+            executed=executed,
+            title_zh=res.get("title_zh") or tool_name,
+            prefer_zh=prefer_zh,
+        )
+        phase_b_segments = fallback_segs
+        provider_name = "local"
+        model_name = model_profile
+        try:
+            try:
+                cfg = client.get_runtime_config(model_profile=model_profile)
+            except Exception:
+                cfg = client.get_runtime_config()
+            provider_name = cfg.provider
+            model_name = cfg.model
+            with lock:
+                ctx_msgs = store.get_context_messages(cfg.max_history_turns)
+            outcome_summary = json.dumps(tool_result, ensure_ascii=False)[:1200]
+            if _AGENT_BRAIN_MOD is not None:
+                outcome_summary = _AGENT_BRAIN_MOD.sanitize_agent_text(
+                    outcome_summary, max_chars=1200
+                )
+            lang_hint = (
+                '请输出 "lang": "zh", "ja": "" 的中文语音反馈（1~2段）。'
+                if prefer_zh
+                else '请输出 "lang": "ja" 的日文配音+中文字幕反馈（1~2段）。'
+            )
+            phase_b_dyn = (
+                f"[L2 操作审批结果]\n"
+                f"工具：{tool_name}｜事项：{res.get('summary_zh', '')}\n"
+                f"用户决定：{decision}｜最终状态：{res.get('status', '')}｜是否执行：{executed}\n"
+                f"执行摘要：{outcome_summary}\n"
+                f"请完全以惠惠自然口语向用户简短汇报结果（严禁念出任何 URL 链接或 JSON 字段名）。{lang_hint}"
+            )
+            chat_res = client.chat(
+                user_message=user_msg or f"确认操作：{res.get('title_zh', tool_name)}",
+                context_messages=ctx_msgs,
+                config=cfg,
+                dynamic_context=phase_b_dyn,
+            )
+            if chat_res.ok and not chat_res.fallback and chat_res.segments:
+                phase_b_segments = [dict(s) for s in chat_res.segments]
+        except Exception:
+            cfg = None
+
+        tool_traces = [
+            {
+                "call_id": confirm_id,
+                "tool_name": tool_name,
+                "state": "completed" if executed else ("rejected" if decision == "reject" else "degraded"),
+                "decision": decision,
+                "executed": executed,
+            }
+        ]
+
+        # Persist (user_message, phase_b_segments) ONLY if memory_clear_epoch has not changed!
+        persisted = False
+        if user_msg and phase_b_segments:
+            with lock:
+                cur_clear_epoch = self._get_memory_clear_epoch()
+                if cur_clear_epoch == start_clear_epoch:
+                    eff_cfg = cfg if cfg is not None else client.get_runtime_config()
+                    req_clear_gen = store.get_clear_generation()
+                    consolidator = self._get_memory_consolidator()
+                    req_ltm_epoch = (
+                        int(consolidator.get_memory_epoch())
+                        if consolidator is not None
+                        and callable(getattr(consolidator, "get_memory_epoch", None))
+                        else 0
+                    )
+                    all_turns = store.get_history()
+                    prev_segs = (
+                        all_turns[-1].get("segments", ())
+                        if all_turns and isinstance(all_turns[-1], dict)
+                        else ()
+                    )
+                    self._reserve_extraction_slot()
+                    try:
+                        self._persist_chat_turn_async(
+                            store,
+                            eff_cfg,
+                            user_msg,
+                            phase_b_segments,
+                            prev_segs,
+                            cur_clear_epoch,
+                            req_clear_gen,
+                            req_ltm_epoch=req_ltm_epoch,
+                        )
+                        persisted = True
+                    except Exception:
+                        self._release_extraction_slot()
+
+        if hub is not None:
+            try:
+                for idx, seg in enumerate(phase_b_segments):
+                    hub.publish(
+                        "turn_segment",
+                        {
+                            "turn_id": confirm_id,
+                            "index": idx,
+                            "segment": dict(seg),
+                        },
+                        origin_client_id=origin_cid,
+                    )
+                hub.publish(
+                    "turn_done",
+                    {
+                        "turn_id": confirm_id,
+                        "ok": True,
+                        "awaiting_confirmation": False,
+                        "confirm_id": confirm_id,
+                        "segments": phase_b_segments,
+                        "citations": [],
+                        "tool_traces": tool_traces,
+                        "user_message": user_msg,
+                        "provider": provider_name,
+                        "model": model_name,
+                        "fallback": False,
+                    },
+                    origin_client_id=origin_cid,
+                )
+            except Exception:
+                pass
+
+        resp_body = {
+            "ok": True,
+            "confirm_id": confirm_id,
+            "tool_name": tool_name,
+            "status": res.get("status", decision),
+            "decision": res.get("decision", decision),
+            "executed": executed,
+            "idempotent_replay": False,
+            "user_message": user_msg,
+            "segments": phase_b_segments,
+            "tool_result": tool_result,
+            "tool_traces": tool_traces,
+            "citations": [],
+            "persisted": persisted,
+        }
+        if lease_snap is not None:
+            resp_body["audio_lease"] = lease_snap
+            resp_body["lease_epoch"] = lease_snap.get("lease_epoch")
+        self._send_json(200, resp_body, extra_headers=lease_headers)
+
+    def _handle_timers_get(self, query, head_only=False):
+        brain = self._get_agent_brain()
+        if brain is None or not callable(getattr(brain, "list_timers_and_todos", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+                head_only=head_only,
+            )
+            return
+        qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+        inc_raw = (qs.get("include_completed") or [""])[0].strip().lower()
+        include_completed = inc_raw in ("1", "true", "yes", "on")
+        self._send_json(
+            200,
+            brain.list_timers_and_todos(include_completed=include_completed),
+            head_only=head_only,
+        )
+
+    def _handle_timers_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        kind = str(req_obj.get("kind") or "").strip().lower()
+        target = str(req_obj.get("target") or "").strip().lower()
+        is_todo = (
+            target == "todo"
+            or "todo_id" in req_obj
+            or kind in ("todo", "memo", "calendar_event", "reminder_item")
+        )
+        origin_cid = str(req_obj.get("client_id") or req_obj.get("origin_client_id") or "")
+        if is_todo:
+            st, res = brain.upsert_todo(req_obj)
+        else:
+            st, res = brain.upsert_timer(req_obj, origin_client_id=origin_cid)
+        if st != 200:
+            self._send_json(st, res)
+            return
+
+        snap = brain.list_timers_and_todos()
+        out = dict(res)
+        out["timers"] = snap.get("timers", [])
+        out["todos"] = snap.get("todos", [])
+        out["active_timers_count"] = int(snap.get("active_timers_count", 0))
+        hub = self._get_realtime_hub()
+        if hub is not None:
+            try:
+                hub.publish(
+                    "timer_updated",
+                    {
+                        "op": res.get("op", "upsert"),
+                        "timer": res.get("timer"),
+                        "todo": res.get("todo"),
+                        "timers": out["timers"],
+                        "todos": out["todos"],
+                        "active_timers_count": out["active_timers_count"],
+                    },
+                    origin_client_id=origin_cid or "server",
+                )
+                hub.wake_timer_loop()
+            except Exception:
+                pass
+        if is_todo:
+            self._publish_memory_updated("todo_updated")
+        self._send_json(200, out)
+
+    def _handle_timers_delete(self, query):
+        brain = self._get_agent_brain()
+        if brain is None:
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+        timer_id = (qs.get("timer_id") or [""])[0].strip()
+        todo_id = (qs.get("todo_id") or [""])[0].strip()
+        if not timer_id and not todo_id:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "error": "必须提供 timer_id 或 todo_id 查询参数。",
+                },
+            )
+            return
+
+        if timer_id:
+            st, res = brain.delete_or_cancel_timer(timer_id)
+        else:
+            st, res = brain.delete_todo(todo_id)
+        if st != 200:
+            self._send_json(st, res)
+            return
+
+        snap = brain.list_timers_and_todos()
+        out = dict(res)
+        out["timers"] = snap.get("timers", [])
+        out["todos"] = snap.get("todos", [])
+        out["active_timers_count"] = int(snap.get("active_timers_count", 0))
+        hub = self._get_realtime_hub()
+        if hub is not None:
+            try:
+                hub.publish(
+                    "timer_updated",
+                    {
+                        "op": "deleted",
+                        "timer_id": timer_id or None,
+                        "todo_id": todo_id or None,
+                        "timers": out["timers"],
+                        "todos": out["todos"],
+                        "active_timers_count": out["active_timers_count"],
+                    },
+                    origin_client_id="server",
+                )
+                hub.wake_timer_loop()
+            except Exception:
+                pass
+        if todo_id:
+            self._publish_memory_updated("todo_deleted", todo_id=todo_id)
+        self._send_json(200, out)
+
+    def _handle_perception_screen_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None or not callable(getattr(brain, "record_screen_perception", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        st, body = brain.record_screen_perception(req_obj)
+        self._send_json(st, body)
+
+    def _handle_perception_screen_frame_post(self):
+        ok, req_obj = self._read_json_post_body(
+            allow_empty=False, max_bytes=MAX_MULTIMODAL_BODY_BYTES
+        )
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None or not callable(getattr(brain, "receive_screen_frame", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        st, body = brain.receive_screen_frame(req_obj)
+        self._send_json(st, body)
+
+    def _handle_proactive_trigger_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        hub = self._get_realtime_hub()
+        if hub is None or not callable(getattr(hub, "handle_proactive_trigger", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "HUB_UNAVAILABLE",
+                    "error": "Realtime hub unavailable",
+                },
+            )
+            return
+        st, body = hub.handle_proactive_trigger(req_obj)
+        self._send_json(st, body)
+
+    def _handle_eventkit_sync_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None or not callable(getattr(brain, "sync_eventkit_snapshot", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        st, body = brain.sync_eventkit_snapshot(req_obj)
+        self._send_json(st, body)
+
+    def _handle_eventkit_callback_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        brain = self._get_agent_brain()
+        if brain is None or not callable(getattr(brain, "receive_eventkit_callback", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "AGENT_BRAIN_UNAVAILABLE",
+                    "error": "AgentBrain unavailable",
+                },
+            )
+            return
+        st, body = brain.receive_eventkit_callback(req_obj)
+        self._send_json(st, body)
+
+    def _handle_memory_habit_hint_post(self):
+        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        if not ok:
+            return
+        consolidator = self._get_memory_consolidator()
+        if consolidator is None or not callable(getattr(consolidator, "upsert_habit_hint", None)):
+            self._send_json(
+                503,
+                {
+                    "ok": False,
+                    "error_code": "LTM_UNAVAILABLE",
+                    "error": "长期记忆模块未就绪。",
+                },
+            )
+            return
+        try:
+            st, body = consolidator.upsert_habit_hint(
+                req_obj,
+                store=self._get_memory_store(),
+            )
+            if st >= 400 and isinstance(body, dict) and "error" not in body:
+                body = dict(body)
+                body["error"] = body.get("detail") or body.get("error_code") or "request failed"
+            if st == 200:
+                self._publish_memory_updated(
+                    "habit_hint",
+                    upserted=body.get("upserted", 0) if isinstance(body, dict) else 0,
+                )
+            self._send_json(st, body)
+        except Exception as e:
+            self._send_json(
+                500,
+                {
+                    "ok": False,
+                    "error": f"failed to upsert habit hint: {self._redact_error(e)}",
+                },
+            )
+
+    def _guard_and_strip_tts_lease(self, body: bytes, *, is_stream: bool = False):
+        """Dual-channel TTS audio_owner lease guard (HTTP headers OR JSON body) + dynamic param tuning.
+
+        Returns `(allowed: bool, forward_body: bytes)`. When `allowed` is False, a structured
+        `409 AUDIO_LEASE_STALE` response has already been sent without touching `:18761`.
+        Legacy calls carrying no lease headers and no `client_id`/`lease_epoch` pass through untouched.
+        """
+        hdr_cid = (self.headers.get("X-Megumin-Client-Id") or "").strip()
+        hdr_epoch_raw = self.headers.get("X-Megumin-Lease-Epoch")
+        hdr_epoch = hdr_epoch_raw.strip() if isinstance(hdr_epoch_raw, str) else ""
+
+        parsed_obj = None
+        body_cid = None
+        body_epoch = None
+        if body:
+            try:
+                cand = json.loads(body.decode("utf-8"))
+                if isinstance(cand, dict):
+                    parsed_obj = cand
+                    if "client_id" in cand or "lease_epoch" in cand:
+                        body_cid = cand.get("client_id")
+                        body_epoch = cand.get("lease_epoch")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                parsed_obj = None
+
+        eff_cid = hdr_cid if hdr_cid else (
+            str(body_cid).strip() if body_cid is not None else ""
+        )
+        eff_epoch = hdr_epoch if hdr_epoch != "" else (
+            body_epoch if body_epoch is not None else None
+        )
+
+        if eff_cid or eff_epoch is not None:
+            hub = self._get_realtime_hub()
+            if hub is not None and callable(getattr(hub, "validate_tts_lease", None)):
+                ok_lease, err_payload = hub.validate_tts_lease(
+                    client_id=eff_cid or None,
+                    lease_epoch=eff_epoch,
+                )
+                if not ok_lease:
+                    self._send_json(
+                        409,
+                        err_payload
+                        or {
+                            "ok": False,
+                            "error_code": "AUDIO_LEASE_STALE",
+                            "error": "audio lease preempted",
+                            "preempted_by_other": True,
+                            "owner_client_id": "",
+                            "lease_epoch": 0,
+                        },
+                        force_close=True,
+                    )
+                    return False, body
+
+        if isinstance(parsed_obj, dict):
+            tuned = _normalize_qwen_synth_payload(parsed_obj, is_stream=is_stream)
+            return True, json.dumps(tuned, ensure_ascii=False).encode("utf-8")
+        return True, body
 
     def do_POST(self):
         path, _ = _split_request_target(self.path)
@@ -3446,6 +5376,62 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/stream":
             self._handle_chat_stream_post()
+            return
+
+        if path == "/api/chat/interrupt":
+            self._handle_chat_interrupt_post()
+            return
+
+        if path == "/api/sync/state":
+            self._handle_sync_state_post()
+            return
+
+        if path == "/api/sync/lease":
+            self._handle_sync_lease_post()
+            return
+
+        if path == "/api/sync/activity":
+            self._handle_sync_activity_post()
+            return
+
+        if path == "/api/attachments/stage":
+            self._handle_attachments_stage_post()
+            return
+
+        if path == "/api/tools/confirm":
+            self._handle_tools_confirm_post()
+            return
+
+        if path == "/api/timers":
+            self._handle_timers_post()
+            return
+
+        if path == "/api/perception/screen":
+            self._handle_perception_screen_post()
+            return
+
+        if path == "/api/perception/screen_frame":
+            self._handle_perception_screen_frame_post()
+            return
+
+        if path == "/api/proactive/trigger":
+            self._handle_proactive_trigger_post()
+            return
+
+        if path == "/api/bridge/eventkit/sync":
+            self._handle_eventkit_sync_post()
+            return
+
+        if path == "/api/bridge/eventkit/callback":
+            self._handle_eventkit_callback_post()
+            return
+
+        if path == "/api/memory/clear":
+            self._handle_memory_clear_post()
+            return
+
+        if path == "/api/memory/habit_hint":
+            self._handle_memory_habit_hint_post()
             return
 
         if path == "/api/memory/item":
@@ -3511,132 +5497,166 @@ class StudioHandler(BaseHTTPRequestHandler):
         wport = WORKER_STATE["port"]
 
         if path == "/api/qwen/precision":
-            self._proxy_json_post("/precision", body, timeout=180)
+            try:
+                self._proxy_json_post("/precision", body, timeout=180)
+            finally:
+                _invalidate_qwen_health_cache(wport)
             return
 
         if path in ("/api/engine/qwen/load", "/api/engine/qwen/unload"):
             action = path.rsplit("/", 1)[-1]
-            self._proxy_json_post(f"/{action}", body, timeout=240)
+            try:
+                self._proxy_json_post(f"/{action}", body, timeout=240)
+            finally:
+                _invalidate_qwen_health_cache(wport)
             return
 
         if path == "/api/synth/qwen/stream":
+            lease_ok, body = self._guard_and_strip_tts_lease(body, is_stream=True)
+            if not lease_ok:
+                return
             cli_conn = getattr(self, "connection", None)
             _try_set_tcp_nodelay(cli_conn)
-            conn = http.client.HTTPConnection("127.0.0.1", wport, timeout=300)
-            resp = None
-            headers_sent = False
-            client_aborted = False
-            try:
-                if getattr(conn, "sock", None) is None and callable(
-                    getattr(conn, "connect", None)
-                ):
-                    conn.connect()
-                _try_set_tcp_nodelay(getattr(conn, "sock", None))
-                conn.request(
-                    "POST",
-                    "/synth_stream",
-                    body=body,
-                    headers={"Content-Type": "application/json"},
-                )
-                _try_set_tcp_nodelay(getattr(conn, "sock", None))
-                resp = conn.getresponse()
-                self.send_response(resp.status)
-                self.send_header(
-                    "Content-Type",
-                    resp.getheader("Content-Type", "application/x-ndjson; charset=utf-8"),
-                )
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Accel-Buffering", "no")
-                self._send_cors_headers()
-                self.send_header("Connection", "close")
-                self.close_connection = True
-                self.end_headers()
-                headers_sent = True
-                watch_client = True
-                while True:
-                    if self._is_client_disconnected():
-                        client_aborted = True
-                        break
-                    fp = getattr(resp, "fp", None)
-                    sock = getattr(conn, "sock", None) or getattr(
-                        getattr(fp, "raw", None), "_sock", None
-                    )
-                    has_buffered = False
-                    if (
-                        fp is not None
-                        and hasattr(fp, "peek")
-                        and sock is not None
-                        and hasattr(sock, "gettimeout")
-                        and hasattr(sock, "setblocking")
-                        and hasattr(sock, "settimeout")
+            with _track_active_qwen_request():
+                conn = http.client.HTTPConnection("127.0.0.1", wport, timeout=300)
+                resp = None
+                headers_sent = False
+                client_aborted = False
+                try:
+                    if getattr(conn, "sock", None) is None and callable(
+                        getattr(conn, "connect", None)
                     ):
-                        prev_timeout = sock.gettimeout()
-                        try:
-                            sock.setblocking(False)
-                            has_buffered = bool(fp.peek(1))
-                        except (BlockingIOError, OSError, ValueError):
-                            has_buffered = False
-                        finally:
-                            try:
-                                sock.settimeout(prev_timeout)
-                            except OSError:
-                                pass
-                    if not has_buffered and fp is not None:
-                        watch = [fp]
-                        if watch_client and cli_conn is not None and hasattr(cli_conn, "fileno"):
-                            watch.append(cli_conn)
-                        try:
-                            ready, _, _ = select.select(watch, [], [], 300)
-                        except (OSError, TypeError, ValueError):
-                            ready = [fp]
-                        if not ready:
+                        conn.connect()
+                    _try_set_tcp_nodelay(getattr(conn, "sock", None))
+                    conn.request(
+                        "POST",
+                        "/synth_stream",
+                        body=body,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    _try_set_tcp_nodelay(getattr(conn, "sock", None))
+                    resp = conn.getresponse()
+                    self.send_response(resp.status)
+                    self.send_header(
+                        "Content-Type",
+                        resp.getheader("Content-Type", "application/x-ndjson; charset=utf-8"),
+                    )
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self._send_cors_headers()
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                    self.end_headers()
+                    headers_sent = True
+                    watch_client = True
+                    use_read1 = callable(getattr(resp, "read1", None))
+                    pending_buf = bytearray()
+                    need_buf_probe = True
+                    is_chunked = bool(getattr(resp, "chunked", False))
+                    while True:
+                        if self._is_client_disconnected():
                             client_aborted = True
                             break
-                        if cli_conn is not None and cli_conn in ready:
-                            if self._is_client_disconnected():
+                        fp = getattr(resp, "fp", None)
+                        has_buffered = False
+                        if need_buf_probe and fp is not None and hasattr(fp, "peek"):
+                            sock = getattr(conn, "sock", None) or getattr(
+                                getattr(fp, "raw", None), "_sock", None
+                            )
+                            if (
+                                sock is not None
+                                and hasattr(sock, "gettimeout")
+                                and hasattr(sock, "setblocking")
+                                and hasattr(sock, "settimeout")
+                            ):
+                                prev_timeout = sock.gettimeout()
+                                try:
+                                    sock.setblocking(False)
+                                    has_buffered = bool(fp.peek(1))
+                                except (BlockingIOError, OSError, ValueError):
+                                    has_buffered = False
+                                finally:
+                                    try:
+                                        sock.settimeout(prev_timeout)
+                                    except OSError:
+                                        pass
+                        if not has_buffered and fp is not None:
+                            watch = [fp]
+                            if watch_client and cli_conn is not None and hasattr(cli_conn, "fileno"):
+                                watch.append(cli_conn)
+                            try:
+                                ready, _, _ = select.select(watch, [], [], 300)
+                            except (OSError, TypeError, ValueError):
+                                ready = [fp]
+                            if not ready:
                                 client_aborted = True
                                 break
-                            watch_client = False
-                        if fp not in ready:
-                            continue
-                    line = resp.readline()
-                    if not line:
-                        break
-                    self.wfile.write(line)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                client_aborted = True
-            except Exception as e:
-                if headers_sent:
+                            if cli_conn is not None and cli_conn in ready:
+                                if self._is_client_disconnected():
+                                    client_aborted = True
+                                    break
+                                watch_client = False
+                            if fp not in ready:
+                                continue
+                        if use_read1:
+                            chunk = resp.read1(65536)
+                            # Non-chunked read1(65536) drains user-space BufferedReader in one shot,
+                            # eliminating per-line setblocking/settimeout syscall churn.
+                            need_buf_probe = is_chunked
+                            if not chunk:
+                                if pending_buf:
+                                    self.wfile.write(bytes(pending_buf))
+                                    self.wfile.flush()
+                                    pending_buf.clear()
+                                break
+                            pending_buf.extend(chunk)
+                            nl_idx = pending_buf.rfind(b"\n")
+                            if nl_idx >= 0:
+                                self.wfile.write(bytes(pending_buf[: nl_idx + 1]))
+                                self.wfile.flush()
+                                del pending_buf[: nl_idx + 1]
+                        else:
+                            line = resp.readline()
+                            if not line:
+                                break
+                            self.wfile.write(line)
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
                     client_aborted = True
-                else:
-                    self._send_json(502, {"error": f"stream proxy error: {self._redact_error(e)}"})
-            finally:
-                if client_aborted:
-                    abort_sock = getattr(conn, "sock", None) or getattr(
-                        getattr(getattr(resp, "fp", None), "raw", None), "_sock", None
-                    )
-                    if abort_sock is not None:
+                except Exception as e:
+                    if headers_sent:
+                        client_aborted = True
+                    else:
+                        self._send_json(502, {"error": f"stream proxy error: {self._redact_error(e)}"})
+                finally:
+                    if client_aborted:
+                        abort_sock = getattr(conn, "sock", None) or getattr(
+                            getattr(getattr(resp, "fp", None), "raw", None), "_sock", None
+                        )
+                        if abort_sock is not None:
+                            try:
+                                abort_sock.setsockopt(
+                                    socket.SOL_SOCKET,
+                                    socket.SO_LINGER,
+                                    struct.pack("ii", 1, 0),
+                                )
+                            except Exception:
+                                pass
+                    if resp is not None:
                         try:
-                            abort_sock.setsockopt(
-                                socket.SOL_SOCKET,
-                                socket.SO_LINGER,
-                                struct.pack("ii", 1, 0),
-                            )
+                            resp.close()
                         except Exception:
                             pass
-                if resp is not None:
                     try:
-                        resp.close()
+                        conn.close()
                     except Exception:
                         pass
-                try:
-                    conn.close()
-                except Exception:
-                    pass
             return
 
         if path == "/api/synth/qwen":
+            lease_ok, body = self._guard_and_strip_tts_lease(body, is_stream=False)
+            if not lease_ok:
+                return
             req = urllib.request.Request(
                 f"http://127.0.0.1:{wport}/synth",
                 data=body,
@@ -3644,45 +5664,50 @@ class StudioHandler(BaseHTTPRequestHandler):
                 method="POST",
             )
             headers_sent = False
-            try:
-                with LOCAL_OPENER.open(req, timeout=300) as r:
-                    raw = r.read()
-                    self.send_response(r.status)
-                    self.send_header(
-                        "Content-Type", r.headers.get("Content-Type", "audio/wav")
-                    )
-                    for hk in PROXY_WAV_HEADERS:
-                        hv = r.headers.get(hk)
-                        if hv is not None:
-                            self.send_header(hk, hv)
-                    self.send_header("Cache-Control", "no-store")
-                    self._send_cors_headers()
-                    self.send_header("Content-Length", str(len(raw)))
-                    self._send_connection_header(force_close=(r.status >= 400))
-                    self.end_headers()
-                    headers_sent = True
-                    self.wfile.write(raw)
-                    self.wfile.flush()
-            except urllib.error.HTTPError as e:
-                raw = e.read()
+            with _track_active_qwen_request():
                 try:
-                    self.send_response(e.code)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Cache-Control", "no-store")
-                    self._send_cors_headers()
-                    self.send_header("Content-Length", str(len(raw)))
-                    self._send_connection_header(force_close=True)
-                    self.end_headers()
-                    headers_sent = True
-                    self.wfile.write(raw)
-                    self.wfile.flush()
+                    with LOCAL_OPENER.open(req, timeout=300) as r:
+                        raw = r.read()
+                        self.send_response(r.status)
+                        self.send_header(
+                            "Content-Type", r.headers.get("Content-Type", "audio/wav")
+                        )
+                        for hk in PROXY_WAV_HEADERS:
+                            hv = r.headers.get(hk)
+                            if hv is not None:
+                                self.send_header(hk, hv)
+                        self.send_header("Cache-Control", "no-store")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(raw)))
+                        self._send_connection_header(force_close=(r.status >= 400))
+                        self.end_headers()
+                        headers_sent = True
+                        self.wfile.write(raw)
+                        self.wfile.flush()
+                except urllib.error.HTTPError as e:
+                    try:
+                        raw = e.read()
+                    finally:
+                        with contextlib.suppress(Exception):
+                            e.close()
+                    try:
+                        self.send_response(e.code)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Cache-Control", "no-store")
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", str(len(raw)))
+                        self._send_connection_header(force_close=True)
+                        self.end_headers()
+                        headers_sent = True
+                        self.wfile.write(raw)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
                 except (BrokenPipeError, ConnectionResetError):
                     pass
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-            except Exception as e:
-                if not headers_sent:
-                    self._send_json(502, {"error": f"qwen worker unavailable: {self._redact_error(e)}"})
+                except Exception as e:
+                    if not headers_sent:
+                        self._send_json(502, {"error": f"qwen worker unavailable: {self._redact_error(e)}"})
             return
 
         self._send_json(404, {"error": "not found"})

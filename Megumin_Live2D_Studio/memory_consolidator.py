@@ -75,14 +75,17 @@ _MULTI_SECRET_RE = re.compile(
     r"(?i:\bBearer\s+[A-Za-z0-9._\-+/=]{8,})"
     r"|(?<![A-Za-z0-9_])" + re.escape(_OA_TOKEN_PREFIX) + r"[A-Za-z0-9._\-]{8,}"
     r"|(?<![A-Za-z0-9_])" + re.escape(_GM_TOKEN_PREFIX) + r"[0-9A-Za-z._\-]{10,}"
-    r"|(?<![A-Za-z0-9_])(?:ghp|gho|github_pat|xoxb|xoxp)_[A-Za-z0-9_]{10,}"
+    r"|(?<![A-Za-z0-9_])(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,}"
+    r"|(?<![A-Za-z0-9_])xox[abprs][-_][A-Za-z0-9\-_]{10,}"
     r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
     r"|(?i:\b(?:DEEPSEEK|GEMINI|GOOGLE|LLM|OPENAI|ANTHROPIC)"
     + re.escape(_ENV_KEY_SUFFIX)
     + r"\s*[:=]\s*['\"]?[^\s'\",;&，。！？]{4,})"
     r"|(?i:\bapi[_-]?key\s*[:=]\s*['\"]?[A-Za-z0-9._\-]{8,})"
-    r"|(?i:\b(?:access_token|refresh_token|auth_token|secret_key|private_key)\s*[:=]\s*['\"]?[A-Za-z0-9._\-+/=]{8,})"
+    r"|(?i:\b(?:access_token|refresh_token|auth_token|secret_key|private_key|password|passwd|secret|token)\s*[:=]\s*['\"]?[A-Za-z0-9._\-+/=!@#$%^&*]{6,})"
 )
+
+_HABIT_SLUG_ASCII_RE = re.compile(r"^[a-z0-9_]{2,40}\Z")
 
 _HIGH_ENTROPY_CAND_RE = re.compile(
     r"(?<![A-Za-z0-9_/.-])[A-Za-z0-9+/=-]{24,}(?![A-Za-z0-9_/.-])"
@@ -1787,6 +1790,106 @@ def validate_and_prepare_manual_item(
         "importance": imp,
         "pinned": pinned,
         "source_turn_range": "manual",
+    }
+
+
+def validate_habit_hint_entry(
+    raw_item: Mapping[str, Any],
+    *,
+    anchor_date: str = "2026-12-15",
+) -> tuple[int, dict[str, Any]]:
+    """Deterministic 4-guard validator for Task 9/10 POST /api/memory/habit_hint entries."""
+    if not isinstance(raw_item, Mapping):
+        return 400, {"ok": False, "error_code": "INVALID_REQUEST", "detail": "Habit entry must be a JSON object"}
+
+    raw_slug_val = raw_item.get("topic_slug")
+    raw_label_val = (
+        raw_item.get("display_label")
+        if raw_item.get("display_label") is not None
+        else raw_item.get("label")
+    )
+    raw_text_val = (
+        raw_item.get("value_text")
+        if raw_item.get("value_text") is not None
+        else raw_item.get("value")
+    )
+
+    raw_slug_str = "" if raw_slug_val is None else str(raw_slug_val)
+    raw_label_str = "" if raw_label_val is None else str(raw_label_val)
+    raw_text_str = "" if raw_text_val is None else str(raw_text_val)
+
+    # Guard 1: Reject secret credentials upfront (even multiline PEM or >120 chars) -> 400 SECRET_REJECTED
+    if (
+        contains_secret_pattern(raw_slug_str)
+        or contains_secret_pattern(raw_label_str)
+        or contains_secret_pattern(raw_text_str)
+    ):
+        return 400, {"ok": False, "error_code": "SECRET_REJECTED", "detail": "secret pattern rejected"}
+
+    # Guard 2: Strict ASCII topic_slug regex ^[a-z0-9_]{2,40}\Z (rejects Chinese/symbols/newlines)
+    if _has_newline(raw_slug_val):
+        return 400, {"ok": False, "error_code": "INVALID_REQUEST", "detail": "invalid ASCII topic_slug"}
+    slug = raw_slug_str.strip().lower()
+    if not _HABIT_SLUG_ASCII_RE.match(slug):
+        return 400, {"ok": False, "error_code": "INVALID_REQUEST", "detail": "invalid ASCII topic_slug"}
+
+    # Guard 3: Reject multiline OCR dumps, empty fields, or >120 char raw payloads
+    if _has_newline(raw_label_val) or _has_newline(raw_text_val):
+        return 400, {
+            "ok": False,
+            "error_code": "INVALID_REQUEST",
+            "detail": "habit value must be concise single-line abstraction",
+        }
+    raw_label = raw_label_str.strip()
+    raw_val = raw_text_str.strip()
+    if not raw_label or not raw_val:
+        return 400, {
+            "ok": False,
+            "error_code": "INVALID_REQUEST",
+            "detail": "display_label and value_text are required",
+        }
+
+    profile_key = f"habit:screen:{slug}"
+    clean_label = sanitize_memory_text(raw_label)[:32]
+    clean_val = sanitize_memory_text(raw_val)[:80]
+
+    # Guard 4: Canon L0 Megumin persona poison protection (single positional arg signature)
+    if (
+        _is_canon_persona_poison(profile_key, is_key_or_label=True)
+        or _is_canon_persona_poison(raw_label, is_key_or_label=True)
+        or _is_canon_persona_poison(clean_label, is_key_or_label=True)
+        or _is_canon_persona_poison(raw_val)
+        or _is_canon_persona_poison(clean_val)
+    ):
+        return 400, {"ok": False, "error_code": "INVALID_MEMORY_KEY", "detail": "canon persona override rejected"}
+
+    if len(raw_val) > 120 or not clean_label or not clean_val:
+        return 400, {
+            "ok": False,
+            "error_code": "INVALID_REQUEST",
+            "detail": "habit value must be concise single-line abstraction",
+        }
+
+    raw_conf = raw_item.get("confidence", 0.82)
+    if isinstance(raw_conf, bool):
+        return 400, {"ok": False, "error_code": "INVALID_REQUEST", "detail": "confidence must be numeric"}
+    try:
+        conf_val = float(raw_conf)
+        if not math.isfinite(conf_val):
+            raise ValueError("non-finite confidence")
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error_code": "INVALID_REQUEST", "detail": "confidence must be numeric"}
+    conf = max(0.50, min(0.95, conf_val))
+
+    return 200, {
+        "topic_slug": slug,
+        "profile_key": profile_key,
+        "category": "habit",
+        "display_label": clean_label,
+        "value_text": clean_val,
+        "confidence": conf,
+        "valid_from": anchor_date,
+        "source_turn_range": "habit_obs",
     }
 
 
@@ -5066,6 +5169,245 @@ class LongTermMemoryConsolidator:
 
     create_manual_item = upsert_manual_item
 
+    def upsert_habit_hint(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        store: Any = None,
+        now_ts: float | None = None,
+        tz: datetime.tzinfo | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Validate & upsert macro habit abstractions (items/habits) into memory_core_profile.
+
+        Strictly protects existing `pinned == 1` rows from overwrite, uses `category='habit'`,
+        `profile_key='habit:screen:<topic_slug>'`, `source_turn_range='habit_obs'`, and bumps
+        `memory_epoch += 1` inside `BEGIN IMMEDIATE` to fence concurrent L2 sleep consolidation.
+        """
+        if not isinstance(payload, Mapping):
+            return 400, {"ok": False, "error_code": "INVALID_REQUEST", "detail": "JSON object required"}
+
+        if "items" in payload or "habits" in payload:
+            raw_list = payload.get("items") if "items" in payload else payload.get("habits")
+            if not isinstance(raw_list, list) or len(raw_list) == 0 or len(raw_list) > 20:
+                return 400, {
+                    "ok": False,
+                    "error_code": "INVALID_REQUEST",
+                    "detail": "items must be a non-empty list (max 20)",
+                }
+        elif "topic_slug" in payload:
+            raw_list = [payload]
+        else:
+            return 400, {
+                "ok": False,
+                "error_code": "INVALID_REQUEST",
+                "detail": "Missing items list or topic_slug",
+            }
+
+        eff_store = store if store is not None else self._store
+        eff_now = self._effective_now(now_ts)
+        eff_tz = tz if tz is not None else self._tz
+        anchor_date = local_today(now_ts=eff_now, tz=eff_tz).isoformat()
+
+        validated_entries: list[dict[str, Any]] = []
+        for raw_item in raw_list:
+            st_code, entry = validate_habit_hint_entry(raw_item, anchor_date=anchor_date)
+            if st_code != 200:
+                return st_code, entry
+            validated_entries.append(entry)
+
+        results: list[dict[str, Any]] = []
+        skipped_pinned_keys: list[str] = []
+        upserted_count = 0
+
+        with self._db_lock:
+            if self._closed:
+                return 503, {
+                    "ok": False,
+                    "error_code": "CONSOLIDATOR_CLOSED",
+                    "detail": "Long-term memory consolidator is closed",
+                }
+            conn = self._ensure_conn_locked()
+            with self._tx(conn):
+                for entry in validated_entries:
+                    pkey = entry["profile_key"]
+                    existing = conn.execute(
+                        "SELECT pinned FROM memory_core_profile WHERE profile_key = ?",
+                        (pkey,),
+                    ).fetchone()
+                    if existing is not None and int(existing["pinned"]) == 1:
+                        skipped_pinned_keys.append(pkey)
+                        results.append(
+                            {
+                                "item_id": pkey,
+                                "id": pkey,
+                                "profile_key": pkey,
+                                "topic_slug": entry["topic_slug"],
+                                "category": "habit",
+                                "pinned": True,
+                                "skipped_pinned": True,
+                            }
+                        )
+                        continue
+
+                    created = existing is None
+                    conn.execute(
+                        "INSERT INTO memory_core_profile "
+                        "(profile_key, category, display_label, value_text, confidence, pinned, "
+                        " source_turn_range, valid_from, updated_at, last_run_id) "
+                        "VALUES (?, 'habit', ?, ?, ?, 0, 'habit_obs', ?, ?, NULL) "
+                        "ON CONFLICT(profile_key) DO UPDATE SET "
+                        "category = 'habit', display_label = excluded.display_label, "
+                        "value_text = excluded.value_text, confidence = excluded.confidence, "
+                        "pinned = 0, source_turn_range = 'habit_obs', "
+                        "valid_from = excluded.valid_from, updated_at = excluded.updated_at "
+                        "WHERE memory_core_profile.pinned = 0",
+                        (
+                            pkey,
+                            entry["display_label"],
+                            entry["value_text"],
+                            float(entry["confidence"]),
+                            entry["valid_from"],
+                            eff_now,
+                        ),
+                    )
+                    upserted_count += 1
+                    results.append(
+                        {
+                            "item_id": pkey,
+                            "id": pkey,
+                            "profile_key": pkey,
+                            "topic_slug": entry["topic_slug"],
+                            "category": "habit",
+                            "display_label": entry["display_label"],
+                            "value_text": entry["value_text"],
+                            "confidence": float(entry["confidence"]),
+                            "pinned": False,
+                            "created": created,
+                            "skipped_pinned": False,
+                            "source_turn_range": "habit_obs",
+                            "valid_from": entry["valid_from"],
+                            "updated_at": eff_now,
+                        }
+                    )
+
+                if upserted_count > 0:
+                    conn.execute(
+                        "UPDATE memory_consolidation_state "
+                        "SET memory_epoch = memory_epoch + 1, updated_at = ? WHERE singleton_id = 1",
+                        (eff_now,),
+                    )
+            self._rebuild_snapshot_locked()
+
+        first_key = validated_entries[0]["profile_key"]
+        is_all_skipped = len(skipped_pinned_keys) == len(validated_entries)
+        return 200, {
+            "ok": True,
+            "upserted": upserted_count,
+            "upserted_count": upserted_count,
+            "skipped_pinned_count": len(skipped_pinned_keys),
+            "skipped_pinned": bool(skipped_pinned_keys) if len(validated_entries) == 1 else is_all_skipped,
+            "skipped_pinned_keys": skipped_pinned_keys,
+            "item_id": first_key,
+            "id": first_key,
+            "items": results,
+            "memory_epoch": self.get_memory_epoch(),
+            "ltm": self.get_public_ltm_payload(store=eff_store, now_ts=now_ts, tz=tz),
+        }
+
+    def resolve_open_loop(
+        self,
+        loop_id: str,
+        status: str = "completed",
+        *,
+        resolution_note: str = "",
+        store: Any = None,
+        now_ts: float | None = None,
+        tz: datetime.tzinfo | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Transition an open loop to completed/expired/cancelled and bump memory_epoch."""
+        norm_id = str(loop_id or "").strip()
+        if not norm_id or _has_newline(loop_id):
+            return 400, {
+                "ok": False,
+                "error_code": "INVALID_REQUEST",
+                "detail": "Valid single-line loop_id required",
+            }
+        norm_status = str(status or "completed").strip().lower()
+        if norm_status not in VALID_LOOP_CLOSURE_STATUS:
+            return 400, {
+                "ok": False,
+                "error_code": "INVALID_REQUEST",
+                "detail": f"Invalid loop closure status: {status!r}",
+            }
+        raw_note = "" if resolution_note is None else str(resolution_note)
+        if contains_secret_pattern(norm_id) or contains_secret_pattern(raw_note):
+            return 400, {
+                "ok": False,
+                "error_code": "SECRET_REJECTED",
+                "detail": "Secret pattern rejected",
+            }
+        clean_note = sanitize_memory_text(raw_note)[:100]
+        if _is_canon_persona_poison(clean_note):
+            return 400, {
+                "ok": False,
+                "error_code": "INVALID_MEMORY_KEY",
+                "detail": "Protected canon persona content",
+            }
+
+        eff_store = store if store is not None else self._store
+        eff_now = self._effective_now(now_ts)
+
+        with self._db_lock:
+            if self._closed:
+                return 503, {
+                    "ok": False,
+                    "error_code": "CONSOLIDATOR_CLOSED",
+                    "detail": "Long-term memory consolidator is closed",
+                }
+            conn = self._ensure_conn_locked()
+            with self._tx(conn):
+                existing = conn.execute(
+                    "SELECT loop_id, status FROM memory_open_loops WHERE loop_id = ?",
+                    (norm_id,),
+                ).fetchone()
+                if existing is None:
+                    return 404, {
+                        "ok": False,
+                        "error_code": "NOT_FOUND",
+                        "detail": f"Open loop not found: {norm_id}",
+                    }
+                if clean_note:
+                    conn.execute(
+                        "UPDATE memory_open_loops "
+                        "SET status = ?, resolution_note = ?, updated_at = ? "
+                        "WHERE loop_id = ?",
+                        (norm_status, clean_note, eff_now, norm_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE memory_open_loops "
+                        "SET status = ?, updated_at = ? "
+                        "WHERE loop_id = ?",
+                        (norm_status, eff_now, norm_id),
+                    )
+                conn.execute(
+                    "UPDATE memory_consolidation_state "
+                    "SET memory_epoch = memory_epoch + 1, updated_at = ? WHERE singleton_id = 1",
+                    (eff_now,),
+                )
+            self._rebuild_snapshot_locked()
+
+        return 200, {
+            "ok": True,
+            "tier": "loop",
+            "loop_id": norm_id,
+            "item_id": norm_id,
+            "id": norm_id,
+            "status": norm_status,
+            "memory_epoch": self.get_memory_epoch(),
+            "ltm": self.get_public_ltm_payload(store=eff_store, now_ts=now_ts, tz=tz),
+        }
+
     def set_item_pinned(
         self,
         tier: str,
@@ -5566,4 +5908,5 @@ __all__ = [
     "score_episodic_candidate",
     "validate_and_guard_l2_diff",
     "validate_and_prepare_manual_item",
+    "validate_habit_hint_entry",
 ]

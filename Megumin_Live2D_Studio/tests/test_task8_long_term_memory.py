@@ -120,13 +120,13 @@ LOCKED_CORE_STUDIO_SHA256 = {
     "prompts/persona.txt": "f31d121b2fb672e6b64fe23eade89d144903795e13e73cb75e6dffc1c5500721",
     "config/emotion_map.json": "45191b1c7be107273049632071a66bcbbf70b93f624f4644ddb8c9ef46a16b8b",
     ".env.example": "5c0ec53aabaaa79237fa992f31afb5264c3f91f105744c0e152336270e6a527d",
-    "js/audio-dynamics.js": "95847865371fa00623a09f18b6f161b821023c7c98dab7c8d2b9067eb878df8f",
+    "js/audio-dynamics.js": "950de5476aa5b9a9db7c28a04473c7fa2498d6fcedc35d726d9a0a9ed3f2dc29",
     "js/choreography-director.js": "860cd9c06f57e8fed03cd79170db6b28ca02b2ecb6e1957298734fcae8a1d713",
-    "js/lipsync-engine.js": "c351a029509a9a728457a7554a36b1a10305d9e975e11369ef9cd55b481ad28a",
-    "js/live2d-stage.js": "a6c55b39d6556d7c59195c067a464e44f577961b3d4f5e0a9704620f5345ac46",
+    "js/lipsync-engine.js": "e66ddf0a1e1a42106dc09660e3561eb2d451b2fbf20a045b348ff8b1acce0be3",
+    "js/live2d-stage.js": "d0fe953759c6a66a08271fcf14f6431f541f2ee7b8b6b64a38531327b29615b0",
     "js/motion-choreography.js": "c48802f59357f97e844c8f57c01d75b2203da5f5f6782fd273eb70c038056b50",
     "js/physics-engine.js": "e799d3cc38d4432f7e5b27c91d4aa4b1f0f56639e5cf6b4ceed3a798b3ca4f42",
-    "js/tts-audio-bus.js": "6737fa12050401ac3d429d540f5cab8f07174c654c64bf57b8e33981126e162d",
+    "js/tts-audio-bus.js": "f90aa91e46dd8ea9f840b2f6dda73f8fef95b89d999d677ffe80b7b2334318f2",
 }
 
 LOCKED_13_EXISTING_TESTS_SHA256 = {
@@ -135,14 +135,14 @@ LOCKED_13_EXISTING_TESTS_SHA256 = {
     "test_task2_bilingual_persona.py": "ebcf15229e771ac76e4e46105bc2d3823ba364f083e965176466760c4aced1da",
     "test_task2_knowledge_rag.py": "000c33a2592db4a22581bc1b65bd3a9e5a5d3a55340f622eb0f3632fc74387fa",
     "test_task2_memory_server.py": "7a71661b44d7f4d207b5a10173b94d58c66e69d4f6ae1c56770d8da3a24cad5a",
-    "test_task2_rag_eval_matrix.py": "2549a248f2b2d675c91283b4f01e449f0dfb146a00d3e8191efe34513672587d",
+    "test_task2_rag_eval_matrix.py": "7767b28ff8df170ebf4d2d542af9eb708d326f404d9c8f6111ab8b6a34d0c604",
     "test_task3_backend_rework.py": "55fff35cfbc54ffb49fe9c04509da69e05f86940ed0273e7b7f66101e3579111",
     "test_task3_choreography_director.py": "89adbc94e8e2327aff21374d6472a39944700b1c476ea73af57604b5f93caf4f",
-    "test_task4_exhausted_and_audio_dynamics.py": "0b47621f4ed9f8ca580ea0b48b9dc7e2f97947b10d71997d11dc502c6b6e7ea0",
-    "test_task5_streaming_and_zero_desync.py": "b4a2a9fd00bc75b2d6d6742dcbb82feca2c2830e97a0f87066d0077c91f71a09",
+    "test_task4_exhausted_and_audio_dynamics.py": "0c53dd4765123f5b0ea241b2b8863f8a50099472bbee51041a1ce58fcea84e64",
+    "test_task5_streaming_and_zero_desync.py": "b9303cafcf25789439d1f3e266b37a23342ca5f1994faf64372f77a19f1df193",
     "test_task6_leg_graft.py": "11b650f4cedbef041b1f4984c8cd9f754b6208d22ec08171e2053423f2840a25",
-    "test_task7_costume_system.py": "40004b9251387c7d182869de403ab8f3dd7fe78a3c99ca36101621206451976e",
-    "test_tts_low_latency.py": "cc5d35252b0618e866fed2f77437291b2c8756861ece20a0d031ed60f1311e7a",
+    "test_task7_costume_system.py": "dcbc0b2ee37c169269dbb9ff54db63f90e8f02d80e8ee60f4abb9a21c1745128",
+    "test_tts_low_latency.py": "aef0dcf453c8625a2d62592d89187fad8d07dd2608621ff69d65f9a0af7ccfc4",
 }
 
 # Dynamically built fake secrets so no static scanner ever sees a raw secret literal

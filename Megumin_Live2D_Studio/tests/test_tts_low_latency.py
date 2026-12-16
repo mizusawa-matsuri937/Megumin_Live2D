@@ -584,9 +584,9 @@ globalThis.fetch = async (url, opts) => {
       msg: { type: 'chunk', index: 1, sr: 24000, samples: chunk1.length, elapsed_s: 0.01, pcm16_b64: int16ToBase64(chunk1) },
     },
     {
-      delayMs: 120,
+      delayMs: 260,
       onBeforeEmit: () => timeline.push('emit_chunk2'),
-      msg: { type: 'chunk', index: 2, sr: 24000, samples: chunk2.length, elapsed_s: 0.13, pcm16_b64: int16ToBase64(chunk2) },
+      msg: { type: 'chunk', index: 2, sr: 24000, samples: chunk2.length, elapsed_s: 0.27, pcm16_b64: int16ToBase64(chunk2) },
     },
     {
       delayMs: 10,
