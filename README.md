@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="doc/assets/megumin.svg" width="100%" alt="Megumin Live2D">
+  <img src="https://cdn.jsdelivr.net/gh/mizusawa-matsuri937/Megumin_Live2D@62a8ffb4010afb59d7a21e6dadd97913e04eae71/doc/assets/megumin.svg" alt="Megumin Live2D">
 </p>
 
 <p align="center">
