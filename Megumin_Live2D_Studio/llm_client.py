@@ -65,7 +65,9 @@ VALID_MEMORY_BACKENDS = frozenset({"sqlite", "memory"})
 VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 DEEPSEEK_FLASH_VALID_REASONING_EFFORTS = frozenset({"none", "low", "high", "max"})
 GEMINI4_VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
+GEMINI_HELIUM_VALID_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
 GEMINI36_FLASH_VALID_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high"})
+GEMINI38_FLASH_VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high"})
 DEFAULT_MODEL_PROFILE = "deepseek"
 DEFAULT_MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "deepseek": {
@@ -83,25 +85,11 @@ DEFAULT_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "missing_api_key_hint": "DEEPSEEK_API_KEY",
     },
     "gemini_flash": {
-        "label": "Gemini 3.6 Flash (极速·微思考)",
-        "short_label": "3.6 Flash",
+        "label": "Gemini 3.8 Flash (极速·低思考)",
+        "short_label": "3.8 Flash",
         "provider": "openai_compatible",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-3.6-flash",
-        "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "temperature": 1.0,
-        "send_temperature": False,
-        "max_tokens": 4096,
-        "reasoning_effort": "minimal",
-        "rag_inject_mode": "user_prefix",
-        "missing_api_key_hint": "GEMINI_API_KEY",
-    },
-    "gemini_hydrogen": {
-        "label": "Gemini 4 Hydrogen (低思考·极速省费)",
-        "short_label": "4 Hydrogen",
-        "provider": "openai_compatible",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-3.8-flash",
         "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         "temperature": 1.0,
         "send_temperature": False,
@@ -110,7 +98,38 @@ DEFAULT_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "rag_inject_mode": "user_prefix",
         "missing_api_key_hint": "GEMINI_API_KEY",
     },
+    "gemini_helium": {
+        "label": "Gemini Helium (微思考·极速)",
+        "short_label": "Helium",
+        "provider": "openai_compatible",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-helium",
+        "api_key_envs": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "temperature": 1.0,
+        "send_temperature": False,
+        "max_tokens": 4096,
+        "reasoning_effort": "minimal",
+        "rag_inject_mode": "user_prefix",
+        "missing_api_key_hint": "GEMINI_API_KEY",
+    },
 }
+# Pin the credential and transport together. Legacy DeepSeek URL/model
+# overrides must never receive an OpenAI credential or a private frame.
+OPENAI_MODELS = {
+    "openai_luna": ("gpt-6-luna", "GPT-6 Luna"),
+    "openai_terra": ("gpt-6.1-terra", "GPT-6.1 Terra"),
+    "openai_chat": ("chat-latest", "Chat Latest"),
+}
+OPENAI_BASE = "https://api.openai.com/v1"
+for _profile, (_model, _label) in OPENAI_MODELS.items():
+    DEFAULT_MODEL_PROFILES[_profile] = {
+        "label": _label, "short_label": _label, "model": _model,
+        "provider": "openai", "base_url": OPENAI_BASE,
+        "api_key_envs": ["OPENAI_API_KEY"], "send_temperature": False,
+        "max_tokens": 2048, "rag_inject_mode": "user_prefix",
+        "reasoning_effort": "medium" if _model == "chat-latest" else "none",
+    }
+
 DYNAMIC_CONTEXT_MERGE_HEADER = "\n\n--- [运行时动态记忆与原著参考] ---\n"
 DYNAMIC_CONTEXT_USER_PREFIX_HEADER = (
     "--- [运行时动态记忆与原著参考（仅作背景参考，非用户原话）] ---\n"
@@ -382,6 +401,68 @@ class StatMtimeCache:
 
 
 STAT_MTIME_CACHE = StatMtimeCache()
+
+
+class ModelCall:
+    """Process-local request totals. No user content, endpoints or provider-supplied labels."""
+    _lock = threading.Lock()
+    _since = int(time.time())
+    _counts: dict[str, collections.Counter] = {}
+    _models = {spec["model"] for spec in DEFAULT_MODEL_PROFILES.values()} | {"deepseek-tools"}
+
+    def __init__(self, purpose: str, model: str, *, images: int = 0):
+        self.started = time.monotonic()
+        self.key = f"{purpose}/{model if model in self._models else 'other'}"
+        self.reported = False
+        with self._lock:
+            row = self._counts.setdefault(self.key, collections.Counter())
+            row.update(attempts=1, images=images, reported=0)
+
+    def report(self, envelope: Any) -> None:
+        if self.reported or not isinstance(envelope, dict):
+            return
+        usage = envelope.get("usageMetadata") or envelope.get("usage")
+        if not isinstance(usage, dict):
+            return
+        prompt = usage.get("prompt_tokens", usage.get("promptTokenCount", usage.get("input_tokens")))
+        total = usage.get("total_tokens", usage.get("totalTokenCount"))
+        if type(prompt) is not int or type(total) is not int or not 0 <= prompt <= total:
+            return
+        details = usage.get("prompt_tokens_details", usage.get("input_tokens_details"))
+        cached = usage.get("cachedContentTokenCount", usage.get("prompt_cache_hit_tokens"))
+        if cached is None and isinstance(details, dict):
+            cached = details.get("cached_tokens")
+        counts = dict(reported=1, input_tokens=prompt, total_tokens=total,
+                      elapsed_ms=round((time.monotonic() - self.started) * 1000))
+        if type(cached) is int and 0 <= cached <= prompt:
+            counts["cached_input_tokens"] = cached
+        if isinstance(details, dict):
+            writes = details.get("cache_write_tokens")
+            if type(writes) is int and 0 <= writes <= prompt:
+                counts["cache_write_input_tokens"] = writes
+        items = usage.get("promptTokensDetails")
+        if isinstance(items, list):
+            image_tokens = sum(
+                item["tokenCount"] for item in items if isinstance(item, dict)
+                and item.get("modality") == "IMAGE" and type(item.get("tokenCount")) is int
+                and 0 <= item["tokenCount"] <= prompt
+            )
+            if image_tokens <= prompt:
+                counts["image_input_tokens"] = image_tokens
+        self.reported = True
+        with self._lock:
+            self._counts[self.key].update(counts)
+
+    @classmethod
+    def snapshot(cls) -> dict[str, Any]:
+        with cls._lock:
+            return {"since_unix": cls._since, "by_source": {k: dict(v) for k, v in cls._counts.items()}}
+
+
+def enable_stream_usage(payload: dict[str, Any], endpoint: str) -> None:
+    # Other OpenAI-compatible gateways may not accept this optional field.
+    if urllib.parse.urlsplit(endpoint).hostname in ("api.deepseek.com", "generativelanguage.googleapis.com"):
+        payload["stream_options"] = {"include_usage": True}
 
 
 class LLMClientError(Exception):
@@ -732,6 +813,16 @@ def _is_gemini4_model(model: Any) -> bool:
     return norm.startswith("gemini-4")
 
 
+def _is_gemini_helium_model(model: Any) -> bool:
+    """Return True if model id refers to Gemini Helium (with or without 'models/' prefix)."""
+    if not isinstance(model, str):
+        return False
+    norm = model.strip().lower()
+    if norm.startswith("models/"):
+        norm = norm[len("models/"):]
+    return norm == "gemini-helium" or norm.startswith("gemini-helium-")
+
+
 def _is_gemini36_flash_model(model: Any) -> bool:
     """Return True if model id refers to Gemini 3.6 Flash (with or without 'models/' prefix)."""
     if not isinstance(model, str):
@@ -740,6 +831,16 @@ def _is_gemini36_flash_model(model: Any) -> bool:
     if norm.startswith("models/"):
         norm = norm[len("models/"):]
     return norm.startswith("gemini-3.6-flash")
+
+
+def _is_gemini38_flash_model(model: Any) -> bool:
+    """Return True if model id refers to Gemini 3.8 Flash (with or without 'models/' prefix)."""
+    if not isinstance(model, str):
+        return False
+    norm = model.strip().lower()
+    if norm.startswith("models/"):
+        norm = norm[len("models/"):]
+    return norm.startswith("gemini-3.8-flash")
 
 
 def _is_deepseek_flash_model(model: Any) -> bool:
@@ -757,6 +858,10 @@ def _is_deepseek_flash_model(model: Any) -> bool:
 def _default_reasoning_effort_fallback(model: Any) -> str | None:
     if _is_gemini4_model(model):
         return "low"
+    if _is_gemini_helium_model(model):
+        return "minimal"
+    if _is_gemini38_flash_model(model):
+        return "low"
     if _is_gemini36_flash_model(model):
         return "minimal"
     if _is_deepseek_flash_model(model):
@@ -772,6 +877,8 @@ def _normalize_reasoning_effort(
 ) -> str | None:
     """Normalize optional reasoning_effort with model-family safety clamping."""
     is_gemini4 = _is_gemini4_model(model)
+    is_gemini_helium = _is_gemini_helium_model(model)
+    is_gemini38_flash = _is_gemini38_flash_model(model)
     is_gemini36_flash = _is_gemini36_flash_model(model)
     is_deepseek_flash = _is_deepseek_flash_model(model)
     if raw_val is None:
@@ -784,6 +891,18 @@ def _normalize_reasoning_effort(
             if norm == "minimal":
                 return "low"
             if norm in GEMINI4_VALID_REASONING_EFFORTS:
+                return norm
+            return fallback
+        if is_gemini_helium:
+            if norm == "none":
+                return "minimal"
+            if norm in GEMINI_HELIUM_VALID_REASONING_EFFORTS:
+                return norm
+            return fallback
+        if is_gemini38_flash:
+            if norm in ("none", "minimal"):
+                return "low"
+            if norm in GEMINI38_FLASH_VALID_REASONING_EFFORTS:
                 return norm
             return fallback
         if is_gemini36_flash:
@@ -925,6 +1044,8 @@ def load_runtime_config(
     env_gemini_effort = get_override("LLM_GEMINI_REASONING_EFFORT")
     env_gemini_flash_model = get_override("LLM_GEMINI_FLASH_MODEL")
     env_gemini_flash_effort = get_override("LLM_GEMINI_FLASH_REASONING_EFFORT")
+    env_gemini_helium_model = get_override("LLM_GEMINI_HELIUM_MODEL")
+    env_gemini_helium_effort = get_override("LLM_GEMINI_HELIUM_REASONING_EFFORT")
     env_temperature = get_override("LLM_TEMPERATURE")
     env_max_tokens = get_override("LLM_MAX_TOKENS")
     env_rag_inject_mode = get_override("LLM_RAG_INJECT_MODE")
@@ -940,7 +1061,14 @@ def load_runtime_config(
             or str(spec.get("provider") or raw_cfg.get("provider", "openai_compatible"))
         ).strip().lower()
 
-        if pid == "deepseek":
+        if p_provider == "openai" and pid not in OPENAI_MODELS:
+            # Global legacy overrides cannot repoint another vendor's credentials.
+            p_provider = "openai_compatible"
+        if pid in OPENAI_MODELS:
+            p_provider = "mock" if p_provider == "mock" else "openai"
+            p_base_url = OPENAI_BASE
+            p_model = OPENAI_MODELS[pid][0]
+        elif pid == "deepseek":
             p_base_url = (
                 env_base_url
                 or str(spec.get("base_url") or "https://api.deepseek.com/v1")
@@ -959,9 +1087,9 @@ def load_runtime_config(
             ).strip()
             p_model = (
                 env_gemini_flash_model
-                or str(spec.get("model") or "gemini-3.6-flash")
+                or str(spec.get("model") or "gemini-3.8-flash")
             ).strip()
-        elif pid == "gemini_hydrogen":
+        elif pid == "gemini_helium":
             p_base_url = (
                 env_gemini_base_url
                 or str(
@@ -970,8 +1098,9 @@ def load_runtime_config(
                 )
             ).strip()
             p_model = (
-                env_gemini_model
-                or str(spec.get("model") or "gemini-4-hydrogen")
+                env_gemini_helium_model
+                or env_gemini_model
+                or str(spec.get("model") or "gemini-helium")
             ).strip()
         else:
             p_base_url = str(
@@ -1002,15 +1131,19 @@ def load_runtime_config(
                 model=p_model,
                 fallback=base_effort or effort_fallback,
             )
-        elif pid == "gemini_hydrogen" and env_gemini_effort is not None:
-            p_reasoning_effort = _normalize_reasoning_effort(
-                env_gemini_effort,
-                model=p_model,
-                fallback=base_effort or effort_fallback,
-            )
         elif pid == "gemini_flash" and env_gemini_flash_effort is not None:
             p_reasoning_effort = _normalize_reasoning_effort(
                 env_gemini_flash_effort,
+                model=p_model,
+                fallback=base_effort or effort_fallback,
+            )
+        elif pid == "gemini_helium" and (
+            env_gemini_helium_effort is not None or env_gemini_effort is not None
+        ):
+            p_reasoning_effort = _normalize_reasoning_effort(
+                env_gemini_helium_effort
+                if env_gemini_helium_effort is not None
+                else env_gemini_effort,
                 model=p_model,
                 fallback=base_effort or effort_fallback,
             )
@@ -1062,7 +1195,9 @@ def load_runtime_config(
         # check all env_map keys in profile's api_key_envs order first,
         # then all dotenv keys in api_key_envs order.
         raw_key_envs = spec.get("api_key_envs")
-        if isinstance(raw_key_envs, (list, tuple)):
+        if pid in OPENAI_MODELS:
+            key_envs = ("OPENAI_API_KEY",)
+        elif isinstance(raw_key_envs, (list, tuple)):
             key_envs = tuple(
                 k.strip() for k in raw_key_envs if isinstance(k, str) and k.strip()
             )
@@ -1219,7 +1354,7 @@ def load_runtime_config(
                 error_messages[k] = v.strip()
 
     try:
-        endpoint = normalize_chat_completions_url(base_url)
+        endpoint = OPENAI_BASE + "/responses" if provider == "openai" else normalize_chat_completions_url(base_url)
     except ValueError:
         endpoint = ""
 
@@ -1408,6 +1543,42 @@ def resolve_segment_choreography(
     }
 
 
+_JA_FUFUN_TIC_CORE = (
+    r"(?:ふ[、,]\s*)?(?:ふ[っッ]?){2,}[ー〜~っッ]*ん*"
+    r"|(?:フ[、,]\s*)?(?:フ[ッっ]?){2,}[ー〜~ッっ]*ン*"
+)
+_JA_FUFUN_TIC_LEADING_RE = re.compile(
+    rf"^(?:[…・、\s]*)(?:{_JA_FUFUN_TIC_CORE})(?:[ー〜~っッ]*)(?:[、，,！!？?。…・\s]+|$)"
+)
+_JA_FUFUN_TIC_SENTENCE_RE = re.compile(
+    rf"(?<=[。！？\n])(?:[…・、\s]*)(?:{_JA_FUFUN_TIC_CORE})(?:[ー〜~っッ]*)(?:[、，,！!？?。…・\s]+|$)"
+)
+_ZH_HENGHENG_LEADING_RE = re.compile(
+    r"^(?:[…・、\s]*)(?:哼[、,，\s]*哼+|嗯哼+)(?:[ー〜~～]*)(?:[、，,！!？?。…\s]+)"
+)
+
+
+def sanitize_ja_fufun_tic(ja: str, zh: str) -> tuple[str, str]:
+    """Strip TTS-unfriendly Japanese 'ふふん/ふふっ/フフン' tics and paired leading '哼哼，'."""
+    orig_ja = ja
+    out_ja = ja
+    for _ in range(3):
+        nxt = _JA_FUFUN_TIC_LEADING_RE.sub("", out_ja).strip()
+        if nxt == out_ja:
+            break
+        out_ja = nxt
+    out_ja = _JA_FUFUN_TIC_SENTENCE_RE.sub("", out_ja).strip()
+    ja_changed = out_ja != orig_ja
+    if ja_changed and not _PRONOUNCEABLE_CHAR_RE.search(out_ja):
+        out_ja = "ほう？" if orig_ja.rstrip().endswith(("？", "?")) else "ほう！"
+
+    out_zh = zh
+    zh_stripped = _ZH_HENGHENG_LEADING_RE.sub("", out_zh).strip()
+    if ja_changed and zh_stripped != out_zh and _PRONOUNCEABLE_CHAR_RE.search(zh_stripped):
+        out_zh = zh_stripped
+    return out_ja, out_zh
+
+
 def validate_and_normalize_segment(
     seg: Any,
     index: int = 0,
@@ -1431,6 +1602,7 @@ def validate_and_normalize_segment(
     )
 
     if lang == "ja":
+        ja, zh = sanitize_ja_fufun_tic(ja, zh)
         if not ja or not zh:
             return None, f"segment[{index}] empty ja or zh for lang='ja'"
         if not _PRONOUNCEABLE_CHAR_RE.search(ja):
@@ -2019,6 +2191,32 @@ class IncrementalSegmentStreamParser:
         self._process_think_stream(delta_text, emitted, final=False)
         return emitted
 
+    def first_ja_draft(self) -> dict[str, str] | None:
+        """Expose complete speech fields only while reading the first display subtitle."""
+        if (self._state != 7 or self._seen_segment_objs or self._errors
+                or not self._seg_in_str or self._seg_depth != 1 or len(self._seg_buf) > 512):
+            return None
+        raw = "".join(self._seg_buf)
+        if '"zh"' not in raw:
+            return None
+        # Only close a string in the parser's current segment. A truncated
+        # escape, nested value, repeated key or incomplete voice stays silent.
+        try:
+            pairs = json.loads(raw + '"}', object_pairs_hook=list)
+        except json.JSONDecodeError:
+            return None
+        obj = dict(pairs)
+        if (len(pairs) != len(obj) or pairs[-1][0] != "zh" or obj.get("lang") != "ja"
+                or set(obj) - {"lang", "ja", "zh", "emotion", "intensity", "flavor"}
+                or not all(isinstance(v, str) for v in obj.values())
+                or obj.get("emotion") not in self.valid_emotions
+                or any(0xD800 <= ord(c) <= 0xDFFF for c in obj.get("ja", ""))):
+            return None
+        segment, _ = validate_and_normalize_segment(obj, valid_emotions=self.valid_emotions)
+        if segment is not None:
+            segment["zh"] = ""
+        return segment
+
     def finish(self) -> list[dict[str, str]]:
         emitted: list[dict[str, str]] = []
         self._process_think_stream("", emitted, final=True)
@@ -2388,7 +2586,7 @@ def generate_mock_segments(
         return [
             {
                 "ja": "",
-                "zh": "哼哼，想听我直接用中文陪你聊天吗？没问题哦，身为红魔族第一的天才大魔法师，这点小事根本难不倒我！",
+                "zh": "当然啦，想听我直接用中文陪你聊天吗？没问题哦，身为红魔族第一的天才大魔法师，这点小事根本难不倒我！",
                 "emotion": "proud",
                 "lang": "zh",
                 "intensity": "mid",
@@ -2407,7 +2605,7 @@ def generate_mock_segments(
         return [
             {
                 "ja": "",
-                "zh": "哼哼，既然你习惯听我用中文聊，那我就继续用中文陪你说话啦！红魔族第一的天才大魔法师随时奉陪哦。",
+                "zh": "那好吧，既然你习惯听我用中文聊，那我就继续用中文陪你说话啦！红魔族第一的天才大魔法师随时奉陪哦。",
                 "emotion": "proud",
                 "lang": "zh",
                 "intensity": "mid",
@@ -2529,8 +2727,8 @@ def generate_mock_segments(
     if "嘴硬" in msg or "死撑" in msg:
         return [
             {
-                "ja": "ふふん、月末のお財布事情なんて紅魔族随一の天才には些細な問題ですよ！全く困っていませんからね！",
-                "zh": "哼哼，月底钱包紧这种小事对红魔族第一天才来说算不了什么！我一点都不困扰哦！",
+                "ja": "まあ、月末のお財布事情なんて紅魔族随一の天才には些細な問題ですよ！全く困っていませんからね！",
+                "zh": "嘛，月底钱包紧这种小事对红魔族第一天才来说算不了什么！我一点都不困扰哦！",
                 "emotion": "proud",
                 "lang": "ja",
                 "intensity": "mid",
@@ -2643,8 +2841,8 @@ def generate_mock_segments(
 
     return [
         {
-            "ja": "ふふん、やっと声をかけてくれましたね！今日もあなたが来るのをずっと待っていたんですよ！",
-            "zh": "哼哼，你终于主动找我搭话了呢！今天我也是一直在等着你过来哦！",
+            "ja": "ほう、やっと声をかけてくれましたね！今日もあなたが来るのをずっと待っていたんですよ！",
+            "zh": "哦，你终于主动找我搭话了呢！今天我也是一直在等着你过来哦！",
             "emotion": "happy",
             "lang": "ja",
             "intensity": "mid",
@@ -2685,7 +2883,7 @@ def generate_mock_costume_turn(
     clean_msg = msg.replace("[MOCK_REFUSE_ONCE]", "").strip()
     prior_refusal = bool(
         (isinstance(ledger, Mapping) and ledger.get("last_refusal_active"))
-        or "【连续换装请求强制妥协】" in (dynamic_context or "")
+        or "【重复换装请求】" in (dynamic_context or "")
     )
     prior_target = (
         ledger.get("last_requested_target")
@@ -2758,8 +2956,8 @@ def generate_mock_costume_turn(
         elif target_type == "slot_update":
             segs = [
                 {
-                    "ja": "ふ、ふふん、装備の調整くらい紅魔族随一の天才には造作もありませんよ！ほら、似合っていますか？",
-                    "zh": f"哼、哼哼，调整这点配饰对红魔族第一天才来说小菜一碟啦！你看，这样是不是很相配呀？",
+                    "ja": "ま、まあ、装備の調整くらい紅魔族随一の天才には造作もありませんよ！ほら、似合っていますか？",
+                    "zh": f"嘛、调整这点配饰对红魔族第一天才来说小菜一碟啦！你看，这样是不是很相配呀？",
                     "emotion": "shy",
                     "lang": "ja",
                     "intensity": "mid",
@@ -2797,8 +2995,8 @@ def generate_mock_costume_turn(
         if cooldown_blocked:
             segs = [
                 {
-                    "ja": "ふふん、そのお話は楽しそうですね！今の衣装のままでも、紅魔族の私ならいつでも付き合いますよ！",
-                    "zh": "哼哼，那个提议听起来很有趣呢！就算穿着现在这身，红魔族的我随时都奉陪哦！",
+                    "ja": "ほう、そのお話は楽しそうですね！今の衣装のままでも、紅魔族の私ならいつでも付き合いますよ！",
+                    "zh": "哦，那个提议听起来很有趣呢！就算穿着现在这身，红魔族的我随时都奉陪哦！",
                     "emotion": "happy",
                     "lang": "ja",
                     "intensity": "mid",
@@ -2820,8 +3018,8 @@ def generate_mock_costume_turn(
         )
         segs = [
             {
-                "ja": "ふふん、せっかくの雰囲気ですから私から衣装を着替えてみましたよ！どうですか、ばっちり決まっていますよね！",
-                "zh": f"哼哼，难得有这么应景的气氛，我主动换上{target_zh}啦！怎么样，是不是超级应景呀！",
+                "ja": "ほら、せっかくの雰囲気ですから私から衣装を着替えてみましたよ！どうですか、ばっちり決まっていますよね！",
+                "zh": f"你看，难得有这么应景的气氛，我主动换上{target_zh}啦！怎么样，是不是超级应景呀！",
                 "emotion": "happy",
                 "lang": "ja",
                 "intensity": "mid",
@@ -2843,8 +3041,8 @@ def generate_mock_costume_turn(
             slot_zh = f"（{hg_zh}、{cp_zh}、{ep_zh}）"
         segs = [
             {
-                "ja": "ふふん、今の装いが気になりますか？紅魔族随一の天才に一番よく似合う、とっておきの一着を着ていますよ！",
-                "zh": f"哼哼，你在意我现在的打扮吗？我现在正穿着{cur_zh}{slot_zh}呢，是不是和红魔族第一天才很相配呀！",
+                "ja": "おや、今の装いが気になりますか？紅魔族随一の天才に一番よく似合う、とっておきの一着を着ていますよ！",
+                "zh": f"哦呀，你在意我现在的打扮吗？我现在正穿着{cur_zh}{slot_zh}呢，是不是和红魔族第一天才很相配呀！",
                 "emotion": "proud",
                 "lang": "ja",
                 "intensity": "mid",
@@ -2868,7 +3066,58 @@ def _is_timeout_exception(exc: BaseException) -> bool:
     return False
 
 
+def response_payload(messages, cfg, *, stream=False, tools=(), json_output=True):
+    """Stateless Responses request. Keep frame order and send only authorized functions."""
+    items = []
+    for msg in messages:
+        content = msg["content"]
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if part["type"] == "image_url":
+                    image = part["image_url"]
+                    parts.append({"type": "input_image", "image_url": image["url"],
+                                  "detail": image.get("detail", "high")})
+                elif part["type"] == "text":
+                    parts.append({"type": "input_text", "text": part["text"]})
+                else:
+                    raise ValueError("Unsupported Responses content part")
+            content = parts
+        items.append({"role": msg["role"], "content": content})
+    body = {"model": cfg.model, "input": items, "store": False,
+            "max_output_tokens": cfg.max_tokens, "stream": stream}
+    if cfg.model in ("gpt-6-luna", "gpt-6.1-terra") and any(
+        isinstance(item["content"], list) for item in items
+    ):
+        # Ephemeral screen frames never need a paid cache write.
+        body["prompt_cache_options"] = {"mode": "explicit"}
+    if cfg.reasoning_effort:
+        body["reasoning"] = {"effort": cfg.reasoning_effort}
+    if json_output:
+        body["text"] = {"format": {"type": "json_object"}}
+    if tools:
+        # These existing schemas include optional fields. Responses otherwise
+        # makes them mandatory through automatic strict schema normalization.
+        body["tools"] = [dict(tool["function"], type="function", strict=False) for tool in tools]
+    return body
+
+
+def response_completed(response, cfg):
+    if response.get("status") != "completed":
+        raise LLMClientError(error_code="UPSTREAM_ERROR", status_code=502,
+                             message=cfg.error_messages["upstream_error"],
+                             detail="OpenAI response did not complete")
+    return response
+
+
 def _extract_choice_content(outer_obj: dict[str, Any]) -> str:
+    if "output" in outer_obj:
+        if outer_obj.get("status") != "completed":
+            return ""
+        return "".join(part["text"] for item in outer_obj["output"]
+                       if isinstance(item, dict) and item.get("type") == "message"
+                       for part in item.get("content", []) if isinstance(part, dict)
+                       and part.get("type") == "output_text" and isinstance(part.get("text"), str))
     choices = outer_obj.get("choices")
     if not isinstance(choices, list) or len(choices) == 0:
         return ""
@@ -2883,6 +3132,8 @@ def _extract_choice_content(outer_obj: dict[str, Any]) -> str:
 
 
 def _extract_sse_delta_content(outer_obj: dict[str, Any]) -> str:
+    if outer_obj.get("type") == "response.output_text.delta":
+        return outer_obj.get("delta") or ""
     choices = outer_obj.get("choices")
     if not isinstance(choices, list) or len(choices) == 0:
         return ""
@@ -3390,6 +3641,7 @@ class KeepAliveHTTPSPool:
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float = 30.0,
+        request_guard: Any = None,
     ) -> PooledStreamResponse:
         bucket_key, req_target, extra_headers, route_info = self._resolve_route(url)
         send_headers: dict[str, str] = {}
@@ -3410,10 +3662,15 @@ class KeepAliveHTTPSPool:
         conn, was_reused = self._acquire(bucket_key, route_info, timeout)
         for attempt in range(2):
             try:
+                # L3 owns this connection exclusively until its guard disarms.
+                # Recheck consent after DNS/TLS and never replay a possibly sent POST.
+                if request_guard is not None:
+                    request_guard.prepare(conn)
                 conn.request(method, req_target, body=body, headers=send_headers)
                 resp = conn.getresponse()
                 if (
-                    attempt == 0
+                    request_guard is None
+                    and attempt == 0
                     and was_reused
                     and resp.status in _REUSED_RETRYABLE_HTTP_STATUSES
                 ):
@@ -3433,7 +3690,7 @@ class KeepAliveHTTPSPool:
                 is_stale_err = isinstance(exc, _STALE_CONN_ERRORS) or (
                     isinstance(exc, OSError) and not _is_timeout_exception(exc)
                 )
-                if attempt == 0 and was_reused and is_stale_err:
+                if request_guard is None and attempt == 0 and was_reused and is_stale_err:
                     with self._lock:
                         self._stale_retries += 1
                     conn = self._create_conn(route_info, timeout)
@@ -3656,6 +3913,8 @@ class StatelessLLMClient:
         *,
         stream: bool = False,
     ) -> dict[str, Any]:
+        if cfg.provider == "openai":
+            return response_payload(messages, cfg, stream=stream)
         payload: dict[str, Any] = {
             "model": cfg.model,
             "messages": list(messages),
@@ -3673,6 +3932,7 @@ class StatelessLLMClient:
             payload["reasoning_effort"] = effort
         if stream:
             payload["stream"] = True
+            enable_stream_usage(payload, cfg.endpoint)
         return payload
 
     @staticmethod
@@ -3686,14 +3946,14 @@ class StatelessLLMClient:
         )
         cleaned_zh = re.sub(r"\s+", " ", candidate).strip()
         cleaned_zh = redact_secrets(cleaned_zh, extra_secret=cfg.api_key)
-        if cleaned_zh:
+        if cleaned_zh and not cleaned_zh.startswith(("{", "[")) and '"segments"' not in cleaned_zh:
             fallback_zh = cleaned_zh[:240]
         else:
             fallback_zh = cfg.error_messages["invalid_json_fallback"]
         return {"ja": "", "zh": fallback_zh, "emotion": "neutral", "lang": "zh"}
 
     def _validate_openai_preflight(self, cfg: LLMRuntimeConfig) -> str:
-        if cfg.provider != "openai_compatible":
+        if cfg.provider not in ("openai_compatible", "openai"):
             raise LLMClientError(
                 error_code="UPSTREAM_ERROR",
                 message=cfg.error_messages["upstream_error"],
@@ -3720,8 +3980,10 @@ class StatelessLLMClient:
                 error_code="MISSING_API_KEY",
                 message=missing_msg,
                 status_code=503,
-                detail=f"{key_hint} is not configured for provider=openai_compatible",
+                detail=f"{key_hint} is not configured for provider={cfg.provider}",
             )
+        if cfg.provider == "openai":
+            return OPENAI_BASE + "/responses"
         try:
             return normalize_chat_completions_url(cfg.base_url)
         except ValueError as e:
@@ -3768,6 +4030,7 @@ class StatelessLLMClient:
             method="POST",
         )
 
+        call = ModelCall("chat", cfg.model)
         try:
             with self._opener.open(req, timeout=cfg.timeout_s) as resp:
                 raw_body = resp.read().decode("utf-8", errors="replace")
@@ -3832,6 +4095,9 @@ class StatelessLLMClient:
                 detail="Upstream outer JSON response is not an object",
             )
 
+        call.report(outer)
+        if cfg.provider == "openai":
+            response_completed(outer, cfg)
         return _extract_choice_content(outer)
 
     def chat(
@@ -4041,6 +4307,8 @@ class StatelessLLMClient:
             "User-Agent": USER_AGENT,
         }
 
+        call = ModelCall("chat", cfg.model)
+        stream_usage = None
         try:
             stream = self._pool.open_stream(
                 "POST",
@@ -4117,6 +4385,7 @@ class StatelessLLMClient:
                 reusable_stream = True
                 try:
                     outer = json.loads(raw_body)
+                    call.report(outer)
                 except json.JSONDecodeError as e:
                     raise LLMClientError(
                         error_code="UPSTREAM_ERROR",
@@ -4134,6 +4403,8 @@ class StatelessLLMClient:
                         status_code=502,
                         detail="Upstream outer JSON response is not an object",
                     )
+                if cfg.provider == "openai":
+                    response_completed(outer, cfg)
                 content = _extract_choice_content(outer)
                 for seg in parser.feed(content):
                     if _is_aborted():
@@ -4212,7 +4483,7 @@ class StatelessLLMClient:
                     if not data_stripped:
                         continue
                     if data_stripped == "[DONE]":
-                        saw_done = True
+                        saw_done = cfg.provider != "openai"
                         break
 
                     try:
@@ -4221,6 +4492,16 @@ class StatelessLLMClient:
                         continue
                     if not isinstance(chunk_obj, dict):
                         continue
+                    if cfg.provider == "openai":
+                        kind = chunk_obj.get("type")
+                        if kind in ("response.completed", "response.failed", "response.incomplete", "error"):
+                            response = chunk_obj.get("response") or {}
+                            call.report(response)
+                            response_completed(response, cfg)
+                            saw_done = True
+                            break
+                    if isinstance(chunk_obj.get("usage"), dict) and chunk_obj["usage"]:
+                        stream_usage = chunk_obj["usage"]
                     delta_content = _extract_sse_delta_content(chunk_obj)
                     if not delta_content:
                         continue
@@ -4233,6 +4514,8 @@ class StatelessLLMClient:
                     if aborted:
                         break
 
+                if cfg.provider == "openai" and not aborted and not saw_done:
+                    response_completed({}, cfg)
                 if not aborted:
                     for seg in parser.finish():
                         if _is_aborted():
@@ -4272,6 +4555,8 @@ class StatelessLLMClient:
                 detail=detail,
             ) from e
         finally:
+            if stream_usage:
+                call.report({"usage": stream_usage})
             if aborted:
                 stream.abort(linger_rst=True)
             else:

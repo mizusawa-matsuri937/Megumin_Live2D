@@ -47,10 +47,15 @@ const CLAUSE_TRAILING_PUNCT_RE = /[。！？!?…]/;
 const CLAUSE_CLOSING_QUOTE_RE = /[」』”）)]/;
 const SERVER_INTERRUPT_TIMEOUT_MS = 1500;
 const STREAM_SEGMENT_WAIT_TIMEOUT_MS = 45000;
+const PROACTIVE_STREAM_DONE_TIMEOUT_MS = 15000;
 const AUDIO_LEASE_RENEW_MARGIN_SEC = 12;
 const AUDIO_LEASE_DEFAULT_TTL_SEC = 45;
 const DYNAMIC_TTS_TEMP_MIN = 0.55;
 const DYNAMIC_TTS_TEMP_MAX = 0.72;
+const TTS_SEED_DEFAULT = 42;
+const TTS_SEED_MAX = 2147483646;
+const INTER_SEGMENT_PAUSE_MAX_MS = 480;
+const INTER_SEGMENT_PAUSE_CONTRAST_MS = 120;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/g;
 
 const JA_TTS_URL_RE = /https?:\/\/[^\s。！？!?、，「」『』（）()]+/gi;
@@ -310,8 +315,9 @@ export function sanitizeJapaneseTtsText(rawText) {
     .replace(/そのファイル(?:という|の)ファイル/g, 'そのファイル')
     .replace(/そのフォルダ(?:という|の)フォルダ/g, 'そのフォルダ')
     .replace(/(?:そのファイル[\s、,・]*){2,}/g, 'そのファイル');
-  // 6. Strip markdown formatting & raw path delimiters
-  out = out.replace(/[`*_~<>|\\]/g, '');
+  // 6. Strip markdown formatting & raw path delimiters (strip `~~` strikethrough first,
+  //    then convert remaining single ASCII `~` to full-width `～` to preserve soft trailing tone)
+  out = out.replace(/~{2,}/g, '').replace(/~/g, '～').replace(/[`*_<>|\\]/g, '');
   // 7. Convert remaining unambiguous Simplified-only Chinese characters into Japanese Kanji
   out = out.replace(SIMPLIFIED_TO_JA_KANJI_RE, (ch) => SIMPLIFIED_TO_JA_KANJI_MAP[ch] || ch);
   // 8. Clean redundant whitespace
@@ -709,8 +715,112 @@ export function resolveDynamicTtsSampling(
   };
 }
 
+/**
+ * Resolve Qwen3-TTS `seed` for a segment payload.
+ * Preserves the exact finite integer `baseSeed` (default 42) when `ctx` is omitted/null,
+ * in `direct` mode, when `lockSeed === true`, or when `dynamicAudioEnabled` is falsy.
+ * Otherwise generates a fresh positive 31-bit integer in `[1, 2147483646]` using optional
+ * injectable `ctx.rng` (returning `[0, 1)`) or `Math.random()`.
+ */
+export function resolveTtsSeed(baseSeed = TTS_SEED_DEFAULT, ctx = null) {
+  const hasBase = baseSeed !== null && baseSeed !== undefined && baseSeed !== '';
+  const parsed = hasBase ? Number.parseInt(baseSeed, 10) : NaN;
+  const fallbackSeed = Number.isFinite(parsed) ? parsed : TTS_SEED_DEFAULT;
+  if (!ctx || typeof ctx !== 'object') {
+    return fallbackSeed;
+  }
+  const {
+    dynamicAudioEnabled = false,
+    mode = 'dialogue',
+    lockSeed = false,
+    rng = null,
+  } = ctx;
+  const safeMode = typeof mode === 'string' ? mode.trim().toLowerCase() : 'dialogue';
+  if (!dynamicAudioEnabled || safeMode === 'direct' || lockSeed === true) {
+    return fallbackSeed;
+  }
+  const rngFn = typeof rng === 'function' ? rng : Math.random;
+  let raw = Number(rngFn());
+  if (!Number.isFinite(raw)) {
+    raw = Math.random();
+  }
+  const clamped = raw <= 0 ? 0 : (raw >= 1 ? 1 - Number.EPSILON : raw);
+  const candidate = Math.floor(clamped * TTS_SEED_MAX) + 1;
+  if (candidate < 1) return 1;
+  if (candidate > TTS_SEED_MAX) return TTS_SEED_MAX;
+  return candidate;
+}
+
+function classifySegmentPauseProfile(seg) {
+  const emo = String(seg?.emotion || 'neutral').trim().toLowerCase();
+  const inten = String(seg?.intensity || 'mid').trim().toLowerCase();
+  const flv = String(seg?.flavor || 'default').trim().toLowerCase();
+  if (flv === 'exhausted') {
+    return { baseMs: 320, arousal: 'low' };
+  }
+  if (flv === 'gentle') {
+    return { baseMs: 240, arousal: 'low' };
+  }
+  if (flv === 'chant') {
+    return { baseMs: inten === 'high' ? 0 : 40, arousal: 'high' };
+  }
+  if (flv === 'fierce') {
+    return { baseMs: 40, arousal: 'high' };
+  }
+  if (emo === 'excited' || emo === 'surprised') {
+    return { baseMs: inten === 'high' ? 0 : 40, arousal: 'high' };
+  }
+  if (emo === 'angry') {
+    return { baseMs: 40, arousal: 'high' };
+  }
+  if (emo === 'sad' || emo === 'shy') {
+    return { baseMs: 240, arousal: 'low' };
+  }
+  return { baseMs: 130, arousal: 'mid' };
+}
+
+function mergeSegmentPauseContext(seg, plan = null) {
+  if (!seg || typeof seg !== 'object') return null;
+  if (!plan || typeof plan !== 'object') return seg;
+  return {
+    ...seg,
+    emotion: plan.emotion || seg.emotion,
+    intensity: plan.intensity || seg.intensity,
+    flavor: plan.flavor || seg.flavor,
+  };
+}
+
+/**
+ * Pure zero-DOM emotion-aware inter-segment silence pause helper (milliseconds).
+ * Returns `0` when either segment is missing, `dynamicAudioEnabled` is falsy, or `mode === 'direct'`.
+ * Combines prev/next tier base (`Math.max`) with a symmetric `+120ms` emotional-contrast bonus
+ * between high-arousal (`excited`/`angry`/`surprised`/`chant`/`fierce`) and low-arousal
+ * (`sad`/`shy`/`gentle`/`exhausted`) tiers, clamped to `[0, 480]`.
+ */
+export function resolveInterSegmentPauseMs(prevSeg, nextSeg, opts = {}) {
+  if (!prevSeg || !nextSeg) return 0;
+  const cfg = opts && typeof opts === 'object' ? opts : {};
+  if (!cfg.dynamicAudioEnabled) return 0;
+  const safeMode = String(cfg.mode || 'dialogue').trim().toLowerCase();
+  if (safeMode === 'direct') return 0;
+
+  const prev = classifySegmentPauseProfile(prevSeg);
+  const next = classifySegmentPauseProfile(nextSeg);
+  let pauseMs = Math.max(prev.baseMs, next.baseMs);
+  const isContrast =
+    (prev.arousal === 'high' && next.arousal === 'low') ||
+    (prev.arousal === 'low' && next.arousal === 'high');
+  if (isContrast) {
+    pauseMs += INTER_SEGMENT_PAUSE_CONTRAST_MS;
+  }
+  if (pauseMs < 0) return 0;
+  if (pauseMs > INTER_SEGMENT_PAUSE_MAX_MS) return INTER_SEGMENT_PAUSE_MAX_MS;
+  return pauseMs;
+}
+
 export function buildBilingualTtsPayload(baseOptions, speech, dynamicsCtx = null) {
   const base = baseOptions && typeof baseOptions === 'object' ? baseOptions : {};
+  const { lockSeed: baseLockSeed, rng: baseRng, ...restBase } = base;
   const hasStreamingInterval =
     base.streaming_interval !== null &&
     base.streaming_interval !== undefined &&
@@ -723,15 +833,23 @@ export function buildBilingualTtsPayload(baseOptions, speech, dynamicsCtx = null
   const rawTopP = hasTopP ? Number(base.top_p) : NaN;
   const baseTemp = Number.isFinite(rawTemp) ? rawTemp : 0.7;
   const baseTopP = Number.isFinite(rawTopP) ? rawTopP : 0.85;
-  const seed = Number.parseInt(base.seed, 10);
   const customMaxTokens = Number.parseInt(base.max_new_tokens, 10);
 
   let finalTemp = baseTemp;
   let finalTopP = baseTopP;
+  let finalSeed = resolveTtsSeed(base.seed, null);
   if (dynamicsCtx && typeof dynamicsCtx === 'object') {
     const sampled = resolveDynamicTtsSampling(baseTemp, baseTopP, dynamicsCtx);
     finalTemp = sampled.temperature;
     finalTopP = sampled.top_p;
+    finalSeed = resolveTtsSeed(base.seed, {
+      ...dynamicsCtx,
+      lockSeed:
+        typeof dynamicsCtx.lockSeed === 'boolean'
+          ? dynamicsCtx.lockSeed
+          : Boolean(baseLockSeed),
+      rng: typeof dynamicsCtx.rng === 'function' ? dynamicsCtx.rng : baseRng,
+    });
   }
 
   const lang = speech && speech.lang === 'zh' ? 'zh' : 'ja';
@@ -743,13 +861,18 @@ export function buildBilingualTtsPayload(baseOptions, speech, dynamicsCtx = null
       : computeDynamicMaxNewTokens(ttsText);
 
   return {
-    ...base,
+    ...restBase,
+    ...(lang === 'ja' && dynamicsCtx ? {
+      emotion: dynamicsCtx.emotion || base.emotion || 'neutral',
+      flavor: dynamicsCtx.flavor || base.flavor || 'default',
+      intensity: dynamicsCtx.intensity || base.intensity || 'mid',
+    } : {}),
     precision: typeof base.precision === 'string' && base.precision ? base.precision : '8bit',
     streaming_interval:
       Number.isFinite(streamingInterval) && streamingInterval > 0 ? streamingInterval : 0.32,
     temperature: finalTemp,
     top_p: finalTopP,
-    seed: Number.isFinite(seed) ? seed : 42,
+    seed: finalSeed,
     max_new_tokens: maxNewTokens,
     text: ttsText,
     lang,
@@ -805,6 +928,13 @@ function abortableDelay(ms, signal = null) {
       }
     }
   });
+}
+
+const L3_PREVIEW_MAX_JA_CHARS = 32;
+
+function sameSpeechFields(a, b) {
+  return Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every((key) => a[key] === b[key]);
 }
 
 function normalizeSegmentRecord(s) {
@@ -866,6 +996,7 @@ export class SegmentPlaybackPipeline {
       isStale,
       canSpeak,
       syncMotionToAudio = false,
+      ephemeralAudio = false,
       onAudioWarning = null,
       getSegmentCount = () => 1,
     } = {},
@@ -876,8 +1007,41 @@ export class SegmentPlaybackPipeline {
     this.isStale = typeof isStale === 'function' ? isStale : () => false;
     this.canSpeak = typeof canSpeak === 'function' ? canSpeak : () => false;
     this.syncMotionToAudio = Boolean(syncMotionToAudio);
+    this.ephemeralAudio = ephemeralAudio;
+    // Segment selection and subtitle presentation can both precede device playback.
+    this.audioStartedIndex = -1;
     this.onAudioWarning = typeof onAudioWarning === 'function' ? onAudioWarning : () => {};
     this.getSegmentCount = typeof getSegmentCount === 'function' ? getSegmentCount : () => 1;
+    this._segmentSeedCache = new Map();
+  }
+
+  _buildSegmentTtsRequest(seedKey, speech, seg, plan = null) {
+    const hasKey = typeof seedKey === 'string' && seedKey.length > 0;
+    const cachedSeed =
+      hasKey && this._segmentSeedCache.has(seedKey) ? this._segmentSeedCache.get(seedKey) : null;
+    const req = this.ctrl._buildTtsRequest(speech, seg, plan, { seedOverride: cachedSeed });
+    if (hasKey && req?.dynamicsCtx?.seedRandomized && Number.isInteger(req.payload?.seed)) {
+      this._segmentSeedCache.set(seedKey, req.payload.seed);
+    }
+    return req;
+  }
+
+  async waitInterSegmentPause(prevSeg, nextSeg, { elapsedMs = 0 } = {}) {
+    if (this.isStale()) return false;
+    if (!this.canSpeak()) return true;
+    const dynEnabled =
+      typeof this.ctrl._resolveDynamicAudioEnabled === 'function'
+        ? this.ctrl._resolveDynamicAudioEnabled()
+        : Boolean(this.ctrl._dynamicAudioEnabled);
+    const totalMs = resolveInterSegmentPauseMs(prevSeg, nextSeg, {
+      dynamicAudioEnabled: dynEnabled,
+      mode: 'dialogue',
+    });
+    const safeElapsed = Math.max(0, Number(elapsedMs) || 0);
+    const remainMs = Math.max(0, totalMs - safeElapsed);
+    if (remainMs <= 0) return true;
+    const completed = await abortableDelay(remainMs, this.signal);
+    return completed && !this.isStale();
   }
 
   buildSubtitlePayload(seg, speech, effectivePlan) {
@@ -1004,10 +1168,11 @@ export class SegmentPlaybackPipeline {
     }
 
     const isEntryStale = () => this.isStale() || prefetchAbortCtrl.signal.aborted;
+    const seedKey = `${idx >= 0 ? `i:${idx}` : `r:${leaseReason}`}|${speech.lang}|${speech.text}`;
     const promise = settle(
       this.ctrl._runTtsWithLeaseGuard(
         () => {
-          const { payload, dynamicsCtx } = this.ctrl._buildTtsRequest(speech, seg, plan);
+          const { payload, dynamicsCtx } = this._buildSegmentTtsRequest(seedKey, speech, seg, plan);
           return this.ctrl.audioBus.synthesizeWav(payload, {
             signal: prefetchAbortCtrl.signal,
             isDialogue: true,
@@ -1016,6 +1181,8 @@ export class SegmentPlaybackPipeline {
             emotion: dynamicsCtx.emotion,
             intensity: dynamicsCtx.intensity,
             flavor: dynamicsCtx.flavor,
+            dynamicAudioEnabled: dynamicsCtx.dynamicAudioEnabled,
+            mode: dynamicsCtx.mode,
             audioDynamics: dynamicsCtx,
           });
         },
@@ -1045,13 +1212,26 @@ export class SegmentPlaybackPipeline {
     return entry;
   }
 
-  async _invokeSpeakStream({ speech, seg, plan, effSignal, onAudioStart = null, leaseReason }) {
+  async _invokeSpeakStream({
+    speech,
+    seg,
+    plan,
+    segmentIndex = -1,
+    effSignal,
+    onAudioStart = null,
+    preparedStream = null,
+    leaseReason,
+  }) {
+    const seedKey = `${segmentIndex >= 0 ? `i:${segmentIndex}` : `r:${leaseReason}`}|${speech.lang}|${speech.text}`;
     try {
       const r = await this.ctrl._runTtsWithLeaseGuard(
         () => {
-          const { payload, dynamicsCtx } = this.ctrl._buildTtsRequest(speech, seg, plan);
+          const { payload, dynamicsCtx } = preparedStream?.req ||
+            this._buildSegmentTtsRequest(seedKey, speech, seg, plan);
           const speakOpts = {
             signal: effSignal,
+            preparedStream,
+            ephemeralAudio: this.ephemeralAudio,
             isDialogue: true,
             keepSessionOpen: false,
             skipReplayWav: true,
@@ -1060,10 +1240,16 @@ export class SegmentPlaybackPipeline {
             emotion: dynamicsCtx.emotion,
             intensity: dynamicsCtx.intensity,
             flavor: dynamicsCtx.flavor,
+            dynamicAudioEnabled: dynamicsCtx.dynamicAudioEnabled,
+            mode: dynamicsCtx.mode,
             audioDynamics: dynamicsCtx,
           };
           if (typeof onAudioStart === 'function') {
-            speakOpts.onAudioStart = onAudioStart;
+            speakOpts.onAudioStart = () => {
+              if (this.isStale() || effSignal?.aborted) return;
+              this.audioStartedIndex = segmentIndex;
+              onAudioStart();
+            };
           }
           return this.ctrl.audioBus.speakStream(payload, speakOpts);
         },
@@ -1076,7 +1262,7 @@ export class SegmentPlaybackPipeline {
         return { ok: false, aborted: true, chunks: 0, error: null };
       }
       return {
-        ok: Boolean(r && !r.aborted),
+        ok: Boolean(r && !r.aborted && r.ok !== false && r.chunks !== 0),
         aborted: false,
         chunks: typeof r?.chunks === 'number' ? r.chunks : null,
         error: null,
@@ -1104,6 +1290,7 @@ export class SegmentPlaybackPipeline {
     afterStreamHook = null,
     waitEnd = true,
     holdOnError = true,
+    preparedStream = null,
     leaseReason = 'speak_stream',
   }) {
     const effSignal = speechAbortSignal || this.signal;
@@ -1172,8 +1359,10 @@ export class SegmentPlaybackPipeline {
         speech,
         seg,
         plan,
+        segmentIndex,
         effSignal,
         onAudioStart: deferPresentation ? present : null,
+        preparedStream,
         leaseReason,
       });
       aborted = res.aborted;
@@ -1253,6 +1442,7 @@ export class SegmentPlaybackPipeline {
     deferPresentation = this.syncMotionToAudio,
     alreadyAppliedStage = false,
     holdOnError = true,
+    retryBeforeStart = false,
   }) {
     this.ctrl.segmentIndex = segmentIndex;
     this.ctrl._activeRawSegment = { ...seg };
@@ -1274,6 +1464,8 @@ export class SegmentPlaybackPipeline {
     }
 
     let played = false;
+    let submitted = false;
+    let aborted = false;
     const val = prefResult && prefResult.ok ? prefResult.value : null;
     const hasPlayableAudio = Boolean(
       this.canSpeak() &&
@@ -1287,6 +1479,7 @@ export class SegmentPlaybackPipeline {
       try {
         const playOpts = {
           signal: this.signal,
+          ephemeralAudio: this.ephemeralAudio,
           wavBlob: val.wavBlob || null,
           pcmInfo: val.pcmInfo || null,
           lipSyncPcmInfo: val.lipSyncPcmInfo || val.pcmInfo || null,
@@ -1299,14 +1492,19 @@ export class SegmentPlaybackPipeline {
             null,
           bakedMasterVolume: val.bakedMasterVolume ?? null,
         };
-        if (deferPresentation) {
-          playOpts.onAudioStart = present;
-        }
+        playOpts.onAudioStart = () => {
+          if (this.isStale()) return;
+          submitted = true;
+          this.audioStartedIndex = segmentIndex;
+          if (deferPresentation) present();
+        };
         const r = await this.ctrl.audioBus.playDecodedBuffer(val.audioBuffer || null, playOpts);
-        played = Boolean(r && !r.aborted);
+        submitted ||= Boolean(r?.submitted || r?.started || r?.timedOut);
+        aborted = Boolean(r?.aborted);
+        played = Boolean(r && r.ok !== false && !r.timedOut && !aborted);
       } catch (err) {
-        played = false;
-        present();
+        submitted ||= Boolean(err?.submitted || err?.started);
+        aborted = err?.name === 'AbortError' || isAudioLeaseStaleError(err);
         this.onAudioWarning(err);
       }
     } else {
@@ -1316,12 +1514,19 @@ export class SegmentPlaybackPipeline {
       }
     }
 
-    if (this.isStale()) {
+    if (aborted || this.isStale()) {
       this.ctrl._isSegmentPlaying = false;
       this.ctrl._activeSpokenSpeech = null;
       return { ok: false, aborted: true };
     }
 
+    // A failed decode may be retried exactly once via the stream path.
+    // Never replay submitted audio, or present a segment a second time.
+    if (!played && retryBeforeStart && !submitted && !present.wasPresented() && this.canSpeak()) {
+      this.ctrl._isSegmentPlaying = false;
+      this.ctrl._activeSpokenSpeech = null;
+      return null;
+    }
     if (!played) {
       present();
       if (holdOnError && this.canSpeak()) {
@@ -1413,6 +1618,8 @@ export class DialogueController {
     onTimersChange = null,
     onTimerFired = null,
     onProactiveUtterance = null,
+    onProactiveCancel = null,
+    onProactivePlayback = null,
     onSyncStateChange = null,
     onAudioLeaseChange = null,
     onRemoteTurnEvent = null,
@@ -1426,6 +1633,7 @@ export class DialogueController {
     subtitleFadeDelayMs = 3500,
     ttsErrorHoldMs = 1800,
     streamSegmentWaitTimeoutMs = STREAM_SEGMENT_WAIT_TIMEOUT_MS,
+    proactiveStreamDoneTimeoutMs = PROACTIVE_STREAM_DONE_TIMEOUT_MS,
     nowFn = null,
     maxHistoryTurns = 25,
     exprOnlyMode = false,
@@ -1459,6 +1667,11 @@ export class DialogueController {
     this.onL2ConfirmResolved = typeof onL2ConfirmResolved === 'function' ? onL2ConfirmResolved : null;
     this.onTimersChange = typeof onTimersChange === 'function' ? onTimersChange : null;
     this.onTimerFired = typeof onTimerFired === 'function' ? onTimerFired : null;
+    this.onProactiveCancel = onProactiveCancel;
+    this.onProactivePlayback = onProactivePlayback;
+    this._seenL3 = new Set();
+    this._mutedL3Preview = null;
+    this._snapshotSeq = -1;
     this.onProactiveUtterance = typeof onProactiveUtterance === 'function' ? onProactiveUtterance : null;
     this.onSyncStateChange = typeof onSyncStateChange === 'function' ? onSyncStateChange : null;
     this.onAudioLeaseChange = typeof onAudioLeaseChange === 'function' ? onAudioLeaseChange : null;
@@ -1505,6 +1718,9 @@ export class DialogueController {
     this.streamSegmentWaitTimeoutMs = Number.isFinite(Number(streamSegmentWaitTimeoutMs))
       ? Math.max(0, Number(streamSegmentWaitTimeoutMs))
       : STREAM_SEGMENT_WAIT_TIMEOUT_MS;
+    this.proactiveStreamDoneTimeoutMs = Number.isFinite(Number(proactiveStreamDoneTimeoutMs))
+      ? Math.max(0, Number(proactiveStreamDoneTimeoutMs))
+      : PROACTIVE_STREAM_DONE_TIMEOUT_MS;
     this._nowFn = typeof nowFn === 'function' ? nowFn : null;
     this.maxHistoryTurns = Number.isFinite(Number(maxHistoryTurns))
       ? Number(maxHistoryTurns)
@@ -1549,6 +1765,8 @@ export class DialogueController {
     this._globalMuted = false;
     this._petFocusMode = 'normal';
     this._screenMode = 'L2';
+    this._l3Prefetch = null;
+    this._activeProactiveStream = null;
     this._eventSource = null;
     this._sseReconnectTimer = null;
     this._sseConnected = false;
@@ -1934,6 +2152,7 @@ export class DialogueController {
 
   setVoiceLangMode(mode) {
     const nextMode = normalizeVoiceLangMode(mode);
+    if (nextMode !== this._voiceLangMode) this._dropL3Prefetch();
     this._voiceLangMode = nextMode;
 
     // Never overwrite an already-displayed or resident subtitle's spokenLang/showJaSubtitle;
@@ -1956,6 +2175,38 @@ export class DialogueController {
       }
     }
 
+    const pStream = this._activeProactiveStream;
+    if (pStream && pStream.prefetchEntries && pStream.prefetchEntries.size > 0) {
+      for (const [idx, entry] of Array.from(pStream.prefetchEntries.entries())) {
+        if (!entry || !entry.seg) continue;
+        const expectedSpeech = resolveSegmentSpeech(entry.seg, this._voiceLangMode);
+        const mismatch =
+          !entry.speech ||
+          expectedSpeech.lang !== entry.speech.lang ||
+          expectedSpeech.text !== entry.speech.text;
+        if (mismatch) {
+          pStream.prefetchEntries.delete(idx);
+          if (typeof entry.detach === 'function') {
+            try {
+              entry.detach();
+            } catch {}
+          }
+          if (entry.abortCtrl) {
+            try {
+              entry.abortCtrl.abort();
+            } catch {}
+          }
+          if (
+            pStream.playingIdx >= 0 &&
+            idx === pStream.playingIdx + 1 &&
+            typeof pStream.startPrefetchIfReady === 'function'
+          ) {
+            pStream.startPrefetchIfReady(idx);
+          }
+        }
+      }
+    }
+
     this._emitState();
     return this._voiceLangMode;
   }
@@ -1969,6 +2220,7 @@ export class DialogueController {
     if (nextProfile === this._modelProfile) {
       return this._modelProfile;
     }
+    this._cancelL3();
     this._modelProfile = nextProfile;
     this._emitState();
     return this._modelProfile;
@@ -2125,6 +2377,24 @@ export class DialogueController {
   }
 
   setAudioLease(lease) {
+    if (this._l3Prefetch && (lease?.owner_client_id !== this.clientId ||
+        Number(lease?.lease_epoch) !== this._l3Prefetch.epoch)) this._dropL3Prefetch({ revoked: true });
+    const pStream = this._activeProactiveStream;
+    if (pStream) {
+      const nextOwner =
+        lease && typeof lease === 'object' && typeof lease.owner_client_id === 'string' && lease.owner_client_id.trim()
+          ? lease.owner_client_id.trim()
+          : null;
+      const nextEpoch =
+        lease && typeof lease === 'object' && Number.isFinite(Number(lease.lease_epoch))
+          ? Number(lease.lease_epoch)
+          : 0;
+      const ownerLost = Boolean(pStream.shouldSpeak && this.clientId && nextOwner !== this.clientId);
+      const epochChanged = Boolean(pStream.shouldSpeak && pStream.leaseEpoch > 0 && nextEpoch !== pStream.leaseEpoch);
+      if (ownerLost || epochChanged) {
+        this._dropProactiveStream({ abortPlayback: true });
+      }
+    }
     if (!lease || typeof lease !== 'object') {
       this._audioLease = null;
       return null;
@@ -2285,6 +2555,12 @@ export class DialogueController {
    */
   async _runTtsWithLeaseGuard(invokeFn, { isStale = () => false, reason = 'tts_call' } = {}) {
     if (isStale()) return { aborted: true };
+    // L3 is bound to the lease granted for this utterance. It cannot acquire
+    // a replacement lease or retry after another client has taken over.
+    if (this._activeProactiveStream?.bound && reason.startsWith('proactive_stream_')) {
+      if (!this._activeProactiveStream.speakAllowed()) return { aborted: true };
+      return invokeFn();
+    }
     if (this.clientId) {
       const leaseOk = await this._ensureAudioLease({ force: false, reason });
       if (isStale()) return { aborted: true };
@@ -2613,17 +2889,25 @@ export class DialogueController {
     };
   }
 
-  _buildTtsRequest(speechOrText, seg = null, plan = null) {
+  _resolveDynamicAudioEnabled(baseOverride = null) {
+    if (this._dynamicAudioExplicit) return this._dynamicAudioEnabled;
+    const base =
+      baseOverride !== null
+        ? baseOverride
+        : (typeof this.getTtsOptions === 'function' ? this.getTtsOptions() : null);
+    if (base && typeof base.dynamicAudioEnabled === 'boolean') {
+      return base.dynamicAudioEnabled;
+    }
+    return this._dynamicAudioEnabled;
+  }
+
+  _buildTtsRequest(speechOrText, seg = null, plan = null, { seedOverride = null } = {}) {
     const base = (typeof this.getTtsOptions === 'function' ? this.getTtsOptions() : null) || {};
     const speech = typeof speechOrText === 'string'
       ? { text: speechOrText, lang: 'ja' }
       : speechOrText;
 
-    const dynEnabled = this._dynamicAudioExplicit
-      ? this._dynamicAudioEnabled
-      : (typeof base.dynamicAudioEnabled === 'boolean'
-          ? base.dynamicAudioEnabled
-          : this._dynamicAudioEnabled);
+    const dynEnabled = this._resolveDynamicAudioEnabled(base);
 
     let effVol = this._masterVolume;
     if (!this._masterVolumeExplicit && base.masterVolume !== undefined && base.masterVolume !== null && base.masterVolume !== '') {
@@ -2635,6 +2919,10 @@ export class DialogueController {
     const emotion = (plan && plan.emotion) || (resolved && resolved.emotion) || 'neutral';
     const intensity = (plan && plan.intensity) || (resolved && resolved.intensity) || 'mid';
     const flavor = (plan && plan.flavor) || (resolved && resolved.flavor) || 'default';
+    const lockSeed = Boolean(base.lockSeed);
+    const shouldRandomizeSeed = Boolean(dynEnabled && !lockSeed);
+    const hasSeedOverride =
+      Number.isInteger(seedOverride) && seedOverride >= 1 && seedOverride <= TTS_SEED_MAX;
 
     const dynamicsCtx = {
       emotion,
@@ -2642,9 +2930,14 @@ export class DialogueController {
       flavor,
       dynamicAudioEnabled: dynEnabled,
       masterVolume: effVol,
+      lockSeed,
       mode: 'dialogue',
     };
-    const payload = buildBilingualTtsPayload(base, speech, dynamicsCtx);
+    const effectiveBase =
+      shouldRandomizeSeed && hasSeedOverride ? { ...base, seed: seedOverride } : base;
+    const effectiveCtx =
+      shouldRandomizeSeed && hasSeedOverride ? { ...dynamicsCtx, lockSeed: true } : dynamicsCtx;
+    const payload = buildBilingualTtsPayload(effectiveBase, speech, effectiveCtx);
     if (this.clientId && this._audioLease && !this._awaitingOwnLeaseEpoch) {
       const leaseEpoch = Number(this._audioLease.lease_epoch);
       if (Number.isFinite(leaseEpoch) && leaseEpoch > 0) {
@@ -2666,6 +2959,8 @@ export class DialogueController {
         ...dynamicsCtx,
         temperature: payload.temperature,
         topP: payload.top_p,
+        seed: payload.seed,
+        seedRandomized: shouldRandomizeSeed,
       },
     };
   }
@@ -2708,8 +3003,12 @@ export class DialogueController {
   }
 
   interrupt(opts = {}) {
+    const hadProactive = Boolean(this._activeProactiveStream || this._l3Prefetch);
+    this._cancelL3();
+    this._dropProactiveStream();
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
     const hadActiveWork = Boolean(
+      hadProactive ||
       this.state !== 'idle' ||
       this._turnAbortCtrl ||
       this._transitionAbortCtrl ||
@@ -2769,7 +3068,7 @@ export class DialogueController {
       const shouldNotifyServer =
         (safeOpts.notifyServer === true ||
           (safeOpts.notifyServer !== false && this.enableServerInterrupt === true)) &&
-        hadActiveWork &&
+        (hadActiveWork || safeOpts.reason === 'manual_stop') &&
         VALID_SERVER_INTERRUPT_REASON_SET.has(rawReason);
       if (shouldNotifyServer) {
         this._notifyServerInterruptFireAndForget(rawReason);
@@ -2918,6 +3217,7 @@ export class DialogueController {
     if (this.state !== 'idle') {
       this.interrupt({ notifyServer: false });
     } else {
+      this._cancelL3();
       this.turnId += 1;
       if (this._turnAbortCtrl) {
         try {
@@ -3177,6 +3477,18 @@ export class DialogueController {
       retried: Boolean(fbMeta && fbMeta.retried),
       segments: fbSegments,
     };
+  }
+
+  _showThinkingMotion(event) {
+    const plan = this.director.previewPlan(
+      { emotion: 'neutral', intensity: 'mid', flavor: 'puzzle' },
+      { exprOnly: this._exprOnlyMode, commit: false },
+    );
+    // Action only. Leave subtitles, the TTS queue and first-segment sync untouched.
+    Promise.resolve(this._applyStagePlan({
+      ...plan,
+      motion: resolveThinkingMotionName(event.thinking_motion, 'puzzle'),
+    })).catch(() => {});
   }
 
   _presentRemoteMirrorSegment(seg, plan, { updateEmotion = false } = {}) {
@@ -3461,6 +3773,8 @@ export class DialogueController {
       this._activeProactiveUtterance = null;
     }
 
+    this._cancelL3();
+    this._dropProactiveStream();
     // 1. Preempt any previous turn synchronously with monotonic turnId
     const myTurnId = ++this.turnId;
     if (this._turnAbortCtrl) {
@@ -4026,6 +4340,10 @@ export class DialogueController {
           this._updateLeaseFromTurnPacket(ev);
 
           if (ev.type === 'transition') {
+            if (ev.transition === null) {
+              if (!transitionEvent && !segments.length) this._showThinkingMotion(ev);
+              return;
+            }
             if (!transitionEvent && segments.length === 0) {
               transitionEvent = ev;
               wakeStreamWaiters();
@@ -4189,6 +4507,8 @@ export class DialogueController {
       }
 
       // 5. Standard Segment 0 (single coherent streaming request — zero comma split!)
+      let prevSegEndedAtMs = Date.now();
+      let prevSegPlayed = false;
       if (!seg0HandledViaTransitionSlot) {
         this._enterSpeakingTurnState(segments.length);
 
@@ -4206,6 +4526,11 @@ export class DialogueController {
           leaseReason: 'seg0_stream',
         });
         if (rSeg0.aborted || isStale()) return { ok: false, aborted: true };
+        prevSegEndedAtMs = Date.now();
+        prevSegPlayed = Boolean(rSeg0.ok);
+      } else {
+        prevSegEndedAtMs = Date.now();
+        prevSegPlayed = true;
       }
 
       // --- Segments 1..K-1: Unified pre-decoded seamless binary WAV playback ---
@@ -4216,6 +4541,13 @@ export class DialogueController {
 
         const segI = segments[i];
         const planI = plans[i];
+        const pausePromise = prevSegPlayed
+          ? pipeline.waitInterSegmentPause(
+              mergeSegmentPauseContext(segments[i - 1], plans[i - 1]),
+              mergeSegmentPauseContext(segI, planI),
+              { elapsedMs: Math.max(0, Date.now() - prevSegEndedAtMs) },
+            )
+          : Promise.resolve(true);
         let prefPack;
 
         if (syncMotionToAudio) {
@@ -4250,6 +4582,9 @@ export class DialogueController {
 
         armOrStartPrefetch(i + 1);
 
+        const pauseOk = await pausePromise;
+        if (!pauseOk || isStale()) return { ok: false, aborted: true };
+
         const rSegI = await pipeline.playDecodedSegment({
           seg: segI,
           plan: planI,
@@ -4260,6 +4595,8 @@ export class DialogueController {
           alreadyAppliedStage: !syncMotionToAudio,
         });
         if (rSegI.aborted || isStale()) return { ok: false, aborted: true };
+        prevSegEndedAtMs = Date.now();
+        prevSegPlayed = Boolean(rSegI.ok);
       }
 
       // Ensure background NDJSON reader has drained cleanly before finalizing turn
@@ -4516,10 +4853,696 @@ export class DialogueController {
     return res;
   }
 
+  _rememberL3(id) {
+    if (!id) return;
+    this._seenL3.add(id);
+    if (this._seenL3.size > 256) this._seenL3.delete(this._seenL3.values().next().value);
+  }
+
+  _clearProactiveUI(id) {
+    if (!id) return;
+    if (this._pendingProactiveReplyToId === id) this._pendingProactiveReplyToId = null;
+    if (this.clearActiveProactiveUtterance(id) && !this._activeTurnContext) {
+      this._clearSubtitleFadeTimer();
+      this._hideSubtitle();
+    }
+    try { this.onProactiveCancel?.(id); } catch {}
+  }
+
+  _cancelL3(id = null) {
+    if (!id || id === this._mutedL3Preview?.id) this._mutedL3Preview = null;
+    const draft = this._l3Prefetch;
+    if (draft && (!id || draft.id === id)) this._dropL3Prefetch({ revoked: true });
+    const stream = this._activeProactiveStream;
+    if (stream && (!id || stream.id === id)) this._dropProactiveStream({ abortPlayback: true });
+    const active = this._activeProactiveUtterance;
+    if (active && (id ? active.utterance_id === id : active.screen_mode === 'L3' || active.phase === 'stream_start')) {
+      this._clearProactiveUI(active.utterance_id);
+    }
+  }
+
+  _l3Current(packet) {
+    return this._screenMode === 'L3' &&
+      (!packet.screen_mode || packet.screen_mode === this._screenMode) &&
+      (!packet.model_profile || packet.model_profile === this._modelProfile) &&
+      (packet.expires_at == null || (Number.isFinite(packet.expires_at) && packet.expires_at > this._nowSec())) &&
+      !this._activeTurnContext && !this._hasActiveStreamOrPendingL2;
+  }
+
+  // Called on the audio bus edge and heartbeat, never on HTTP completion.
+  proactivePlaybackInfo(playback_state) {
+    const stream = this._activeProactiveStream;
+    if (!stream?.bound || !stream.shouldSpeak || stream.turnId !== this.turnId) return null;
+    return {
+      observation_id: stream.observationId, utterance_id: stream.id, lease_epoch: stream.leaseEpoch,
+      segment_index: Math.max(0, stream.playingIdx), playback_state,
+      playback_ms: Math.round((globalThis.performance?.now?.() ?? Date.now()) - stream.receivedAt),
+    };
+  }
+
+  _reportProactivePlayback(state) {
+    const info = this.proactivePlaybackInfo(state);
+    if (info) {
+      try { this.onProactivePlayback?.(info); } catch {}
+    }
+  }
+
+  _dropL3Prefetch({ revoked = false } = {}) {
+    const draft = this._l3Prefetch;
+    if (!draft) return;
+    // A local interruption can beat both the server cancellation and the
+    // first committed segment. Re-enabling L3 must not revive that segment.
+    if (revoked && draft.observationId) this._rememberL3(draft.id);
+    this._l3Prefetch = null;
+    safeClearTimeout(draft.timer);
+    draft.ctrl.abort();
+  }
+
+  _l3LeaseValid(epoch) {
+    const lease = this._audioLease;
+    return this._screenMode === 'L3' && this.clientId && lease?.owner_client_id === this.clientId &&
+      epoch > 0 && epoch === lease.lease_epoch && this._nowSec() < lease.lease_expires_at &&
+      !this._awaitingOwnLeaseEpoch && !this._globalMuted && this._petFocusMode === 'normal';
+  }
+
+  _prefetchL3Segment(packet) {
+    const id = packet.utterance_id;
+    const epoch = Number(packet.lease_epoch);
+    if (!id || this._l3Prefetch?.id === id || this.state !== 'idle' || this._activeTurnContext ||
+        this._hasActiveStreamOrPendingL2 || !this.audioBus?.synthesizeWav ||
+        !this.audioBus.playDecodedBuffer || this._audioLease?.owner_client_id !== this.clientId ||
+        epoch !== this._audioLease?.lease_epoch) return;
+    // A Japanese line can be complete while its Chinese subtitle is still
+    // streaming. Only the owner may prepare that voice, never display it.
+    const partialZh = packet.partial_zh === true;
+    const raw = packet.segments?.[0];
+    if (partialZh && (
+      packet.phase !== 'prefetch' || packet.source !== 'screen_proactive' ||
+      packet.screen_mode !== 'L3' || packet.model_profile !== this._modelProfile ||
+      !packet.observation_id || packet.segment_index !== 0 ||
+      !Number.isFinite(packet.expires_at) || !Number.isFinite(packet.lease_expires_at) ||
+      this._voiceLangMode === 'zh' || raw?.lang !== 'ja' || raw.zh !== '' ||
+      typeof raw.ja !== 'string' || !hasPronounceableChar(raw.ja)
+    )) return;
+    // Activity can extend an existing lease on the hub without an SSE handoff.
+    // Accept its updated deadline only for this same owner and epoch.
+    if (Number.isFinite(packet.lease_expires_at)) {
+      if (packet.lease_expires_at <= this._nowSec()) return;
+      this._audioLease.lease_expires_at = Math.max(packet.lease_expires_at, this._audioLease.lease_expires_at);
+    }
+    if (!this._l3LeaseValid(epoch)) return;
+    const segment = normalizeSegmentRecord(raw);
+    const speech = resolveSegmentSpeech(segment, this._voiceLangMode);
+    // Qwen can start Chinese playback from a short PCM chunk. Waiting for a
+    // whole WAV would delay that path.
+    if (!speech.text || speech.lang !== 'ja') return;
+    this._dropL3Prefetch({ revoked: true });
+    const ctrl = makeAbortController();
+    const draft = {
+      id, epoch, ctrl, model: this._modelProfile, mode: this._voiceLangMode,
+      observationId: packet.observation_id, partialZh,
+      deadline: Math.min(this._audioLease.lease_expires_at, packet.expires_at ?? Infinity),
+    };
+    this._l3Prefetch = draft;
+    draft.timer = safeSetTimeout(() => {
+      if (this._l3Prefetch === draft) this._dropL3Prefetch();
+    }, Math.min(12000, (draft.deadline - this._nowSec()) * 1000));
+    // Long lines showed inconsistent time to first PCM under load. Keep
+    // cancellation routing only and synthesize once on the normal stream.
+    if (partialZh && Array.from(speech.text).length > L3_PREVIEW_MAX_JA_CHARS) return;
+    const req = this._buildTtsRequest(speech, segment);
+    if (req.payload.client_id !== this.clientId || req.payload.lease_epoch !== epoch) return;
+    draft.req = req;
+    draft.segment = segment;
+    // Never acquire or renew a lease speculatively. The server validates
+    // client_id/lease_epoch on this one local request, and no audio is queued.
+    if (partialZh && this.audioBus.prepareL3Stream) {
+      draft.response = this.audioBus.prepareL3Stream(req.payload, req.dynamicsCtx, ctrl.signal);
+    } else {
+      draft.promise = settle(Promise.resolve().then(() =>
+        ctrl.signal.aborted ? null : this.audioBus.synthesizeWav(req.payload, {
+          signal: ctrl.signal, isDialogue: true, preferBinaryWav: true,
+          skipReplayWav: true, ...req.dynamicsCtx, audioDynamics: req.dynamicsCtx,
+        })));
+    }
+  }
+
+  _closeProactiveQueue(stream) {
+    safeClearTimeout(stream.timer);
+    stream.timer = null;
+    stream.done = true;
+    if (stream.prefetchEntries && typeof stream.prefetchEntries.values === 'function') {
+      for (const entry of stream.prefetchEntries.values()) {
+        if (entry && typeof entry.detach === 'function') {
+          try {
+            entry.detach();
+          } catch {}
+        }
+        if (entry && entry.abortCtrl) {
+          try {
+            entry.abortCtrl.abort();
+          } catch {}
+        }
+      }
+      stream.prefetchEntries.clear();
+    }
+    const wakeFn = stream.wake;
+    stream.wake = null;
+    if (typeof wakeFn === 'function') {
+      try {
+        wakeFn();
+      } catch {}
+    }
+  }
+
+  _finishAudibleL3Segment(packet) {
+    const stream = this._activeProactiveStream;
+    if (!stream?.bound || !stream.observationId || stream.id !== packet.utterance_id ||
+        stream.observationId !== packet.observation_id || packet.screen_mode !== 'L3' ||
+        stream.leaseEpoch !== packet.lease_epoch || !stream.speakAllowed() ||
+        stream.playingIdx < 0 || stream.pipeline.audioStartedIndex !== stream.playingIdx) return false;
+    // Keep the current audio and its lease/expiry guards. Never start an old-window tail.
+    const keep = stream.playingIdx + 1;
+    stream.queue.length = keep;
+    stream.plans.length = keep;
+    if (this._activeProactiveUtterance?.utterance_id === stream.id) {
+      this._activeProactiveUtterance.segments = stream.queue.map(seg => ({ ...seg }));
+    }
+    this.segmentCount = keep;
+    stream.finishing = true;
+    this._closeProactiveQueue(stream);
+    return true;
+  }
+
+  _dropProactiveStream({ abortPlayback = false } = {}) {
+    const stream = this._activeProactiveStream;
+    if (!stream) return;
+    if (abortPlayback) this._reportProactivePlayback('cancelled');
+    this._activeProactiveStream = null;
+    if (abortPlayback || stream.finishing) this._clearProactiveUI(stream.id);
+    safeClearTimeout(stream.expiryTimer);
+    this._closeProactiveQueue(stream);
+    if (abortPlayback) {
+      if (stream.ctrl) {
+        try {
+          stream.ctrl.abort();
+        } catch {}
+      }
+      if (this.turnId === stream.turnId) {
+        this._localTurnLeaseLost = true;
+        this._finalizeActiveContinuation();
+        if (this.audioBus && typeof this.audioBus.stop === 'function') {
+          this.audioBus.stop({ resetEngine: true });
+        }
+        if (this.state === 'speaking') {
+          this.state = 'idle';
+          this.segmentIndex = -1;
+          this.segmentCount = 0;
+          this._emitState();
+        }
+      }
+    }
+  }
+
+  _planStreamingProactiveSegment(seg, idx, total) {
+    if (this.director && typeof this.director.planSegment === 'function') {
+      return this.director.planSegment(seg, {
+        segmentIndex: idx,
+        segmentCount: total,
+        exprOnly: false,
+        commit: true,
+      });
+    }
+    if (this.director && typeof this.director.planTurn === 'function') {
+      const planned = this.director.planTurn([seg], { exprOnly: false });
+      return planned && planned[0] ? planned[0] : null;
+    }
+    return null;
+  }
+
+  _handleProactiveStreamAppend(payload) {
+    const stream = this._activeProactiveStream;
+    if (!stream || stream.done) return;
+    const uid =
+      typeof payload?.utterance_id === 'string' && payload.utterance_id.trim()
+        ? payload.utterance_id.trim()
+        : '';
+    if (!uid || uid !== stream.id || this.turnId !== stream.turnId) return;
+    if (payload.segment_index !== stream.queue.length ||
+        (stream.observationId && payload.observation_id !== stream.observationId) ||
+        (payload.lease_epoch != null && Number(payload.lease_epoch) !== stream.leaseEpoch) ||
+        (stream.shouldSpeak && (payload.should_speak === false ||
+          payload.audio_target_client_id !== this.clientId))) return;
+    if (
+      !this._l3Current(payload) ||
+      !stream.current() ||
+      (stream.shouldSpeak && !stream.speakAllowed())
+    ) {
+      this._dropProactiveStream({ abortPlayback: true });
+      return;
+    }
+
+    const incoming = Array.isArray(payload.segments)
+      ? payload.segments.map((s) => normalizeSegmentRecord(s)).filter((s) => s.zh || s.ja)
+      : [];
+    if (incoming.length === 0) return;
+
+    const startIdx = stream.queue.length;
+    for (let i = 0; i < incoming.length; i += 1) {
+      const seg = incoming[i];
+      const idx = stream.queue.length;
+      stream.queue.push(seg);
+      stream.plans.push(this._planStreamingProactiveSegment(seg, idx, stream.queue.length));
+    }
+    for (let j = 0; j < stream.plans.length; j += 1) {
+      if (stream.plans[j]) {
+        stream.plans[j].segmentCount = stream.queue.length;
+      }
+    }
+    this.segmentCount = stream.queue.length;
+    if (
+      this._activeProactiveUtterance &&
+      this._activeProactiveUtterance.utterance_id === stream.id
+    ) {
+      this._activeProactiveUtterance = {
+        ...this._activeProactiveUtterance,
+        segments: stream.queue.map((s) => ({ ...s })),
+      };
+    }
+
+    if (
+      stream.playingIdx >= 0 &&
+      startIdx > stream.playingIdx &&
+      stream.speakAllowed() &&
+      typeof stream.startPrefetchIfReady === 'function'
+    ) {
+      stream.startPrefetchIfReady(stream.playingIdx + 1);
+    }
+
+    const wakeFn = stream.wake;
+    stream.wake = null;
+    if (typeof wakeFn === 'function') {
+      try {
+        wakeFn();
+      } catch {}
+    }
+  }
+
+  _handleProactiveStreamDone(payload) {
+    const stream = this._activeProactiveStream;
+    if (!stream) return;
+    const uid =
+      typeof payload?.utterance_id === 'string' && payload.utterance_id.trim()
+        ? payload.utterance_id.trim()
+        : '';
+    if (!uid || uid !== stream.id ||
+        (stream.observationId && payload.observation_id !== stream.observationId)) return;
+    safeClearTimeout(stream.timer);
+    stream.timer = null;
+    stream.done = true;
+    const wakeFn = stream.wake;
+    stream.wake = null;
+    if (typeof wakeFn === 'function') {
+      try {
+        wakeFn();
+      } catch {}
+    }
+  }
+
+  async _playStreamingProactiveUtterance(payload, { shouldSpeak = true } = {}) {
+    const normSegments = Array.isArray(payload?.segments)
+      ? payload.segments.map((s) => normalizeSegmentRecord(s)).filter((s) => s.zh || s.ja)
+      : [];
+    if (normSegments.length === 0) {
+      return { ok: true, segments: [] };
+    }
+
+    const bound = Boolean(payload.source || payload.observation_id || payload.screen_mode || shouldSpeak);
+    const startModel = this._modelProfile;
+    const draft = this._l3Prefetch;
+    const useDraft = shouldSpeak && draft?.req && draft.id === payload.utterance_id &&
+      draft.observationId === payload.observation_id && draft.epoch === Number(payload.lease_epoch) &&
+      draft.model === startModel && draft.mode === this._voiceLangMode && draft.deadline > this._nowSec() &&
+      (draft.partialZh
+        ? payload.phase === 'stream_start' && normSegments[0].zh.trim() &&
+          sameSpeechFields({ ...normSegments[0], zh: '' }, draft.segment)
+        : sameSpeechFields(normSegments[0], draft.segment));
+    if (!useDraft) this._dropL3Prefetch();
+    this._dropProactiveStream({ abortPlayback: true });
+
+    const myTurnId = ++this.turnId;
+    if (this._turnAbortCtrl) {
+      try {
+        this._turnAbortCtrl.abort();
+      } catch {}
+      this._turnAbortCtrl = null;
+    }
+    this._abortTransitionSlot();
+    this._cancelActiveStreamReader();
+    this._abortActivePrefetch();
+    const prevContinuationPromise = this._finalizeActiveContinuation();
+
+    const ctrl = makeAbortController();
+    this._turnAbortCtrl = ctrl;
+    const { signal } = ctrl;
+    const current = () => this._l3Current(payload) &&
+      (!bound || this._modelProfile === startModel) &&
+      (!bound || !shouldSpeak || this._l3LeaseValid(Number(payload.lease_epoch)));
+    const isStale = () => myTurnId !== this.turnId || signal.aborted || !current();
+    const speakAllowed = () =>
+      Boolean(
+        shouldSpeak &&
+        !isStale() &&
+        !this._globalMuted &&
+        !(this.clientKind === 'pet' && this._petFocusMode === 'silent_bubble') &&
+        this._screenMode !== 'L0' &&
+        !this._localTurnLeaseLost,
+      );
+
+    this._localTurnLeaseLost = false;
+    this.state = speakAllowed() ? 'speaking' : 'idle';
+    this.fallback = false;
+    this.lastError = null;
+    this.segmentCount = normSegments.length;
+    this._emitState();
+
+    if (this.director && typeof this.director.resetTurnState === 'function') {
+      this.director.resetTurnState({ keepCooldown: true });
+    }
+    const queue = normSegments.slice();
+    const plans = queue.map((seg, idx) =>
+      this._planStreamingProactiveSegment(seg, idx, queue.length),
+    );
+    const syncMotionToAudio = Boolean(this.audioBus && this.audioBus.supportsAudioStartSync);
+
+    const pipeline = new SegmentPlaybackPipeline(this, {
+      turnId: myTurnId,
+      signal,
+      isStale,
+      canSpeak: speakAllowed,
+      ephemeralAudio: true,
+      syncMotionToAudio,
+      onAudioWarning: (err) => {
+        if (isAudioLeaseStaleError(err)) {
+          this._localTurnLeaseLost = true;
+        }
+      },
+      getSegmentCount: () => queue.length,
+    });
+
+    const utteranceId =
+      typeof payload?.utterance_id === 'string' && payload.utterance_id.trim()
+        ? payload.utterance_id.trim()
+        : '';
+    const explicitLeaseEpoch = Number(payload?.lease_epoch);
+    const fallbackLeaseEpoch =
+      this.clientId && this._audioLease?.owner_client_id === this.clientId
+        ? Number(this._audioLease.lease_epoch) || 0
+        : 0;
+    const leaseEpoch =
+      Number.isFinite(explicitLeaseEpoch) && explicitLeaseEpoch > 0
+        ? explicitLeaseEpoch
+        : fallbackLeaseEpoch;
+
+    const stream = {
+      id: utteranceId,
+      turnId: myTurnId,
+      queue,
+      plans,
+      bound, current, observationId: payload.observation_id,
+      receivedAt: globalThis.performance?.now?.() ?? Date.now(),
+      done: payload.phase !== 'stream_start',
+      prefetchEntries: new Map(),
+      wake: null,
+      shouldSpeak: Boolean(shouldSpeak),
+      leaseEpoch,
+      timer: null,
+      pipeline,
+      speakAllowed,
+      ctrl,
+      playingIdx: -1,
+      startPrefetchIfReady: null,
+    };
+
+    const startStreamPrefetchIfReady = (nextIdx) => {
+      if (
+        isStale() ||
+        this._activeProactiveStream !== stream ||
+        !speakAllowed() ||
+        nextIdx < 0 ||
+        nextIdx >= queue.length ||
+        stream.prefetchEntries.has(nextIdx)
+      ) {
+        return;
+      }
+      if (
+        !this.audioBus ||
+        typeof this.audioBus.synthesizeWav !== 'function' ||
+        typeof this.audioBus.playDecodedBuffer !== 'function'
+      ) {
+        return;
+      }
+      const nextSeg = queue[nextIdx];
+      const nextPlan = plans[nextIdx] || null;
+      if (syncMotionToAudio && nextPlan) {
+        this._preloadStagePlan(nextPlan);
+      }
+      const entry = pipeline.createPrefetchEntry({
+        idx: nextIdx,
+        seg: nextSeg,
+        plan: nextPlan,
+        leaseReason: 'proactive_stream_prefetch',
+      });
+      stream.prefetchEntries.set(nextIdx, entry);
+    };
+    stream.startPrefetchIfReady = startStreamPrefetchIfReady;
+
+    this._activeProactiveStream = stream;
+
+    // A lease can be extended by an activity snapshot without changing epoch.
+    const checkExpiry = () => {
+      if (this._activeProactiveStream !== stream) return;
+      if (!current()) {
+        this._cancelL3(stream.id);
+        return;
+      }
+      const deadline = Math.min(payload.expires_at ?? Infinity,
+        shouldSpeak ? this._audioLease?.lease_expires_at ?? 0 : Infinity);
+      if (Number.isFinite(deadline)) {
+        stream.expiryTimer = safeSetTimeout(checkExpiry, Math.max(1, Math.ceil((deadline - this._nowSec()) * 1000)));
+      }
+    };
+    if (bound) checkExpiry();
+
+    if (!stream.done && this.proactiveStreamDoneTimeoutMs > 0) {
+      stream.timer = safeSetTimeout(() => {
+        stream.timer = null;
+        if (stream.done) return;
+        stream.done = true;
+        const wakeFn = stream.wake;
+        stream.wake = null;
+        if (typeof wakeFn === 'function') {
+          try {
+            wakeFn();
+          } catch {}
+        }
+      }, this.proactiveStreamDoneTimeoutMs);
+    }
+
+    const wakeOnAbort = () => {
+      const wakeFn = stream.wake;
+      stream.wake = null;
+      if (typeof wakeFn === 'function') {
+        try {
+          wakeFn();
+        } catch {}
+      }
+    };
+    if (signal) {
+      if (signal.aborted) {
+        wakeOnAbort();
+      } else {
+        signal.addEventListener('abort', wakeOnAbort, { once: true });
+      }
+    }
+
+    try {
+      await prevContinuationPromise;
+      if (isStale()) return { ok: false, aborted: true };
+
+      let prevSegEndedAtMs = Date.now();
+      let prevSegPlayed = false;
+
+      for (let i = 0; ; i += 1) {
+        while (i >= queue.length && !stream.done && !isStale()) {
+          stream.playingIdx = -1;
+          await new Promise((resolve) => {
+            stream.wake = resolve;
+          });
+        }
+        if (isStale()) return { ok: false, aborted: true };
+        if (i >= queue.length) break;
+
+        const segI = queue[i];
+        const planI = plans[i] || null;
+        stream.playingIdx = i;
+
+        const pausePromise =
+          i > 0
+            ? (!speakAllowed()
+                ? abortableDelay(Math.min(1200, this.ttsErrorHoldMs), signal)
+                : (prevSegPlayed
+                    ? pipeline.waitInterSegmentPause(
+                        mergeSegmentPauseContext(queue[i - 1], plans[i - 1]),
+                        mergeSegmentPauseContext(segI, planI),
+                        { elapsedMs: Math.max(0, Date.now() - prevSegEndedAtMs) },
+                      )
+                    : Promise.resolve(true)))
+            : Promise.resolve(true);
+
+        let resI = null;
+        let preparedStream = null;
+        if (i === 0 && useDraft && this._l3Prefetch === draft) {
+          const req = this._buildTtsRequest(resolveSegmentSpeech(segI, this._voiceLangMode), segI, planI, {
+            seedOverride: draft.req.payload.seed,
+          });
+          if (draft.deadline > this._nowSec() && sameSpeechFields(req.payload, draft.req.payload) &&
+              sameSpeechFields(req.dynamicsCtx, draft.req.dynamicsCtx)) {
+            if (draft.response) {
+              preparedStream = draft;
+            } else {
+              stream.prefetchEntries.set(0, {
+                speech: resolveSegmentSpeech(draft.segment, draft.mode), promise: draft.promise,
+                abortCtrl: draft.ctrl,
+              });
+            }
+          } else this._dropL3Prefetch();
+        }
+        const prefEntry = stream.prefetchEntries.get(i) || null;
+        if (prefEntry) {
+          stream.prefetchEntries.delete(i);
+          const [prefResult, pauseOk] = await Promise.all([prefEntry.promise, pausePromise]);
+          if (!pauseOk || isStale()) return { ok: false, aborted: true };
+          if (i === 0 && useDraft) {
+            if (this._l3Prefetch !== draft) return { ok: false, aborted: true };
+            this._dropL3Prefetch();
+            if (isAudioLeaseStaleError(prefResult?.error)) return { ok: false, aborted: true };
+          }
+
+          const liveSpeechI = resolveSegmentSpeech(segI, this._voiceLangMode);
+          const speechMatches = Boolean(
+            prefEntry.speech &&
+            prefEntry.speech.lang === liveSpeechI.lang &&
+            prefEntry.speech.text === liveSpeechI.text,
+          );
+          const val = prefResult && prefResult.ok ? prefResult.value : null;
+          const hasPlayableAudio = Boolean(
+            speakAllowed() &&
+            speechMatches &&
+            val &&
+            (val.audioBuffer || val.pcmInfo || val.lipSyncPcmInfo) &&
+            this.audioBus &&
+            typeof this.audioBus.playDecodedBuffer === 'function',
+          );
+          if (hasPlayableAudio) {
+            startStreamPrefetchIfReady(i + 1);
+            resI = await pipeline.playDecodedSegment({
+              seg: segI,
+              plan: planI,
+              segmentIndex: i,
+              prefResult,
+              liveSpeech: liveSpeechI,
+              deferPresentation: true,
+              retryBeforeStart: true,
+              holdOnError: false,
+            });
+          }
+        } else {
+          const pauseOk = await pausePromise;
+          if (!pauseOk || isStale()) return { ok: false, aborted: true };
+        }
+
+        if (!resI) {
+          if (preparedStream) {
+            if (this._l3Prefetch !== preparedStream) return { ok: false, aborted: true };
+            // Transfer the single in-flight request to the normal stream abort path.
+            safeClearTimeout(preparedStream.timer);
+            this._l3Prefetch = null;
+          }
+          resI = await pipeline.playStreamSegment({
+            preparedStream,
+            seg: segI,
+            plan: planI,
+            segmentIndex: i,
+            deferPresentation: true,
+            emitSegmentStart: true,
+            emitState: true,
+            trackActiveSegment: true,
+            anticipationDuringWait: i === 0,
+            clearAnticipationOnAudioStart: true,
+            afterStreamHook: () => startStreamPrefetchIfReady(i + 1),
+            waitEnd: true,
+            holdOnError: false,
+            leaseReason: `proactive_stream_seg_${i}`,
+          }).finally(() => preparedStream?.ctrl.abort());
+        }
+
+        if (resI.aborted || isStale()) return { ok: false, aborted: true };
+        if (!resI.ok && shouldSpeak) this._reportProactivePlayback('failed');
+        prevSegEndedAtMs = Date.now();
+        prevSegPlayed = Boolean(resI.ok);
+
+        if (i + 1 < queue.length && !stream.prefetchEntries.has(i + 1)) {
+          startStreamPrefetchIfReady(i + 1);
+        }
+      }
+
+      if (isStale()) return { ok: false, aborted: true };
+      if (this._activeProactiveStream === stream) {
+        this._dropProactiveStream();
+      }
+      const outgoing = this.currentEmotion || 'neutral';
+      this.state = 'idle';
+      this.currentEmotion = 'neutral';
+      this.segmentIndex = -1;
+      this.segmentCount = 0;
+      await Promise.resolve(
+        this._settleStageToNeutral({ prevEmotion: outgoing, immediate: false }),
+      ).catch(() => {});
+      if (isStale()) return { ok: false, aborted: true };
+      this._emitState();
+      this._scheduleSubtitleFade(myTurnId);
+      return { ok: true, segments: queue.slice() };
+    } finally {
+      if (signal) {
+        signal.removeEventListener('abort', wakeOnAbort);
+      }
+      safeClearTimeout(stream.timer);
+      stream.timer = null;
+      if (this._activeProactiveStream === stream) {
+        this._dropProactiveStream({ abortPlayback: true });
+      }
+      if (this.turnId === myTurnId) {
+        if (this.stage && typeof this.stage.setAnticipationActive === 'function') {
+          this.stage.setAnticipationActive(false);
+        }
+        await this._finalizeActiveContinuation();
+      }
+      if (this._turnAbortCtrl === ctrl) {
+        this._turnAbortCtrl = null;
+      }
+      if (this.turnId === myTurnId && this.state === 'speaking') {
+        this.state = 'idle';
+        this._emitState();
+      }
+    }
+  }
+
   async _playAuxiliarySegments(
     rawSegments,
     {
       shouldSpeak = true,
+      l3Draft = null,
       commitHistory = false,
       userText = '',
       meta = null,
@@ -4532,6 +5555,10 @@ export class DialogueController {
       return { ok: true, segments: [] };
     }
 
+    if (!l3Draft?.req || !sameSpeechFields(normSegments[0], l3Draft.segment)) {
+      this._dropL3Prefetch();
+      l3Draft = null;
+    }
     const myTurnId = ++this.turnId;
     if (this._turnAbortCtrl) {
       try {
@@ -4599,7 +5626,26 @@ export class DialogueController {
     try {
       for (let i = 0; i < normSegments.length; i += 1) {
         if (isStale()) return { ok: false, aborted: true };
-        const resI = await pipeline.playStreamSegment({
+        let resI;
+        if (i === 0 && l3Draft) {
+          const prefResult = await l3Draft.promise;
+          if (isStale() || this._l3Prefetch !== l3Draft) return { ok: false, aborted: true };
+          const speech = resolveSegmentSpeech(normSegments[0], this._voiceLangMode);
+          const req = this._buildTtsRequest(speech, normSegments[0], planned[0], {
+            seedOverride: l3Draft.req.payload.seed,
+          });
+          this._dropL3Prefetch();
+          if (speakAllowed() && this._l3LeaseValid(l3Draft.epoch) &&
+              prefResult.ok && prefResult.value?.audioBuffer &&
+              sameSpeechFields(req.payload, l3Draft.req.payload) &&
+              sameSpeechFields(req.dynamicsCtx, l3Draft.req.dynamicsCtx)) {
+            resI = await pipeline.playDecodedSegment({
+              seg: normSegments[0], plan: planned[0], segmentIndex: 0,
+              prefResult, liveSpeech: speech, deferPresentation: true, holdOnError: false,
+            });
+          }
+        }
+        if (!resI) resI = await pipeline.playStreamSegment({
           seg: normSegments[i],
           plan: planned[i],
           segmentIndex: i,
@@ -4614,8 +5660,16 @@ export class DialogueController {
           leaseReason: `auxiliary_seg_${i}`,
         });
         if (resI.aborted || isStale()) return { ok: false, aborted: true };
-        if (!speakAllowed() && normSegments.length > 1 && i + 1 < normSegments.length) {
-          await abortableDelay(Math.min(1200, this.ttsErrorHoldMs), signal);
+        if (normSegments.length > 1 && i + 1 < normSegments.length) {
+          if (!speakAllowed()) {
+            await abortableDelay(Math.min(1200, this.ttsErrorHoldMs), signal);
+          } else if (resI.ok) {
+            const pauseOk = await pipeline.waitInterSegmentPause(
+              mergeSegmentPauseContext(normSegments[i], planned[i]),
+              mergeSegmentPauseContext(normSegments[i + 1], planned[i + 1]),
+            );
+            if (!pauseOk || isStale()) return { ok: false, aborted: true };
+          }
         }
       }
 
@@ -4929,6 +5983,53 @@ export class DialogueController {
         this._modelProfile = nextModel;
       }
     }
+    const draft = this._l3Prefetch;
+    const muted = this._globalMuted || this._petFocusMode === 'silent_bubble';
+    if (this._mutedL3Preview && (!muted || this._mutedL3Preview.model !== this._modelProfile)) {
+      this._mutedL3Preview = null;
+    }
+    if (draft) {
+      const revoked = !this._l3LeaseValid(draft.epoch) || this._modelProfile !== draft.model ||
+        Boolean(snap.pending_l2_confirm);
+      // Muting revokes audio. The hub can still commit a silent bubble for
+      // this observation. Keep only its routing fields, never its text or PCM.
+      if (muted && draft.partialZh && draft.model === this._modelProfile) {
+        const { id, observationId, model, epoch, deadline } = draft;
+        this._mutedL3Preview = { id, observationId, model, epoch, deadline };
+      }
+      if (revoked || this._voiceLangMode !== draft.mode) this._dropL3Prefetch({ revoked });
+    }
+    if (this._screenMode !== 'L3' || snap.pending_l2_confirm ||
+        (this._activeProactiveStream?.bound && !this._activeProactiveStream.current()) ||
+        (this._activeProactiveUtterance?.screen_mode === 'L3' &&
+          !this._l3Current(this._activeProactiveUtterance))) {
+      this._cancelL3();
+    }
+    const activePStream = this._activeProactiveStream;
+    if (activePStream) {
+      const lease = this._audioLease;
+      const leaseInvalid = Boolean(
+        activePStream.shouldSpeak &&
+        this.clientId &&
+        lease &&
+        (
+          (lease.owner_client_id && lease.owner_client_id !== this.clientId) ||
+          (activePStream.leaseEpoch > 0 && Number(lease.lease_epoch) !== activePStream.leaseEpoch) ||
+          (lease.lease_expires_at > 0 && this._nowSec() >= lease.lease_expires_at)
+        ),
+      );
+      const voiceSilenced = Boolean(
+        activePStream.shouldSpeak &&
+        (this._globalMuted || (this.clientKind === 'pet' && this._petFocusMode === 'silent_bubble')),
+      );
+      if (
+        voiceSilenced ||
+        this._screenMode === 'L0' ||
+        leaseInvalid
+      ) {
+        this._dropProactiveStream({ abortPlayback: true });
+      }
+    }
     if (Object.prototype.hasOwnProperty.call(snap, 'pending_l2_confirm')) {
       this._pendingL2Confirm = snap.pending_l2_confirm || null;
       this._hasActiveStreamOrPendingL2 = Boolean(this._pendingL2Confirm || this._activeTurnContext);
@@ -5048,6 +6149,14 @@ export class DialogueController {
     const originId = payload.origin_client_id || payload.client_id || null;
     const isFromSelf = Boolean(this.clientId && originId && originId === this.clientId);
 
+    // Reconnect sends a fresh snapshot *before* replaying older events.
+    // Never let replay rewind mode, model or the audio lease underneath it.
+    if (eventType === 'snapshot') this._snapshotSeq = Number(payload.seq ?? -1);
+    else if (Number.isInteger(payload.seq) && payload.seq <= this._snapshotSeq &&
+        (eventType === 'settings_changed' || eventType === 'audio_lease_changed' ||
+          (eventType === 'proactive_utterance' && payload.source === 'screen_proactive' &&
+            payload.phase !== 'cancel'))) return;
+
     switch (eventType) {
       case 'snapshot': {
         this._applySyncSnapshotFields(payload, { eventName: 'snapshot', isFromSelf: false });
@@ -5081,6 +6190,7 @@ export class DialogueController {
           payload.audio_lease && typeof payload.audio_lease === 'object'
             ? payload.audio_lease
             : payload;
+        if (Number(leaseObj.lease_epoch) < Number(this._audioLease?.lease_epoch)) break;
         const nextLease = this.setAudioLease(leaseObj);
         if (this._syncState) {
           this._syncState = { ...this._syncState, audio_lease: nextLease };
@@ -5092,6 +6202,7 @@ export class DialogueController {
           nextLease.owner_client_id !== this.clientId
         ) {
           // Preempted by another client: immediately silence local audio/prefetch (zero dual-voice!)
+          this._dropProactiveStream({ abortPlayback: true });
           this._localTurnLeaseLost = true;
           this._abortTransitionSlot();
           this._abortActivePrefetch();
@@ -5108,6 +6219,7 @@ export class DialogueController {
         break;
       }
       case 'turn_started': {
+        this._cancelL3();
         this._hasActiveStreamOrPendingL2 = true;
         if (isFromSelf && this._activeTurnContext && !this._activeServerTurnId) {
           this._captureServerTurnId(payload.turn_id);
@@ -5127,7 +6239,9 @@ export class DialogueController {
         break;
       }
       case 'turn_transition': {
-        if (!isFromSelf && !this._activeTurnContext) {
+        if (!isFromSelf && !this._activeTurnContext && payload.transition === null) {
+          this._showThinkingMotion(payload);
+        } else if (!isFromSelf && !this._activeTurnContext) {
           const rawTrans =
             payload.transition && typeof payload.transition === 'object'
               ? payload.transition
@@ -5286,6 +6400,12 @@ export class DialogueController {
               .map((t) => t.trim())
           : [];
         const hasTurnFilter = Boolean(payloadTurnId || abortedTurns.length > 0);
+        if (!hasTurnFilter && !this._activeTurnContext &&
+            (this._activeProactiveStream || this._l3Prefetch ||
+             this._activeProactiveUtterance?.screen_mode === 'L3')) {
+          this._cancelL3(payload.utterance_id || null);
+          break;
+        }
         let matchesActiveTurn = true;
         if (this._activeTurnContext || this.state !== 'idle') {
           if (this._activeServerTurnId) {
@@ -5321,6 +6441,7 @@ export class DialogueController {
         break;
       }
       case 'l2_confirm_required': {
+        this._cancelL3();
         const confirmObj =
           payload.confirm && typeof payload.confirm === 'object'
             ? { ...payload.confirm }
@@ -5369,7 +6490,6 @@ export class DialogueController {
         break;
       }
       case 'proactive_utterance': {
-        this._activeProactiveUtterance = { ...payload };
         const shouldSpeakOnThisClient = Boolean(
           this.clientId &&
           payload.audio_target_client_id === this.clientId &&
@@ -5377,6 +6497,98 @@ export class DialogueController {
           !this._globalMuted &&
           !(this.clientKind === 'pet' && this._petFocusMode === 'silent_bubble'),
         );
+        const id = payload.utterance_id;
+        if (payload.phase === 'cancel') {
+          if (id) {
+            if (payload.observation_id && this._activeProactiveStream?.id === id &&
+                payload.observation_id !== this._activeProactiveStream.observationId) break;
+            this._rememberL3(id);
+            if (payload.finish_current === true && this._finishAudibleL3Segment(payload)) break;
+            this._cancelL3(id);
+          }
+          break;
+        }
+        const bound = payload.screen_mode === 'L3' || Boolean(payload.observation_id) ||
+          (payload.source === 'screen_proactive' && Boolean(payload.phase)) ||
+          (payload.phase === 'stream_start' && payload.should_speak === true);
+        if (payload.phase === 'prefetch') {
+          if (shouldSpeakOnThisClient && this._l3Current(payload) &&
+              (!bound || !this._seenL3.has(id))) this._prefetchL3Segment(payload);
+          break;
+        }
+        if (payload.phase === 'stream_start' || (bound && !payload.phase)) {
+          // A new observation can race the first audio heartbeat to the hub.
+          if (payload.screen_mode === 'L3' && this._activeProactiveStream?.finishing &&
+              this._activeProactiveStream.speakAllowed()) {
+            this._rememberL3(id);
+            break;
+          }
+          // Only the lease event or a snapshot grants ownership. A speech
+          // packet may refresh the deadline for that very same lease.
+          const lease = this._audioLease;
+          const epoch = Number(payload.lease_epoch);
+          const preview = this._mutedL3Preview;
+          const silentCommit = preview && preview.id === id && preview.epoch === epoch &&
+            preview.observationId === payload.observation_id && preview.model === payload.model_profile &&
+            preview.deadline > this._nowSec() && payload.phase === 'stream_start' &&
+            payload.should_speak === false && payload.audio_target_client_id === null;
+          if (!id || !this._l3Current(payload) || this._activeProactiveStream?.id === id ||
+              (bound && this._seenL3.has(id) && !silentCommit) ||
+              (payload.segment_index != null && payload.segment_index !== 0) ||
+              (lease && epoch < lease.lease_epoch)) break;
+          const startSegs = Array.isArray(payload.segments)
+            ? payload.segments.map((s) => normalizeSegmentRecord(s)).filter((s) => s.zh || s.ja)
+            : [];
+          if (!startSegs.length) break;
+          if (shouldSpeakOnThisClient) {
+            if (!lease || epoch !== lease.lease_epoch || lease.owner_client_id !== this.clientId) break;
+            if (Number.isFinite(payload.lease_expires_at)) {
+              if (payload.lease_expires_at <= this._nowSec()) break;
+              lease.lease_expires_at = Math.max(payload.lease_expires_at, lease.lease_expires_at);
+            }
+            if (!this._l3LeaseValid(epoch)) break;
+          }
+          if (bound) {
+            this._mutedL3Preview = null;
+            this._rememberL3(id);
+          }
+          this._dropProactiveStream({ abortPlayback: true });
+          this._activeProactiveUtterance = {
+            ...payload,
+            segments: startSegs.map((s) => ({ ...s })),
+          };
+          if (typeof this.onProactiveUtterance === 'function') {
+            try {
+              this.onProactiveUtterance({ ...payload, willSpeakLocally: shouldSpeakOnThisClient });
+            } catch {}
+          }
+          if (this.state === 'idle' && this._activeProactiveUtterance?.utterance_id === id &&
+              this._l3Current(payload)) {
+            this._playStreamingProactiveUtterance(
+              { ...payload, segments: startSegs },
+              { shouldSpeak: shouldSpeakOnThisClient },
+            ).catch(() => this._cancelL3(id));
+          }
+          break;
+        }
+        if (payload.phase === 'stream_append') {
+          this._handleProactiveStreamAppend(payload);
+          break;
+        }
+        if (payload.phase === 'stream_done') {
+          this._handleProactiveStreamDone(payload);
+          break;
+        }
+        if (payload.phase || (payload.source === 'screen_proactive' && this._screenMode === 'L0') ||
+            (payload.expires_at != null && !(payload.expires_at > this._nowSec())) ||
+            (this._audioLease && Number(payload.lease_epoch) < this._audioLease.lease_epoch)) break;
+        this._dropProactiveStream({ abortPlayback: true });
+        this._activeProactiveUtterance = { ...payload };
+        const draft = this._l3Prefetch;
+        if (draft && (!shouldSpeakOnThisClient || draft.id !== payload.utterance_id ||
+            draft.epoch !== Number(payload.lease_epoch) || !this._l3LeaseValid(draft.epoch))) {
+          this._dropL3Prefetch();
+        }
         if (shouldSpeakOnThisClient && Number.isFinite(Number(payload.lease_epoch)) && Number(payload.lease_epoch) > 0) {
           this.setAudioLease({
             owner_client_id: this.clientId,
@@ -5403,6 +6615,7 @@ export class DialogueController {
           Promise.resolve(
             this._playAuxiliarySegments(payload.segments, {
               shouldSpeak: shouldSpeakOnThisClient,
+              l3Draft: this._l3Prefetch,
               commitHistory: false,
             }),
           ).catch(() => {});
@@ -5462,7 +6675,7 @@ export class DialogueController {
 
     const url =
       `/api/events/stream?client_id=${encodeURIComponent(this.clientId)}` +
-      `&client_kind=${encodeURIComponent(this.clientKind)}`;
+      `&client_kind=${encodeURIComponent(this.clientKind)}&l3_prefetch=1`;
     let es;
     try {
       es = new EventSourceCtor(url);
@@ -5478,6 +6691,7 @@ export class DialogueController {
     es.onerror = () => {
       if (this._eventSource !== es) return;
       this._sseConnected = false;
+      this._cancelL3();
     };
 
     for (let i = 0; i < FROZEN_18_SSE_EVENTS.length; i += 1) {
@@ -5494,6 +6708,7 @@ export class DialogueController {
   }
 
   disconnectEventStream() {
+    this._cancelL3();
     if (this._sseReconnectTimer !== null) {
       safeClearTimeout(this._sseReconnectTimer);
       this._sseReconnectTimer = null;

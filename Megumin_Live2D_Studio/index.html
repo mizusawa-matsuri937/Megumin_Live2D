@@ -294,15 +294,36 @@ try {
             id="btnModelGeminiFlash"
             data-model-profile="gemini_flash"
             aria-pressed="false"
-            title="Gemini 3.6 Flash (gemini-3.6-flash) · 微思考档位 (reasoning_effort=minimal，极速近零思考) · 需在 Megumin_Live2D_Studio/.env 配置 GEMINI_API_KEY"
-          ><span class="model-key-dot" id="dotModelGeminiFlash" aria-hidden="true"></span><span class="model-btn-label">3.6 Flash</span></button>
+            title="Gemini 3.8 Flash (gemini-3.8-flash) · 低思考档位 (reasoning_effort=low，最低支持思考强度) · 需在 Megumin_Live2D_Studio/.env 配置 GEMINI_API_KEY"
+          ><span class="model-key-dot" id="dotModelGeminiFlash" aria-hidden="true"></span><span class="model-btn-label">3.8 Flash</span></button>
           <button
             type="button"
-            id="btnModelGeminiHydrogen"
-            data-model-profile="gemini_hydrogen"
+            id="btnModelGeminiHelium"
+            data-model-profile="gemini_helium"
             aria-pressed="false"
-            title="Gemini 4 Hydrogen (gemini-4-hydrogen) · 低思考档位 (reasoning_effort=low，最低思考开销) · 需在 Megumin_Live2D_Studio/.env 配置 GEMINI_API_KEY"
-          ><span class="model-key-dot" id="dotModelGeminiHydrogen" aria-hidden="true"></span><span class="model-btn-label">4 Hydrogen</span></button>
+            title="Gemini Helium (gemini-helium) · 微思考档位 (reasoning_effort=minimal，极速近零思考) · 需在 Megumin_Live2D_Studio/.env 配置 GEMINI_API_KEY"
+          ><span class="model-key-dot" id="dotModelGeminiHelium" aria-hidden="true"></span><span class="model-btn-label">Helium</span></button>
+          <button
+            type="button"
+            id="btnModelOpenAILuna"
+            data-model-profile="openai_luna"
+            aria-pressed="false"
+            title="OpenAI GPT-6 Luna (gpt-6-luna) · 需在 Megumin_Live2D_Studio/.env 配置 OPENAI_API_KEY"
+          ><span class="model-key-dot" aria-hidden="true"></span><span class="model-btn-label">GPT-6 Luna</span></button>
+          <button
+            type="button"
+            id="btnModelOpenAITerra"
+            data-model-profile="openai_terra"
+            aria-pressed="false"
+            title="OpenAI GPT-6.1 Terra (gpt-6.1-terra) · 需在 Megumin_Live2D_Studio/.env 配置 OPENAI_API_KEY"
+          ><span class="model-key-dot" aria-hidden="true"></span><span class="model-btn-label">GPT-6.1 Terra</span></button>
+          <button
+            type="button"
+            id="btnModelOpenAIChat"
+            data-model-profile="openai_chat"
+            aria-pressed="false"
+            title="OpenAI Chat Latest (chat-latest) · 需在 Megumin_Live2D_Studio/.env 配置 OPENAI_API_KEY"
+          ><span class="model-key-dot" aria-hidden="true"></span><span class="model-btn-label">Chat Latest</span></button>
         </div>
       </div>
 
@@ -401,9 +422,28 @@ try {
 
           <div class="memory-actions">
             <button class="btn" id="btnRefreshMemory" type="button" title="从服务端重新读取长期记忆画像与三视图">🔄 刷新画像</button>
-            <button class="btn" id="btnClearSessionMem" type="button" title="仅清空短期 25 轮对话滑窗，完整保留长期记忆与待整理归档">🗑 清空短期</button>
-            <button class="btn danger" id="btnClearAllMem" type="button" title="清空全部短期对话、长期画像、共同回忆、未完约定与快照">💣 清空全部</button>
+            <button class="btn" id="btnClearSessionMem" type="button" title="仅清空短期对话，保留长期记忆、活动记忆与参考图">🗑 清空短期</button>
+            <button class="btn danger" id="btnClearAllMem" type="button" title="清空全部短期对话、长期画像、共同回忆、未完约定、快照、活动记忆与参考图">💣 清空全部</button>
           </div>
+
+          <details class="activity-library" id="activityLibrary">
+            <summary>活动记忆 <span>作品笔记与角色参考图</span></summary>
+            <div class="activity-toolbar">
+              <label class="chat-toggle">
+                <input type="checkbox" id="activityPortraits" disabled>
+                保存并使用角色参考图
+              </label>
+              <button class="mem-icon-btn" type="button" id="activityRefresh">刷新</button>
+              <button class="mem-icon-btn danger" type="button" id="activityDeletePortraits" disabled>清空参考图</button>
+            </div>
+            <p class="activity-policy" id="activityPolicy">已保存的笔记和参考图在重启后保留。清空短期对话不会删除它们。</p>
+            <div class="activity-toolbar">
+              <select id="activityTopic" aria-label="选择活动或作品" disabled></select>
+              <button class="mem-icon-btn danger" type="button" id="activityDeleteTopic" disabled>删除整组</button>
+            </div>
+            <div class="activity-note-list" id="activityNotes"></div>
+            <div class="activity-status" id="activityStatus" role="status"></div>
+          </details>
 
           <form class="memory-add-form hidden" id="memoryAddForm" novalidate>
             <div class="memory-add-head">
@@ -861,7 +901,13 @@ try {
           <input type="number" id="qTopP" value="0.85" step="0.05" min="0.1" max="1.0" />
         </div>
         <div class="field">
-          <label for="seedInput">Seed</label>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+            <label for="seedInput">Seed</label>
+            <label class="chat-toggle" style="justify-content:flex-start;" title="勾选后在 AI 对话模式下固定使用当前 Seed；未勾选且开启「动态情绪音量/语速」时每段自动随机（直接配音模式始终保留手动 Seed）">
+              <input type="checkbox" id="chkLockTtsSeed" />
+              <span>锁定</span>
+            </label>
+          </div>
           <input type="number" id="seedInput" value="42" step="1" />
         </div>
       </div>
@@ -1546,6 +1592,7 @@ function updateEngineBadges() {
 
 const AUDIO_DRIVER_STORAGE_KEY = 'megumin_audio_driver_v2';
 const DYNAMIC_AUDIO_STORAGE_KEY = 'megumin_dynamic_audio_v1';
+const LOCK_TTS_SEED_STORAGE_KEY = 'megumin_lock_tts_seed_v1';
 const MASTER_VOLUME_STORAGE_KEY = 'megumin_master_volume_v1';
 const COSTUME_STATE_STORAGE_KEY = 'megumin_costume_state_v1';
 const CAMERA_MODE_STORAGE_KEY = 'megumin_camera_mode_v1';
@@ -1725,6 +1772,17 @@ function loadInitialDynamicAudioEnabled() {
   return true;
 }
 
+function loadInitialLockTtsSeed() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(LOCK_TTS_SEED_STORAGE_KEY);
+      if (raw === '1' || raw === 'true') return true;
+      if (raw === '0' || raw === 'false') return false;
+    }
+  } catch {}
+  return false;
+}
+
 function loadInitialMasterVolume() {
   try {
     if (typeof localStorage !== 'undefined') {
@@ -1761,13 +1819,22 @@ function persistModelProfile(profileId) {
   } catch {}
 }
 
-const KNOWN_MODEL_PROFILES = ['deepseek', 'gemini_flash', 'gemini_hydrogen'];
-const initialSavedModelProfile = loadSavedModelProfile();
+const KNOWN_MODEL_PROFILES = Array.from(
+  document.querySelectorAll('#llmModelSeg [data-model-profile]'),
+  (btn) => btn.dataset.modelProfile,
+);
+const rawSavedModelProfile = loadSavedModelProfile();
+const initialSavedModelProfile =
+  rawSavedModelProfile === 'gemini_hydrogen' ? 'gemini_helium' : rawSavedModelProfile;
 if (KNOWN_MODEL_PROFILES.includes(initialSavedModelProfile)) {
   uiState.selectedModelProfile = initialSavedModelProfile;
+  if (rawSavedModelProfile === 'gemini_hydrogen') {
+    persistModelProfile('gemini_helium');
+  }
 }
 
 const initialDynamicAudioEnabled = loadInitialDynamicAudioEnabled();
+const initialLockTtsSeed = loadInitialLockTtsSeed();
 const initialMasterVolume = loadInitialMasterVolume();
 
 function setAudioRecoverBannerVisible(visible) {
@@ -3183,6 +3250,10 @@ function updateChatStatusLine(chatSt) {
   }
 }
 
+function modelKeyHint(entry) {
+  return entry?.missing_api_key_hint || 'API Key';
+}
+
 function resolveSelectedModelEntry(cfg, profileId = uiState.selectedModelProfile) {
   if (!cfg || typeof cfg !== 'object') return null;
   const models = Array.isArray(cfg.available_models) ? cfg.available_models : [];
@@ -3204,7 +3275,7 @@ function resolveSelectedModelEntry(cfg, profileId = uiState.selectedModelProfile
     base_url: String(cfg.base_url || ''),
     reasoning_effort: cfg.reasoning_effort ?? null,
     api_key_configured: Boolean(cfg.api_key_configured),
-    missing_api_key_hint: String(cfg.missing_api_key_hint || 'DEEPSEEK_API_KEY'),
+    missing_api_key_hint: modelKeyHint(cfg),
   };
 }
 
@@ -3249,11 +3320,7 @@ function updateLlmStatusPill(cfg, errMsg) {
       ? entry.reasoning_effort.trim()
       : null;
   const effortHint = effort ? ` · reasoning_effort=${effort}` : '';
-  const keyHint = String(
-    entry.missing_api_key_hint ||
-    cfg.missing_api_key_hint ||
-    (String(entry.id || '').startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY'),
-  );
+  const keyHint = modelKeyHint(entry);
 
   if (entry.api_key_configured) {
     dot.className = 'status-dot on';
@@ -3295,6 +3362,7 @@ dialogueController = new DialogueController({
     temperature: parseFloat($('qTemp').value || '0.7'),
     top_p: parseFloat($('qTopP').value || '0.85'),
     seed: parseInt($('seedInput').value || '42', 10),
+    lockSeed: Boolean($('chkLockTtsSeed')?.checked),
     dynamicAudioEnabled: Boolean($('chkDynamicAudio')?.checked ?? true),
     masterVolume: parseFloat($('masterVolume')?.value ?? '1.0'),
   }),
@@ -3344,6 +3412,18 @@ dialogueController = new DialogueController({
       dialogueController.getTimersState();
     }
   },
+  onProactiveCancel: (id) => {
+    if (petViewState.activeProactiveId === id && petViewState.bubbleIsProactive) {
+      hidePetBubbleUI({ keepProactiveId: false });
+    }
+    renderProactiveReplyBanner();
+  },
+  onProactivePlayback: (info) => {
+    postPetBridgeMessage({
+      type: 'activityStateChanged',
+      ...info,
+    });
+  },
   onProactiveUtterance: (payload) => {
     healIdleErrorStateBeforeProactive(dialogueController);
     if (payload && payload.willSpeakLocally === true) {
@@ -3354,7 +3434,8 @@ dialogueController = new DialogueController({
   onSyncStateChange: (syncSnap, meta) => {
     handleRemoteSyncStateUI(syncSnap, meta);
   },
-  onRemoteTurnEvent: (evType) => {
+  onRemoteTurnEvent: (evType, payload) => {
+    if (evType === 'memory_updated' && payload?.scope === 'all') $('activityLibrary').open = false;
     if (evType === 'turn_started') {
       petViewState.bubbleIsProactive = false;
       petViewState.bubbleTagLabel = '';
@@ -3444,6 +3525,7 @@ function setStudioMode(mode) {
   $('btnMotionLab').classList.toggle('active', isLab);
 
   $('chatModePanel').classList.toggle('hidden', !isChat);
+  if (!isChat) $('activityLibrary').open = false;
   $('ttsModePanel').classList.toggle('hidden', !isTts);
   $('labModePanel').classList.toggle('hidden', !isLab);
 
@@ -3470,12 +3552,7 @@ function getValidModelProfileIds(cfg = uiState.llmConfig) {
       .map((m) => (m && typeof m.id === 'string' ? m.id.trim() : ''))
       .filter(Boolean);
   }
-  const ids = [];
-  document.querySelectorAll('#llmModelSeg [data-model-profile]').forEach((btn) => {
-    const id = typeof btn.dataset.modelProfile === 'string' ? btn.dataset.modelProfile.trim() : '';
-    if (id) ids.push(id);
-  });
-  return ids.length > 0 ? ids : [...KNOWN_MODEL_PROFILES];
+  return KNOWN_MODEL_PROFILES;
 }
 
 function syncModelProfileButtons(profileId = uiState.selectedModelProfile, cfg = uiState.llmConfig) {
@@ -3505,6 +3582,7 @@ function syncModelProfileButtons(profileId = uiState.selectedModelProfile, cfg =
     btn.setAttribute('aria-pressed', String(isActive));
 
     const entry = byId.get(id) || null;
+    btn.disabled = byId.size > 0 && !entry;
     const labelEl = btn.querySelector('.model-btn-label');
     if (entry && typeof entry.short_label === 'string' && entry.short_label.trim() && labelEl) {
       labelEl.textContent = entry.short_label.trim();
@@ -3525,15 +3603,10 @@ function syncModelProfileButtons(profileId = uiState.selectedModelProfile, cfg =
 
     if (isMock) {
       const displayLabel = entry?.label || entry?.short_label || labelEl?.textContent || id;
-      const defaultModelById =
-        id === 'gemini_flash'
-          ? 'gemini-3.6-flash'
-          : (id === 'gemini_hydrogen' ? 'gemini-4-hydrogen' : 'deepseek-flash');
-      const modelName = entry?.model || defaultModelById;
+      const modelName = entry?.model || id;
       btn.title = `${displayLabel} (${modelName}) · 当前为 Mock 离线模式（不调用外部 API）`;
     } else if (entry) {
-      const keyHint =
-        entry.missing_api_key_hint || (id.startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY');
+      const keyHint = modelKeyHint(entry);
       const effortSuffix =
         entry.reasoning_effort === 'none'
           ? '（非思考极速直出）'
@@ -3542,7 +3615,7 @@ function syncModelProfileButtons(profileId = uiState.selectedModelProfile, cfg =
             : (entry.reasoning_effort === 'low' ? '（最低思考开销）' : ''));
       const effortPart = entry.reasoning_effort
         ? `思考档位: reasoning_effort=${entry.reasoning_effort}${effortSuffix}`
-        : '标准直出（无额外思考开销）';
+        : '模型默认思考设置';
       const keyPart = entry.api_key_configured
         ? `${keyHint} 已配置`
         : `未配置 ${keyHint}（请在 Megumin_Live2D_Studio/.env 中配置）`;
@@ -3577,9 +3650,7 @@ function setModelProfileUI(profileId, { persist = true, silent = true } = {}) {
     const label = entry?.short_label || entry?.label || nextProfile;
     const isMock = String(uiState.llmConfig?.provider || '') === 'mock';
     if (!isMock && uiState.llmConfig && entry && !entry.api_key_configured) {
-      const keyHint =
-        entry.missing_api_key_hint ||
-        (nextProfile.startsWith('gemini') ? 'GEMINI_API_KEY' : 'DEEPSEEK_API_KEY');
+      const keyHint = modelKeyHint(entry);
       showToast(`对话模型: ${label}（未配置 ${keyHint}）`);
     } else {
       showToast(`对话模型: ${label}`);
@@ -3917,6 +3988,7 @@ async function clearDialogueHistoryUI(scope = 'session') {
   clearChatMessagesUI();
   updateTurnBadge(0);
   if (targetScope === 'all') {
+    $('activityLibrary').open = false;
     const prevLtm = uiState.memoryProfile?.ltm;
     const emptyLtm = buildEmptyLtmState({
       enabled: prevLtm?.enabled ?? true,
@@ -3965,7 +4037,7 @@ async function clearDialogueHistoryUI(scope = 'session') {
 
 function stopAudioUnified() {
   stopMotionRehearsalUI({ silent: true });
-  if (dialogueController && dialogueController.state !== 'idle') {
+  if (dialogueController) {
     dialogueController.interrupt({ reason: 'manual_stop' });
   } else {
     audioBus.stop({ resetEngine: true });
@@ -4729,8 +4801,8 @@ async function runMotionRehearsalUI(sceneId = 'angry_settle') {
   const chain = [
     {
       emotion: 'proud',
-      zh: '哼哼，既然你诚心请教，本大魔法师就指点你一下吧！',
-      ja: 'ふふん、そこまで言うならこの大魔法使いが教えてあげましょう！',
+      zh: '既然你诚心请教，本大魔法师就指点你一下吧！',
+      ja: 'まあ、そこまで言うならこの大魔法使いが教えてあげましょう！',
       label: '段1/4 得意自豪',
       offset: 0.2,
     },
@@ -6208,6 +6280,185 @@ document.querySelectorAll('#voiceLangSeg [data-voice-lang]').forEach((btn) => {
   });
 });
 
+// The activity catalogue is local. Read only while expanded, and only fetch
+// thumbnails in the visible portion of the selected work.
+function setupActivityLibrary() {
+  const api = '/api/memory/activities';
+  const library = $('activityLibrary');
+  const topic = $('activityTopic');
+  const notes = $('activityNotes');
+  const portraits = $('activityPortraits');
+  const clear = $('activityDeletePortraits');
+  const forget = $('activityDeleteTopic');
+  const refresh = $('activityRefresh');
+  const status = $('activityStatus');
+  let catalogue = [];
+  let request = null;
+  let saving = false;
+
+  function release(img) {
+    img.pending?.abort();
+    img.pending = null;
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.removeAttribute('src');
+  }
+
+  async function load(img) {
+    if (img.src || img.pending) return;
+    const controller = new AbortController();
+    img.pending = controller;
+    try {
+      const res = await fetch(api + '/portrait?id=' + img.dataset.note, {
+        cache: 'no-store', signal: controller.signal,
+      });
+      if (!res.ok) throw new Error();
+      const blob = await res.blob();
+      if (blob.type !== 'image/jpeg') throw new Error();
+      if (!controller.signal.aborted) img.src = URL.createObjectURL(blob);
+    } catch {
+      if (!controller.signal.aborted) img.alt = '暂无图';
+    } finally {
+      if (img.pending === controller) img.pending = null;
+    }
+  }
+
+  const visible = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting && library.open && notes.contains(target)) load(target);
+      else release(target);
+    }
+  });
+
+  function resetNotes() {
+    visible.disconnect();
+    notes.querySelectorAll('img').forEach(release);
+    notes.replaceChildren();
+  }
+
+  function active() {
+    return catalogue.find(work => String(work.id) === topic.value);
+  }
+
+  function renderNotes() {
+    resetNotes();
+    const work = active();
+    forget.disabled = saving || !work;
+    if (!work) return;
+    for (const note of work.notes) {
+      const row = document.createElement('div');
+      row.className = 'activity-note';
+      if (note.has_portrait && Number.isSafeInteger(note.id)) {
+        const img = document.createElement('img');
+        img.alt = '参考图';
+        img.dataset.note = String(note.id);
+        row.append(img);
+        visible.observe(img);
+      }
+      const body = document.createElement('div');
+      const label = document.createElement('strong');
+      const detail = document.createElement('span');
+      label.textContent = note.label;
+      detail.textContent = note.detail;
+      body.append(label, detail);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'mem-icon-btn danger';
+      remove.textContent = '删除';
+      remove.setAttribute('aria-label', '删除笔记 ' + note.label);
+      remove.onclick = () => {
+        if (window.confirm('从活动记忆中删除这条笔记和关联的参考图？')) {
+          change({ action: 'delete_note', id: note.id });
+        }
+      };
+      row.append(body, remove);
+      notes.append(row);
+    }
+  }
+
+  function unload() {
+    request?.abort();
+    request = null;
+    resetNotes();
+    catalogue = [];
+    topic.replaceChildren();
+    status.textContent = '';
+    clear.disabled = portraits.disabled = forget.disabled = topic.disabled = true;
+  }
+
+  async function read() {
+    const selected = topic.value;
+    unload();
+    if (!library.open || saving) return;
+    const controller = new AbortController();
+    request = controller;
+    status.textContent = '正在读取活动记忆…';
+    try {
+      const res = await fetch(api, { cache: 'no-store', signal: controller.signal });
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok || !data.ok || !Array.isArray(data.activities)) throw new Error();
+      catalogue = data.activities;
+      portraits.checked = data.portraits_enabled === true;
+      portraits.disabled = false;
+      $('activityPolicy').textContent = portraits.checked
+        ? '只保留虚构角色的局部参考图。L3 再次匹配作品时，可将相关参考图交给当前模型。清空短期会保留活动记忆。'
+        : '已停止收集和发送参考图。已存图片仍可在本机查看或删除，清空短期会保留活动记忆。';
+      clear.disabled = !catalogue.some(work => work.notes.some(n => n.has_portrait));
+      topic.add(new Option(catalogue.length ? '选择活动或作品（' + catalogue.length + '）' : '暂无活动记忆', ''));
+      for (const work of catalogue) {
+        topic.add(new Option(work.topic + ' · ' + work.notes.length + ' 条', String(work.id)));
+      }
+      topic.disabled = !catalogue.length;
+      if (selected && catalogue.some(work => String(work.id) === selected)) topic.value = selected;
+      status.textContent = '';
+      renderNotes();
+    } catch {
+      if (!controller.signal.aborted) status.textContent = '暂时无法读取活动记忆，请刷新重试。';
+    }
+  }
+
+  async function change(payload) {
+    if (saving) return;
+    saving = refresh.disabled = true;
+    library.setAttribute('aria-busy', 'true');
+    topic.disabled = portraits.disabled = forget.disabled = clear.disabled = true;
+    notes.querySelectorAll('button').forEach(button => { button.disabled = true; });
+    try {
+      const res = await fetch(api, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), cache: 'no-store',
+      });
+      if (!res.ok || !(await res.json()).ok) throw new Error();
+    } catch {
+      showToast('活动记忆更新失败，请重试。');
+    } finally {
+      saving = refresh.disabled = false;
+      library.removeAttribute('aria-busy');
+      if (library.open) read();
+    }
+  }
+
+  portraits.onchange = () => change({ action: 'set_portraits', enabled: portraits.checked });
+  clear.onclick = () => {
+    if (window.confirm('清空所有作品的角色参考图？文字笔记会保留。')) change({ action: 'delete_portraits' });
+  };
+  forget.onclick = () => {
+    const work = active();
+    if (work && window.confirm('从活动记忆中删除「' + work.topic + '」的全部笔记和参考图？')) {
+      change({ action: 'delete_topic', id: work.id });
+    }
+  };
+  topic.onchange = renderNotes;
+  refresh.onclick = read;
+  library.ontoggle = () => library.open ? read() : unload();
+  $('memoryProfileDetails').addEventListener('toggle', e => {
+    if (!e.currentTarget.open) library.open = false;
+  });
+  window.addEventListener('pagehide', () => { library.open = false; unload(); });
+}
+
+if (!isPetMode) setupActivityLibrary();
+
 $('memoryProfileDetails').addEventListener('toggle', (e) => {
   if (e.currentTarget.open) {
     getMemoryProfileUI();
@@ -6351,8 +6602,12 @@ $('btnEngineUnload').addEventListener('click', async () => {
 
 async function handleRecoverBlockedAudio() {
   try {
-    await audioBus.retryBlockedAudio();
+    const recovery = await audioBus.retryBlockedAudio();
     setAudioRecoverBannerVisible(false);
+    if (recovery?.unlockedOnly) {
+      showToast('已尝试恢复声音，下次发言时生效');
+      return true;
+    }
     if (audioActivitySyncReady && isPetMode && typeof notifyPetTransientNotice === 'function') {
       notifyPetTransientNotice('音频已恢复并开始播报', '🔊 音频已恢复', 2600);
     }
@@ -6530,6 +6785,18 @@ function setMasterVolumeUI(multiplier) {
 $('chkDynamicAudio').addEventListener('change', (e) => {
   setDynamicAudioEnabledUI(Boolean(e.currentTarget.checked));
 });
+if ($('chkLockTtsSeed')) {
+  $('chkLockTtsSeed').checked = initialLockTtsSeed;
+  $('chkLockTtsSeed').addEventListener('change', (e) => {
+    const locked = Boolean(e.currentTarget.checked);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LOCK_TTS_SEED_STORAGE_KEY, locked ? '1' : '0');
+      }
+    } catch {}
+    showToast(locked ? '已锁定：对话模式固定使用当前 Seed' : '已解锁：对话模式将逐段随机 Seed');
+  });
+}
 $('masterVolume').addEventListener('input', (e) => {
   setMasterVolumeUI(parseFloat(e.currentTarget.value));
 });
@@ -7045,16 +7312,12 @@ function refreshPetTopStackPlacement(preferredPlacement = null) {
     topStackHeight: estStackH,
     preferLeftOnFlip: Boolean(lay.preferLeftOnFlip),
   });
-  if (
-    placement === 'above' &&
-    ((preferredPlacement === 'side_left' && stageLeft >= 324) ||
-      (preferredPlacement === 'side_right' && vw - (stageLeft + charW) >= 324))
-  ) {
-    const stageTopPx = vh - (stageBottom + charH);
-    const hatTopPx = stageTopPx + charH * hatMinYNorm;
-    if (hatTopPx - 10 < estStackH) {
-      placement = preferredPlacement;
-    }
+  // The native window has transparent gutters on both sides, sometimes
+  // extending beyond the physical display. Only AppKit knows the real headroom.
+  const nativeSide = preferredPlacement || lay.nativePlacement;
+  if ((nativeSide === 'side_left' && stageLeft >= 324) ||
+      (nativeSide === 'side_right' && vw - (stageLeft + charW) >= 324)) {
+    placement = nativeSide;
   }
   topStack.dataset.bubblePlacement = placement;
   lay.bubblePlacement = placement;
@@ -7103,6 +7366,7 @@ function applyPetViewportLayoutUI(detail = {}) {
   lay.hatTopFromBottom = hatTopFromBottom;
   lay.hatTopPx = hatTopPx;
   lay.preferLeftOnFlip = preferLeftOnFlip;
+  lay.nativePlacement = validPlacement;
   lay.hasNativeLayout = true;
 
   if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style) {
@@ -7550,6 +7814,7 @@ function setPetMiniInputVisibleUI(visible, opts = {}) {
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const nextVisible = Boolean(visible);
   petViewState.miniInputVisible = nextVisible;
+  if (!nextVisible) petViewState.composing = false;
   const barEl = $('petMiniInputBar');
   const taEl = $('petMiniTextarea');
   if (barEl) {
@@ -7962,12 +8227,6 @@ async function setPetFocusMuteModeUI(mode, opts = {}) {
   }
 
   const becomingSilent = petViewState.focusMode === 'silent_bubble' || petViewState.globalMuted;
-  const currentScreenMode =
-    typeof petViewState.screenMode === 'string' ? petViewState.screenMode.trim().toUpperCase() : '';
-  const downgradedFromL4 = becomingSilent && currentScreenMode === 'L4';
-  if (downgradedFromL4) {
-    petViewState.screenMode = 'L2';
-  }
 
   if (typeof dialogueController !== 'undefined' && dialogueController) {
     dialogueController._petFocusMode = petViewState.focusMode;
@@ -7983,14 +8242,6 @@ async function setPetFocusMuteModeUI(mode, opts = {}) {
   if (typeof syncPetMuteButtonUI === 'function') {
     syncPetMuteButtonUI();
   }
-  if (downgradedFromL4) {
-    const downgradeMsg = '已切入专注静音，看屏模式已自动从 L4 降回 L2。';
-    if (isPetMode && typeof notifyPetTransientNotice === 'function') {
-      notifyPetTransientNotice(downgradeMsg, '🔇 已静音并降回 L2', 4200);
-    } else if (typeof showToast === 'function') {
-      showToast(`🔇 ${downgradeMsg}`);
-    }
-  }
 
   if (
     safeOpts.sync !== false &&
@@ -8002,9 +8253,6 @@ async function setPetFocusMuteModeUI(mode, opts = {}) {
       pet_focus_mode: petViewState.focusMode,
       global_muted: petViewState.globalMuted,
     };
-    if (downgradedFromL4) {
-      syncPatch.screen_mode = 'L2';
-    }
     await dialogueController.updateSyncState(syncPatch);
   }
   return typeof getPetModeStateUI === 'function'
@@ -8090,17 +8338,6 @@ function applyPetScreenModeUI(rawMode, opts = {}) {
   }
   const nextMode = rawNext;
   petViewState.screenMode = nextMode;
-  if (nextMode === 'L4') {
-    petViewState.focusMode = 'normal';
-    petViewState.globalMuted = false;
-    if (typeof dialogueController !== 'undefined' && dialogueController) {
-      dialogueController._petFocusMode = 'normal';
-      dialogueController._globalMuted = false;
-    }
-    if (typeof syncPetMuteButtonUI === 'function') {
-      syncPetMuteButtonUI();
-    }
-  }
   const enteredL4 = prevMode !== 'L4' && nextMode === 'L4';
   const suppressWarn = Boolean(
     safeOpts.silent === true ||
@@ -8111,8 +8348,11 @@ function applyPetScreenModeUI(rawMode, opts = {}) {
   const shouldWarn = !suppressWarn && nextMode === 'L4' && (enteredL4 || safeOpts.forceWarn === true);
   let warned = false;
   if (shouldWarn) {
-    const warnBody = '已开启极速连拍与全场景随时允许出声（含视频/后台音，并已自动解除静音），Token 消耗极快；不用时请右键切回 L2 或 L0。';
-    const warnTag = '⚡ L4 超级模式已开启（极速连拍 · 全场景出声 · 高耗 Token）';
+    const isSilentNow = petViewState.focusMode === 'silent_bubble' || petViewState.globalMuted;
+    const warnBody = isSilentNow
+      ? '已开启极速连拍（当前为纯气泡静音模式，仅显示气泡不出声），Token 消耗极快；不用时请右键切回 L2 或 L0。'
+      : '已开启极速连拍（遵循当前静音与全屏出声设置，可随时切为纯气泡静音），Token 消耗极快；不用时请右键切回 L2 或 L0。';
+    const warnTag = '⚡ L4 超级模式已开启（极速连拍 · 高耗 Token）';
     if (isPetMode) {
       warned = Boolean(notifyPetTransientNotice(warnBody, warnTag, 5200));
     } else if (typeof showToast === 'function') {
@@ -8126,9 +8366,7 @@ function applyPetScreenModeUI(rawMode, opts = {}) {
     dialogueController &&
     typeof dialogueController.updateSyncState === 'function'
   ) {
-    const syncPatch = nextMode === 'L4'
-      ? { screen_mode: nextMode, pet_focus_mode: 'normal', global_muted: false }
-      : { screen_mode: nextMode };
+    const syncPatch = { screen_mode: nextMode };
     dialogueController
       .updateSyncState(syncPatch)
       .catch((err) => console.warn('[pet-menu]', err));
@@ -8161,11 +8399,6 @@ function handleRemoteSyncStateUI(syncSnap, meta = {}) {
   }
   if (typeof syncSnap.screen_mode === 'string' && syncSnap.screen_mode.trim()) {
     applyPetScreenModeUI(syncSnap.screen_mode, { forceWarn: false, syncToHub: false });
-  } else if (
-    (petViewState.focusMode === 'silent_bubble' || petViewState.globalMuted) &&
-    String(petViewState.screenMode || '').trim().toUpperCase() === 'L4'
-  ) {
-    petViewState.screenMode = 'L2';
   }
   if (typeof dialogueController !== 'undefined' && dialogueController) {
     dialogueController._petFocusMode = petViewState.focusMode;
@@ -8289,16 +8522,97 @@ function readFileAsDataUrl(file) {
   });
 }
 
+async function transcodeBrowserImageBlobForStaging(file, maxBytes = 6 * 1024 * 1024) {
+  if (
+    typeof Blob === 'undefined' ||
+    !(file instanceof Blob) ||
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function' ||
+    typeof Image === 'undefined'
+  ) {
+    return null;
+  }
+  const rawDataUrl = await readFileAsDataUrl(file);
+  if (!rawDataUrl) return null;
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('decode_failed'));
+    el.src = rawDataUrl;
+  });
+  const natW = img.naturalWidth || img.width || 0;
+  const natH = img.naturalHeight || img.height || 0;
+  if (natW <= 0 || natH <= 0) return null;
+
+  const maxLongEdge = 2048;
+  const scale = Math.max(natW, natH) > maxLongEdge ? maxLongEdge / Math.max(natW, natH) : 1;
+  const targetW = Math.max(1, Math.round(natW * scale));
+  const targetH = Math.max(1, Math.round(natH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const qualities = [0.88, 0.78, 0.66, 0.52];
+  for (let i = 0; i < qualities.length; i += 1) {
+    const outUrl = canvas.toDataURL('image/jpeg', qualities[i]);
+    const commaIdx = outUrl.indexOf(',');
+    const outB64 = commaIdx >= 0 ? outUrl.slice(commaIdx + 1) : '';
+    const approxBytes = Math.floor((outB64.length * 3) / 4);
+    if (outB64 && approxBytes <= maxBytes) {
+      return {
+        mime: 'image/jpeg',
+        dataUrl: outUrl,
+        dataB64: outB64,
+        width: targetW,
+        height: targetH,
+      };
+    }
+  }
+  return null;
+}
+
 async function stageBrowserImageFile(file, sourceKind = 'upload') {
   if (!file) return null;
-  const mime = String(file.type || '').toLowerCase();
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime)) {
-    const msg = '仅支持 PNG / JPEG / WebP 图片';
-    showToast(msg);
-    notifyPetTransientNotice(msg, '⚠️ 图片格式不支持', 4200);
-    return { ok: false, error_code: 'UNSUPPORTED_MIME' };
-  }
-  if (file.size > 6 * 1024 * 1024) {
+  const rawMime = String(file.type || '').toLowerCase();
+  const isNativeAllowedMime = ['image/png', 'image/jpeg', 'image/webp'].includes(rawMime);
+  const isOversize = Number(file.size || 0) > 6 * 1024 * 1024;
+  const isRealBlob = typeof Blob !== 'undefined' && file instanceof Blob;
+
+  if (!isNativeAllowedMime || isOversize) {
+    if (isRealBlob && typeof transcodeBrowserImageBlobForStaging === 'function') {
+      try {
+        const transcoded = await transcodeBrowserImageBlobForStaging(file, 6 * 1024 * 1024);
+        if (transcoded && transcoded.dataB64) {
+          const res = await stageImageAttachmentUI({
+            source: sourceKind,
+            mime_type: transcoded.mime,
+            data_b64: transcoded.dataB64,
+            width: transcoded.width,
+            height: transcoded.height,
+            previewDataUrl: transcoded.dataUrl,
+          });
+          if (res && res.ok) {
+            showToast('🖼 图片已就绪，发送消息时惠惠会一起查看');
+          } else {
+            const msg = '图片暂存失败: ' + (res?.error || '请稍后重试');
+            showToast(msg);
+            notifyPetTransientNotice(msg, '⚠️ 图片暂存失败', 4200);
+          }
+          return res;
+        }
+      } catch {}
+    }
+    if (!isNativeAllowedMime) {
+      const msg = '仅支持 PNG / JPEG / WebP 图片';
+      showToast(msg);
+      notifyPetTransientNotice(msg, '⚠️ 图片格式不支持', 4200);
+      return { ok: false, error_code: 'UNSUPPORTED_MIME' };
+    }
     const msg = '单张图片不能超过 6MB';
     showToast(msg);
     notifyPetTransientNotice(msg, '⚠️ 图片过大', 4200);
@@ -8311,7 +8625,7 @@ async function stageBrowserImageFile(file, sourceKind = 'upload') {
     const dims = await readImageDimensionsFromDataUrl(dataUrl);
     const res = await stageImageAttachmentUI({
       source: sourceKind,
-      mime_type: mime,
+      mime_type: rawMime,
       data_b64: dataB64,
       width: dims.width,
       height: dims.height,
@@ -8333,19 +8647,79 @@ async function stageBrowserImageFile(file, sourceKind = 'upload') {
   }
 }
 
-function handlePasteImageOnInput(evt) {
-  const items = evt.clipboardData && evt.clipboardData.items ? evt.clipboardData.items : [];
+function isLikelyImageFilenameText(rawText) {
+  const s = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!s || /[\r\n\/\\]/.test(s)) return false;
+  return /\.(png|jpe?g|webp|heic|heif|tiff?|gif|bmp|avif)$/i.test(s);
+}
+
+function collectClipboardImageFiles(clipboardData) {
+  if (!clipboardData) return [];
+  const files = [];
+  const seen = new Set();
+  const pushFile = (file) => {
+    if (!file) return;
+    const mime = String(file.type || '').toLowerCase();
+    const name = String(file.name || '');
+    const isImg = mime.startsWith('image/') || (!mime && isLikelyImageFilenameText(name));
+    if (!isImg) return;
+    const key = `${name}:${Number(file.size || 0)}:${mime}:${Number(file.lastModified || 0)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push(file);
+  };
+
+  const items = clipboardData.items ? Array.from(clipboardData.items) : [];
   for (let i = 0; i < items.length; i += 1) {
     const it = items[i];
-    if (it && it.kind === 'file' && String(it.type || '').startsWith('image/')) {
-      const file = it.getAsFile();
-      if (file) {
-        evt.preventDefault();
-        stageBrowserImageFile(file, 'paste');
-        return;
-      }
+    if (it && it.kind === 'file') {
+      const file = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+      pushFile(file);
     }
   }
+  const rawFiles = clipboardData.files ? Array.from(clipboardData.files) : [];
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    pushFile(rawFiles[i]);
+  }
+  return files;
+}
+
+function handlePasteImageOnInput(evt) {
+  const cb = evt && evt.clipboardData ? evt.clipboardData : null;
+  const imgFiles = collectClipboardImageFiles(cb);
+  if (imgFiles.length > 0) {
+    evt.preventDefault();
+    for (let i = 0; i < Math.min(imgFiles.length, 6); i += 1) {
+      stageBrowserImageFile(imgFiles[i], 'paste');
+    }
+    return true;
+  }
+
+  // In native desktop pet WKWebView, <textarea> right-click Paste often drops image items
+  // or substitutes a Finder-copied photo with its filename string. Ask Swift to inspect NSPasteboard.
+  if (
+    typeof isPetMode !== 'undefined' &&
+    isPetMode &&
+    typeof postPetBridgeMessage === 'function' &&
+    typeof window !== 'undefined' &&
+    window.webkit &&
+    window.webkit.messageHandlers &&
+    window.webkit.messageHandlers.meguminPet
+  ) {
+    let plainText = '';
+    try {
+      plainText = cb && typeof cb.getData === 'function' ? String(cb.getData('text/plain') || '') : '';
+    } catch {}
+    if (!plainText || isLikelyImageFilenameText(plainText)) {
+      evt.preventDefault();
+      postPetBridgeMessage({
+        type: 'requestClipboardImagePaste',
+        fallbackText: plainText,
+      });
+      return true;
+    }
+  }
+  return false;
 }
 
 function clearTypingIdleTimer() {
@@ -8441,6 +8815,7 @@ function reportAudioPlayingState(playing, opts = {}) {
     type: 'activityStateChanged',
     audioPlaying: isPlaying,
     userTyping: Boolean(petViewState.typingActive),
+    ...dialogueController?.proactivePlaybackInfo?.(isPlaying ? 'playing' : 'ended'),
   });
   return true;
 }
@@ -8826,8 +9201,11 @@ $('petBubbleCard').addEventListener('click', function handlePetBubbleCardClickUI
   return proId || null;
 });
 
+$('petMiniTextarea').addEventListener('compositionstart', () => { petViewState.composing = true; });
+$('petMiniTextarea').addEventListener('compositionend', () => { petViewState.composing = false; });
 $('petMiniTextarea').addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
+  if (petViewState.composing) return;
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     submitPetMiniInputUI();
@@ -8843,6 +9221,20 @@ $('petMiniTextarea').addEventListener('focus', () => {
 });
 $('petMiniTextarea').addEventListener('paste', handlePasteImageOnInput);
 $('petMiniTextarea').addEventListener('input', reportTypingActivityThrottled);
+$('petMiniInputBar').addEventListener('dragover', (e) => {
+  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+    e.preventDefault();
+  }
+});
+$('petMiniInputBar').addEventListener('drop', (e) => {
+  const files = collectClipboardImageFiles(e.dataTransfer);
+  if (files.length > 0) {
+    e.preventDefault();
+    for (let i = 0; i < Math.min(files.length, 6); i += 1) {
+      stageBrowserImageFile(files[i], 'upload');
+    }
+  }
+});
 
 $('btnPetSend').addEventListener('click', () => {
   submitPetMiniInputUI();
@@ -8869,6 +9261,28 @@ $('btnPetMuteToggle').addEventListener('click', () => {
   setPetFocusMuteModeUI(nextMode, currentlySilent ? { globalMuted: false } : {});
 });
 
+// AppKit moves the window, so the canvas itself has zero pointer travel.
+// Feed the same displacement anchors as the browser drag, once per rendered
+// frame. Positive Y is already upwards here. Never move the model a second time.
+let petTravelX = 0, petTravelY = 0, petTravelFrame = null;
+function queuePetDragPhysics(dx, dy) {
+  if (!isPetMode || !Number.isFinite(dx) || !Number.isFinite(dy) ||
+      !stage?.model || !stage.physicsEnabled || document.hidden) return;
+  petTravelX += dx;
+  petTravelY += dy;
+  if (petTravelFrame !== null) return;
+  petTravelFrame = requestAnimationFrame(() => {
+    const x = petTravelX, y = petTravelY;
+    petTravelFrame = null;
+    petTravelX = petTravelY = 0;
+    const solver = stage.physicsEngine;
+    if (!solver || !stage.model || !stage.physicsEnabled || document.hidden) return;
+    const span = Math.max(180, stage.model.width * 0.45);
+    solver.dragNormX += Math.max(-0.35, Math.min(0.35, x / span));
+    solver.dragNormY += Math.max(-0.35, Math.min(0.35, y / span));
+  });
+}
+
 window.addEventListener('megumin:native', function handleMeguminNativeEvent(evt) {
   const detail = evt && evt.detail && typeof evt.detail === 'object' ? evt.detail : {};
   const msgType = typeof detail.type === 'string' ? detail.type.trim() : '';
@@ -8888,6 +9302,11 @@ window.addEventListener('megumin:native', function handleMeguminNativeEvent(evt)
     }
     petViewState.lastResizeAtMs = Date.now();
     scheduleNextPetAlphaMaskTick();
+    return;
+  }
+
+  if (msgType === 'characterMoved') {
+    queuePetDragPhysics(detail.dx, detail.dy);
     return;
   }
 
@@ -8945,6 +9364,90 @@ window.addEventListener('megumin:native', function handleMeguminNativeEvent(evt)
           const errMsg = err && err.message ? err.message : '请稍后重试';
           notifyPetTransientNotice(`截图暂存失败：${errMsg}`, '⚠️ 截图失败', 4200);
         });
+    }
+    return;
+  }
+
+  if (msgType === 'clipboardImagePasted') {
+    const rawList = Array.isArray(detail.images) && detail.images.length > 0
+      ? detail.images
+      : (detail.dataB64 || detail.data_b64 ? [detail] : []);
+    const validItems = rawList
+      .map((item) => ({
+        dataB64: (item && (item.dataB64 || item.data_b64)) || '',
+        mimeType: (item && (item.mimeType || item.mime_type)) || 'image/jpeg',
+        width: Number(item && item.width) || 0,
+        height: Number(item && item.height) || 0,
+      }))
+      .filter((item) => Boolean(item.dataB64));
+    if (validItems.length > 0 && typeof stageImageAttachmentUI === 'function') {
+      Promise.all(
+        validItems.slice(0, 6).map((item) =>
+          stageImageAttachmentUI({
+            source: 'paste',
+            mime_type: item.mimeType,
+            data_b64: item.dataB64,
+            width: item.width,
+            height: item.height,
+          }),
+        ),
+      )
+        .then((results) => {
+          const anyOk = results.some((r) => r && r.ok !== false);
+          if (anyOk) {
+            if (typeof showToast === 'function') {
+              showToast('🖼 图片已就绪，发送消息时惠惠会一起查看');
+            }
+            if (!petViewState.miniInputVisible) {
+              setPetMiniInputVisibleUI(true, { reason: 'clipboard_paste' });
+            } else {
+              const taEl = $('petMiniTextarea');
+              if (taEl) {
+                try {
+                  taEl.focus();
+                } catch {}
+              }
+              if (typeof postPetBridgeMessage === 'function') {
+                postPetBridgeMessage({ type: 'inputFocusChanged', focused: true });
+              }
+            }
+          } else {
+            const firstErr = results.find((r) => r && typeof r.error === 'string' && r.error.trim());
+            const errMsg = (firstErr && firstErr.error.trim()) || '请稍后重试';
+            notifyPetTransientNotice(`图片粘贴暂存失败：${errMsg}`, '⚠️ 图片暂存失败', 4200);
+          }
+        })
+        .catch((err) => {
+          const errMsg = err && err.message ? err.message : '请稍后重试';
+          notifyPetTransientNotice(`图片粘贴暂存失败：${errMsg}`, '⚠️ 图片暂存失败', 4200);
+        });
+    }
+    return;
+  }
+
+  if (msgType === 'clipboardImagePasteFailed') {
+    const rawMsg = typeof detail.message === 'string' ? detail.message.trim() : '';
+    notifyPetTransientNotice(rawMsg || '粘贴图片失败，请尝试重新复制后再粘贴。', '⚠️ 图片粘贴失败', 4200);
+    return;
+  }
+
+  if (msgType === 'clipboardPasteFallbackText') {
+    const text = typeof detail.text === 'string' ? detail.text : '';
+    const taEl = $('petMiniTextarea');
+    if (taEl && text) {
+      const start = typeof taEl.selectionStart === 'number' ? taEl.selectionStart : (taEl.value || '').length;
+      const end = typeof taEl.selectionEnd === 'number' ? taEl.selectionEnd : start;
+      const cur = String(taEl.value || '');
+      taEl.value = cur.slice(0, start) + text + cur.slice(end);
+      const nextPos = start + text.length;
+      if (typeof taEl.setSelectionRange === 'function') {
+        try {
+          taEl.setSelectionRange(nextPos, nextPos);
+        } catch {}
+      }
+      if (typeof reportTypingActivityThrottled === 'function') {
+        reportTypingActivityThrottled();
+      }
     }
     return;
   }
@@ -9008,7 +9511,8 @@ window.addEventListener('megumin:native', function handleMeguminNativeEvent(evt)
         permissionDenied: permDenied,
         syncToHub: true,
       });
-      if (nextScreen === 'L4' && !silent) {
+      const isSilentNow = petViewState.focusMode === 'silent_bubble' || petViewState.globalMuted;
+      if (nextScreen === 'L4' && !silent && !isSilentNow) {
         ensurePetAudioContextAwakeForSpeech(true);
       }
     }

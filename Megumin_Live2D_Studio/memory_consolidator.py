@@ -16,7 +16,7 @@ and `llm_client.py`:
   (total dynamic LTM <= 1,200 tok by default).
 - Pure-stdlib CJK 2-gram + ASCII Okapi BM25 (`k1=1.5`, `b=0.75`, cold-start
   `effective_n = max(n_docs, 12)`) + recency + importance + pin episodic recall.
-- Low-frequency L2 sleep consolidation (`gemini-4-hydrogen`, `medium`, `max_tokens=8192`,
+- Low-frequency L2 sleep consolidation (`gemini-helium`, `medium`, `max_tokens=8192`,
   `service_tier="flex"` -> single retry omitting `service_tier` fallback to `"standard"`),
   optional L1 hot switch (`enable_l1_micro_extract: false` by default), 4-stage safety
   guard, `memory_epoch` CAS fence, single-flight `_consolidation_lock`, atomic
@@ -571,12 +571,12 @@ def _coerce_cfg_bool(val: Any, default: bool) -> bool:
 class LtmConfig:
     enabled: bool = True
     enable_l1_micro_extract: bool = False
-    l1_model: str = "gemini-3.6-flash"
-    l1_reasoning_effort: str = "minimal"
+    l1_model: str = "gemini-3.8-flash"
+    l1_reasoning_effort: str = "low"
     l1_max_tokens: int = 768
     l1_timeout_s: float = 15.0
     l2_enabled: bool = True
-    l2_model: str = "gemini-4-hydrogen"
+    l2_model: str = "gemini-helium"
     l2_reasoning_effort: str = "medium"
     l2_max_tokens: int = 8192
     l2_timeout_s: float = 60.0
@@ -633,14 +633,20 @@ def parse_ltm_config(
         else:
             source = raw_cfg
 
-    l1_model = str(source.get("l1_model") or "gemini-3.6-flash").strip() or "gemini-3.6-flash"
-    l1_effort = str(source.get("l1_reasoning_effort") or "minimal").strip().lower()
-    if l1_effort not in ("minimal", "low", "medium", "high"):
-        l1_effort = "minimal"
+    l1_model = str(source.get("l1_model") or "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+    l1_model_norm = l1_model.lower().removeprefix("models/")
+    is_l1_38 = l1_model_norm.startswith("gemini-3.8-flash")
+    l1_effort = str(source.get("l1_reasoning_effort") or ("low" if is_l1_38 else "minimal")).strip().lower()
+    if is_l1_38:
+        if l1_effort not in ("low", "medium", "high"):
+            l1_effort = "low"
+    else:
+        if l1_effort not in ("minimal", "low", "medium", "high"):
+            l1_effort = "minimal"
 
-    l2_model = str(source.get("l2_model") or "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+    l2_model = str(source.get("l2_model") or "gemini-helium").strip() or "gemini-helium"
     l2_effort = str(source.get("l2_reasoning_effort") or "medium").strip().lower()
-    if l2_effort not in ("low", "medium", "high", "xhigh"):
+    if l2_effort not in ("minimal", "low", "medium", "high", "xhigh"):
         l2_effort = "medium"
 
     l2_tier = str(source.get("l2_service_tier") or "flex").strip().lower()
@@ -1082,7 +1088,7 @@ def call_gemini_l2_with_flex_fallback(
     endpoint: str,
     api_key: str,
     messages: Sequence[Mapping[str, str]],
-    model: str = "gemini-4-hydrogen",
+    model: str = "gemini-helium",
     reasoning_effort: str = "medium",
     max_tokens: int = 8192,
     preferred_tier: str = "flex",
@@ -1126,6 +1132,7 @@ def call_gemini_l2_with_flex_fallback(
     last_err = "unknown error"
     for idx, (tier_name, payload, req_timeout) in enumerate(attempts):
         body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        meter = llm_client.ModelCall("memory_" + tier_name, model)
         try:
             status, _resp_headers, raw_bytes = pool.request(
                 "POST",
@@ -1142,6 +1149,7 @@ def call_gemini_l2_with_flex_fallback(
                 raise _NonRetryableL2Error(last_err)
 
             outer = json.loads(raw_text)
+            meter.report(outer)
             if not isinstance(outer, Mapping) or outer.get("error"):
                 raise ValueError(f"{tier_name} HTTP 200 error payload: {str(raw_text)[:180]}")
             choices = outer.get("choices") or []
@@ -2553,10 +2561,17 @@ class LongTermMemoryConsolidator:
                     out[key] = 0
         return out
 
+    @staticmethod
+    def _snapshot_stamp(conn: sqlite3.Connection) -> tuple[int, int]:
+        # SQLite tracks other connections' commits and our own writes separately.
+        return conn.execute("PRAGMA data_version").fetchone()[0], conn.total_changes
+
     def _rebuild_snapshot_locked(self) -> None:
         conn = self._conn
         if conn is None:
             return
+        # Sample before reading so a concurrent commit cannot mark stale rows current.
+        stamp = self._snapshot_stamp(conn)
         st_row = conn.execute(
             "SELECT schema_version, memory_epoch, last_consolidated_turn_id, last_consolidated_at, "
             "last_run_id, last_status, last_service_tier, tier_fallback_used, last_error, "
@@ -2727,6 +2742,9 @@ class LongTermMemoryConsolidator:
             last_snapshot_id=last_snapshot_id,
             max_consolidated_source_turn_index=max_cons_src_turn,
         )
+        # SQLite total_changes does not rewind on rollback. Only a snapshot
+        # built outside a write transaction may seed the append fast path.
+        self._snapshot_source = None if conn.in_transaction else stamp
 
     # -- L0 Real-Time Bridging ----------------------------------------------
 
@@ -3338,6 +3356,7 @@ class LongTermMemoryConsolidator:
         now_ts: float | None = None,
         tz: datetime.tzinfo | None = None,
         cfg: LtmConfig | None = None,
+        activity_query: str = "",
     ) -> str:
         """Assemble lock-free (< 2ms, 0 disk I/O) dynamic LTM context block within token budgets."""
         eff_cfg = cfg if cfg is not None else self.get_config()
@@ -3400,7 +3419,7 @@ class LongTermMemoryConsolidator:
 
         # Tier 3: Episodic Memories (Top 5, <= 550 tok default; 0 tok on pure-ack or miss)
         recalled_eps = self._recall_episodic_for_turn(
-            snap, user_msg, recent_turns, today=today, cfg=eff_cfg
+            snap, activity_query or user_msg, recent_turns, today=today, cfg=eff_cfg
         )
         ep_lines: list[str] = []
         for _sc, ep in recalled_eps:
@@ -3419,7 +3438,12 @@ class LongTermMemoryConsolidator:
             total_budget=total_budget,
         )
         if episodic_block:
-            parts.append(episodic_block)
+            # The compact visual path has a smaller budget than chat. A relevant
+            # prior episode must survive even when the profile fills the prefix.
+            if activity_query:
+                parts.insert(0, episodic_block)
+            else:
+                parts.append(episodic_block)
 
         return "\n\n".join(parts)
 
@@ -3488,6 +3512,8 @@ class LongTermMemoryConsolidator:
                         ).fetchone()
                         cur_epoch = int(cur_ep_row["memory_epoch"]) if cur_ep_row is not None else 0
                         if cur_epoch != int(expected_ltm_epoch):
+                            if self._snapshot_source != self._snapshot_stamp(conn):
+                                self._rebuild_snapshot_locked()
                             return {
                                 "ok": False,
                                 "aborted_epoch": True,
@@ -3511,7 +3537,16 @@ class LongTermMemoryConsolidator:
                         ),
                     )
                     archive_id = int(cur.lastrowid) if cur.lastrowid is not None else 0
-                self._rebuild_snapshot_locked()
+                # A pending archive row affects only this count. Publish after COMMIT,
+                # rebuilding on external edits, local out-of-band writes or triggers.
+                version, changes = self._snapshot_stamp(conn)
+                if cur.rowcount == 1 and self._snapshot_source == (version, changes - 1):
+                    self._snapshot = dataclasses.replace(
+                        self._snapshot, pending_turns=self._snapshot.pending_turns + 1,
+                    )
+                    self._snapshot_source = (version, changes)
+                else:
+                    self._rebuild_snapshot_locked()
             except _ConsolidatorClosedError:
                 return {
                     "ok": False,
@@ -3552,9 +3587,9 @@ class LongTermMemoryConsolidator:
                     )
                     archive_id = int(cur.lastrowid) if cur.lastrowid is not None else 0
                 self._rebuild_snapshot_locked()
+            pending = self._snapshot.pending_turns
 
         eff_cfg = self.get_config()
-        pending = self._snapshot.pending_turns
         should_consolidate = bool(
             eff_cfg.enabled and eff_cfg.l2_enabled and pending >= eff_cfg.consolidate_every_n_turns
         )
@@ -3708,7 +3743,7 @@ class LongTermMemoryConsolidator:
         local_date: str | None = None,
         cfg: LtmConfig | None = None,
     ) -> dict[str, Any]:
-        """Optional async L1 micro-extract (gemini-3.6-flash minimal); silent on missing key or error."""
+        """Optional async L1 micro-extract (gemini-3.8-flash low); silent on missing key or error."""
         if self._closed:
             return {"ok": False, "reason": "closed"}
         eff_cfg = cfg if cfg is not None else self.get_config()
@@ -3762,6 +3797,7 @@ class LongTermMemoryConsolidator:
             "Authorization": f"Bearer {flash_cfg.api_key}",
             "User-Agent": llm_client.USER_AGENT,
         }
+        meter = llm_client.ModelCall("memory_micro", eff_cfg.l1_model)
         try:
             status, _hdrs, raw_bytes = self._pool.request(
                 "POST",
@@ -3773,6 +3809,7 @@ class LongTermMemoryConsolidator:
             if status != 200:
                 return {"ok": False, "reason": f"http_{status}"}
             outer = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            meter.report(outer)
             choices = outer.get("choices") if isinstance(outer, Mapping) else None
             if not isinstance(choices, list) or not choices:
                 return {"ok": False, "reason": "empty_choices"}
@@ -4110,7 +4147,7 @@ class LongTermMemoryConsolidator:
                 config_path=self._config_path,
                 env_path=self._env_path,
                 environ=self._environ,
-                model_profile="gemini_hydrogen",
+                model_profile="gemini_helium",
             )
         except Exception as exc:
             err_msg = sanitize_memory_text(f"config load failed: {exc}")[:240]

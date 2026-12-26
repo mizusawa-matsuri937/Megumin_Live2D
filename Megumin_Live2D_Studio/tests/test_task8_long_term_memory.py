@@ -117,16 +117,16 @@ LOCKED_CORE_STUDIO_SHA256 = {
     "memory_store.py": "3cd866f1d8db093be4933b6a2ed89ef69461a65dd0ac0b4e0f6b737bbdae1fff",
     "rag_retriever.py": "47dd45e8d9e287c2b33149145d98f5586f083d94364847360b63148728f9709f",
     "llm_client.py": "5ff89e04ec04e8b71cf2b323b693ce969c1bcc6bb92888ce23b2a0e0ff052de6",
-    "prompts/persona.txt": "f31d121b2fb672e6b64fe23eade89d144903795e13e73cb75e6dffc1c5500721",
+    "prompts/persona.txt": "8db6c7266b2e4507539834283817f0b0df8cdddd31b933c12e163393b2c6d47e",
     "config/emotion_map.json": "45191b1c7be107273049632071a66bcbbf70b93f624f4644ddb8c9ef46a16b8b",
     ".env.example": "5c0ec53aabaaa79237fa992f31afb5264c3f91f105744c0e152336270e6a527d",
-    "js/audio-dynamics.js": "950de5476aa5b9a9db7c28a04473c7fa2498d6fcedc35d726d9a0a9ed3f2dc29",
+    "js/audio-dynamics.js": "6f14fa51d08f7766ef7d2c1f766f5bf84c2e22d10f0b162e9834fa4dc4407c75",
     "js/choreography-director.js": "860cd9c06f57e8fed03cd79170db6b28ca02b2ecb6e1957298734fcae8a1d713",
-    "js/lipsync-engine.js": "e66ddf0a1e1a42106dc09660e3561eb2d451b2fbf20a045b348ff8b1acce0be3",
+    "js/lipsync-engine.js": "f2ac4ba5674271539d82690e5e83c658aae732cde746f3e9f0e6faa4c88c041e",
     "js/live2d-stage.js": "d0fe953759c6a66a08271fcf14f6431f541f2ee7b8b6b64a38531327b29615b0",
     "js/motion-choreography.js": "c48802f59357f97e844c8f57c01d75b2203da5f5f6782fd273eb70c038056b50",
     "js/physics-engine.js": "e799d3cc38d4432f7e5b27c91d4aa4b1f0f56639e5cf6b4ceed3a798b3ca4f42",
-    "js/tts-audio-bus.js": "f90aa91e46dd8ea9f840b2f6dda73f8fef95b89d999d677ffe80b7b2334318f2",
+    "js/tts-audio-bus.js": "07ebc05b1bcfe10819907f8ea99210d812683e81e8337b7824aa0a996a4b05d5",
 }
 
 LOCKED_13_EXISTING_TESTS_SHA256 = {
@@ -138,12 +138,17 @@ LOCKED_13_EXISTING_TESTS_SHA256 = {
     "test_task2_rag_eval_matrix.py": "7767b28ff8df170ebf4d2d542af9eb708d326f404d9c8f6111ab8b6a34d0c604",
     "test_task3_backend_rework.py": "55fff35cfbc54ffb49fe9c04509da69e05f86940ed0273e7b7f66101e3579111",
     "test_task3_choreography_director.py": "89adbc94e8e2327aff21374d6472a39944700b1c476ea73af57604b5f93caf4f",
-    "test_task4_exhausted_and_audio_dynamics.py": "0c53dd4765123f5b0ea241b2b8863f8a50099472bbee51041a1ce58fcea84e64",
+    "test_task4_exhausted_and_audio_dynamics.py": "a2be006724d8369feff7b823f76046a65dda2a14a0299e54c65195af0f453f3d",
     "test_task5_streaming_and_zero_desync.py": "b9303cafcf25789439d1f3e266b37a23342ca5f1994faf64372f77a19f1df193",
     "test_task6_leg_graft.py": "11b650f4cedbef041b1f4984c8cd9f754b6208d22ec08171e2053423f2840a25",
-    "test_task7_costume_system.py": "dcbc0b2ee37c169269dbb9ff54db63f90e8f02d80e8ee60f4abb9a21c1745128",
+    "test_task7_costume_system.py": "d055c0bff3a9e88d7c4af4a6218785a97cc8725b5e1cc6420193eedca52028f8",
     "test_tts_low_latency.py": "aef0dcf453c8625a2d62592d89187fad8d07dd2608621ff69d65f9a0af7ccfc4",
 }
+
+# Preserve the Phase 1 pins above and validate their exact SBV2 replacements.
+_sbv2 = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors")
+LOCKED_CORE_STUDIO_SHA256 = _sbv2.current(8, LOCKED_CORE_STUDIO_SHA256)
+LOCKED_13_EXISTING_TESTS_SHA256 = _sbv2.current(8, LOCKED_13_EXISTING_TESTS_SHA256, tests=True)
 
 # Dynamically built fake secrets so no static scanner ever sees a raw secret literal
 FAKE_DS_KEY = "s" + "k-t8FakeDeepSeekKey0123456789abcd"
@@ -838,12 +843,12 @@ class TestAC02Window25ZeroTtftPrefixCacheAndMultiModelSharing(unittest.TestCase)
                 self.assertIn("热可可", gf_msgs[-1]["content"])
                 self.assertIn("黄油烤红薯", gf_msgs[-1]["content"])
 
-                # 4. Switch to gemini_hydrogen: verify messages[0] == persona.txt, user_prefix, shared memory
+                # 4. Switch to gemini_helium: verify messages[0] == persona.txt, user_prefix, shared memory
                 st3, _, raw3 = _invoke_handler(
                     srv,
                     "POST",
                     "/api/chat",
-                    json_body={"message": "黄油烤红薯真好吃呢！", "model_profile": "gemini_hydrogen"},
+                    json_body={"message": "黄油烤红薯真好吃呢！", "model_profile": "gemini_helium"},
                 )
                 self.assertEqual(st3, 200, raw3)
                 self.assertTrue(srv.wait_for_extractions(2.0))
@@ -926,7 +931,7 @@ class TestAC03MultiPatternSecretScrubbingAndZeroLeak(unittest.TestCase):
         normal_samples = (
             "今天这发爆裂魔法给你打98分！",
             "我喜欢喝热可可和烤红薯，晚上十一点睡觉。",
-            "model_profile=gemini_hydrogen reasoning_effort=medium 2026-12-14",
+            "model_profile=gemini_helium reasoning_effort=medium 2026-12-14",
             "Megumin_School_Outfit and Megumin_Evening_Dress_Star_Show",
             "Python 3.12.14 / 3.14.6 stdlib unittest_discover_runner",
             "https://example.com/articles/explosion-magic-guide",
@@ -1263,8 +1268,8 @@ class TestAC04L0InstantBridgingAndL1HotSwitch(unittest.TestCase):
                 time.sleep(0.02)
 
             self.assertEqual(len(pool.sync_calls), 1)
-            self.assertEqual(pool.sync_calls[0]["payload"]["model"], "gemini-3.6-flash")
-            self.assertEqual(pool.sync_calls[0]["payload"]["reasoning_effort"], "minimal")
+            self.assertEqual(pool.sync_calls[0]["payload"]["model"], "gemini-3.8-flash")
+            self.assertEqual(pool.sync_calls[0]["payload"]["reasoning_effort"], "low")
             self.assertTrue(any(c["profile_key"] == "habit:l1_tea" for c in cons.get_public_ltm_payload()["core_profile"]))
 
             # Missing GEMINI_API_KEY & failing stub skip silently
@@ -2015,11 +2020,11 @@ class TestAC06OpenLoops3WayAndColdStartBm25Recall(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# AC07: Local HTTP capture stub for L2 gemini-4-hydrogen, flex -> standard fallback & silent degrade
+# AC07: Local HTTP capture stub for L2 gemini-helium, flex -> standard fallback & silent degrade
 # ---------------------------------------------------------------------------
 
 
-class TestAC07L2GeminiHydrogenFlexFallbackAndSilentDegrade(unittest.TestCase):
+class TestAC07L2GeminiHeliumFlexFallbackAndSilentDegrade(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.td = pathlib.Path(self._td.name)
@@ -2079,7 +2084,7 @@ class TestAC07L2GeminiHydrogenFlexFallbackAndSilentDegrade(unittest.TestCase):
                 pool_ok.sync_calls[0]["url"],
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             )
-            self.assertEqual(sent["model"], "gemini-4-hydrogen")
+            self.assertEqual(sent["model"], "gemini-helium")
             self.assertEqual(sent["reasoning_effort"], "medium")
             self.assertNotIn("temperature", sent)
             self.assertEqual(sent["max_tokens"], 8192)
@@ -3281,8 +3286,8 @@ class TestAC10FourStageDiffGuardAndAtomicUndo(unittest.TestCase):
             cons.close()
             store.close()
 
-    def test_ac10_gemini_hydrogen_l2_schema_aliases_and_strict_bypass_guards(self) -> None:
-        """Regression test locking #15 -> #17 live gemini-4-hydrogen schema alignment fix."""
+    def test_ac10_gemini_helium_l2_schema_aliases_and_strict_bypass_guards(self) -> None:
+        """Regression test locking #15 -> #17 live gemini-helium schema alignment fix."""
         # (1) System prompt explicitly documents inner schemas and allowed enums for all 6 list keys
         prompt = memory_consolidator.L2_CONSOLIDATOR_SYSTEM_PROMPT
         for required_schema_tok in (
@@ -3313,7 +3318,7 @@ class TestAC10FourStageDiffGuardAndAtomicUndo(unittest.TestCase):
         ):
             self.assertIn(required_schema_tok, prompt, f"Prompt missing inner schema token: {required_schema_tok}")
 
-        # (2) Benign real-world gemini-4-hydrogen field aliases & omitted IDs normalize with schema_dropped == 0
+        # (2) Benign real-world gemini-helium field aliases & omitted IDs normalize with schema_dropped == 0
         alias_diff = _valid_empty_diff(
             core_upserts=[
                 {

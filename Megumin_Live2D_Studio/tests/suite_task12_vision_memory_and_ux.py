@@ -444,13 +444,16 @@ class _RecordingPool:
             if callable(self._chat_responder)
             else [{"ja": "ふふん！", "zh": f"哼哼！第{idx}轮回应来啦！", "emotion": "proud", "lang": "ja"}]
         )
+        answer = {"segments": segs}
+        if self._vision_responder and isinstance(msgs[-1]["content"], list):
+            answer["visual_gist"] = self._vision_responder(payload, idx)
         out = {
             "choices": [
                 {
                     "finish_reason": "stop",
                     "message": {
                         "role": "assistant",
-                        "content": json.dumps({"segments": segs}, ensure_ascii=False),
+                        "content": json.dumps(answer, ensure_ascii=False),
                     },
                 }
             ]
@@ -523,7 +526,7 @@ class _IsolatedApp:
                 {
                     "provider": "openai_compatible",
                     "base_url": "https://api.deepseek.com/v1",
-                    "model": "deepseek-chat",
+                    "model": "deepseek-flash",
                     "max_history_turns": max_history_turns,
                     "rag_enabled": False,
                     "memory_backend": "sqlite",
@@ -729,7 +732,8 @@ class TestTask12VisionMemoryAndUx(unittest.TestCase):
         # 2) All 122 readonly SHA-256 anchors intact
         anchors = _load_122_anchors()
         self.assertEqual(len(anchors), 122)
-        for rel, exp_sha in anchors.items():
+        current = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors").current
+        for rel, exp_sha in current(12, anchors).items():
             fp = WORKSPACE / rel
             self.assertTrue(fp.is_file(), f"Missing anchor: {rel}")
             self.assertEqual(_sha256_file(fp), exp_sha, f"Readonly anchor altered: {rel}")
@@ -852,7 +856,7 @@ class TestTask12VisionMemoryAndUx(unittest.TestCase):
             if idx == 1:
                 return [{"ja": "あ、サッカーを見てるんですか？いいパスですね！", "zh": "啊，在看足球吗？红队这脚传球真不错！", "emotion": "excited", "lang": "ja"}]
             if idx == 2:
-                # Deliberately repeat the ice-breaker to test deterministic _dedup_proactive_opening!
+                # A legitimate repeated question should survive alongside its Japanese audio.
                 return [{"ja": "あ、サッカーを見てるんですか？惜しいロングシュートでした！", "zh": "啊，在看足球吗？哇，刚刚那脚远射差一点就进了！", "emotion": "excited", "lang": "ja"}]
             return [{"ja": "サッカーを見てるんですか？ついに先制点ですね！", "zh": "在看足球吗？头球破门1比0啦，太精彩了！", "emotion": "happy", "lang": "ja"}]
 
@@ -889,7 +893,7 @@ class TestTask12VisionMemoryAndUx(unittest.TestCase):
                 )
 
                 png_b64 = _make_minimal_png_b64()
-                emitted_zhs: list[str] = []
+                emitted: list[dict] = []
                 for step in range(3):
                     clock["now"] += 20.0
                     st_a, att = _invoke_json(
@@ -913,48 +917,53 @@ class TestTask12VisionMemoryAndUx(unittest.TestCase):
                         },
                     )
                     self.assertEqual((st_p, body_p.get("accepted")), (200, True), body_p)
-                    emitted_zhs.append(str(body_p["segments"][0]["zh"]))
+                    emitted.append(body_p["segments"][0])
 
-                # 1) Vision prior_observations injected on 2nd & 3rd calls (absent on 1st, capped <= 420 chars)
-                self.assertEqual(len(pool.vision_calls), 3)
-                v1_text = pool.vision_calls[0]["payload"]["contents"][0]["parts"][-1]["text"]
-                v2_text = pool.vision_calls[1]["payload"]["contents"][0]["parts"][-1]["text"]
-                v3_text = pool.vision_calls[2]["payload"]["contents"][0]["parts"][-1]["text"]
-                self.assertNotIn("近期已观察画面脉络", v1_text)
-                self.assertIn("近期已观察画面脉络", v2_text)
-                self.assertIn("红队控球组织进攻", v2_text)
-                self.assertIn("近期已观察画面脉络", v3_text)
-                self.assertIn("远射擦柱而出", v3_text)
-                prior_line_v3 = [ln for ln in v3_text.splitlines() if ln.startswith("近期已观察画面脉络")][0]
-                self.assertLessEqual(len(prior_line_v3), 420)
-
-                # 2) Chat LLM received <= 6 context_messages, lightweight LTM, and [近期连续看屏陪伴短时记忆]
+                # 1) One selected-model request per trigger. The same response supplies
+                #    the spoken segments and the observation persisted for later turns.
+                self.assertEqual(pool.vision_calls, [])
                 self.assertEqual(len(pool.chat_calls), 3)
-                msgs_call2 = pool.chat_calls[1]["payload"]["messages"]
-                non_sys_msgs = [m for m in msgs_call2 if m.get("role") in ("user", "assistant")]
-                # 6 historical messages (3 turns * 2) + 1 current user trigger prompt = 7
-                self.assertEqual(len(non_sys_msgs), 7)
-                sys_blob_call2 = "\n".join(str(m.get("content") or "") for m in msgs_call2 if m.get("role") == "system")
-                self.assertIn("[近期连续看屏陪伴短时记忆]", sys_blob_call2)
-                self.assertIn("延续陪伴禁重复破冰铁律", sys_blob_call2)
-                self.assertIn("相关长时记忆参考", sys_blob_call2)
+                prompts = []
+                for call in pool.chat_calls:
+                    payload = call["payload"]
+                    self.assertEqual(payload["model"], "deepseek-flash")
+                    self.assertTrue(call["url"].startswith("https://api.deepseek.com/"))
+                    parts = payload["messages"][-1]["content"]
+                    urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+                    self.assertEqual(urls, [f"data:image/png;base64,{png_b64}"])
+                    prompts.append("\n".join(part["text"] for part in parts if part["type"] == "text"))
 
-                # 3) Deterministic _dedup_proactive_opening stripped repeated ice-breakers on 2nd & 3rd frames
-                self.assertTrue(emitted_zhs[0].startswith("啊，在看足球吗"))
-                self.assertNotIn("啊，在看足球吗", emitted_zhs[1])
-                self.assertIn("远射", emitted_zhs[1])
-                self.assertFalse(emitted_zhs[2].startswith("在看足球吗"))
-                self.assertIn("头球破门", emitted_zhs[2])
-
-                # Also verify single-segment pure-icebreaker fallback never returns empty string
-                pure_dedup = _AGENT_BRAIN_MOD._dedup_proactive_opening(
-                    [{"ja": "", "zh": "啊，在看足球吗？", "emotion": "neutral", "lang": "zh"}],
-                    [{"spoken_zh": "啊，在看足球吗？红队加油！"}],
-                    visual_gist="红队反击得分",
+                # 2) Only earlier observations are available. Keep their order, the
+                #    paired speech and the three most recent user/assistant turns.
+                v1_text, v2_text, v3_text = prompts
+                self.assertNotIn("红队控球组织进攻", v1_text)
+                self.assertEqual(v2_text.count("红队控球组织进攻"), 1)
+                self.assertNotIn("远射擦柱而出", v2_text)
+                self.assertLess(v3_text.index("红队控球组织进攻"), v3_text.index("远射擦柱而出"))
+                self.assertEqual(v3_text.count(emitted[0]["zh"]), 1)
+                self.assertEqual(v3_text.count(emitted[1]["zh"]), 1)
+                prior_line_v3 = next(ln for ln in v3_text.splitlines() if "远射擦柱而出" in ln)
+                self.assertLessEqual(len(prior_line_v3), 420)
+                self.assertEqual(v2_text.count(emitted[0]["zh"]), 1)
+                for prefix in ("用户历史对话", "惠惠历史回复"):
+                    self.assertNotIn(prefix + "1", v2_text)
+                    for i in (2, 3, 4):
+                        self.assertEqual(v2_text.count(prefix + str(i)), 1)
+                self.assertIn("喜欢周末用 IINA", v2_text)
+                self.assertEqual(
+                    [r["visual_gist"] for r in app.agent_brain.proactive_memory.snapshot(now=clock["now"])],
+                    [_vis({}, i) for i in (1, 2, 3)],
                 )
-                self.assertEqual(len(pure_dedup), 1)
-                self.assertTrue(pure_dedup[0]["zh"].strip())
-                self.assertNotIn("在看足球吗", pure_dedup[0]["zh"])
+
+                # 3) Judge repetition over real runs. At transport level preserve both translations,
+                #    including repeated openings, and ensure the exact delivered speech is committed.
+                for idx, segment in enumerate(emitted, 1):
+                    expected = _chat({}, idx)[0]
+                    self.assertEqual((segment["zh"], segment["ja"]), (expected["zh"], expected["ja"]))
+                self.assertEqual(
+                    [r["spoken_zh"] for r in app.agent_brain.proactive_memory.snapshot(now=clock["now"])],
+                    [s["zh"] for s in emitted],
+                )
 
                 # 4) Busy-dropped candidate MUST NOT be committed into ProactiveSessionMemory!
                 self.assertEqual(len(app.agent_brain.proactive_memory), 3)

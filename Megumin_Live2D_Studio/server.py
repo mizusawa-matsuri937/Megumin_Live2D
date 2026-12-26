@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified local server for Megumin Live2D + Qwen3-TTS Lip-Sync Studio.
+"""Unified local server for Megumin Live2D + SBV2 JP / Qwen3-TTS Lip-Sync Studio.
 
 Reuses the existing Apple MLX Qwen3-TTS worker (`Megumin_Live_Playground/worker_qwen.py`)
 and serves ONLY the perfected school-uniform Megumin Live2D model (`Megumin_School_Outfit`)
@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import select
 import signal
 import socket
@@ -39,6 +40,7 @@ from llm_client import (
     DEFAULT_MODEL_PROFILE,
     DEFAULT_STANDARD_SLOTS_PY,
     LLMClientError,
+    ModelCall,
     StatelessLLMClient,
     VALID_11_OUTFITS,
     VALID_5_VFX_PRESETS,
@@ -549,6 +551,8 @@ PROXY_WAV_HEADERS = (
     "X-Sample-Rate",
     "X-RSS-MB",
     "X-Backend",
+    "X-SBV2-Style",
+    "X-SBV2-Style-Weight",
 )
 
 
@@ -585,15 +589,23 @@ WORKER_STATE = {
     "log_fp": None,
 }
 
+# Configured at startup. Embedded servers can opt in without probing a live service
+# just by importing this module.
+SBV2_STATE = {"port": None, "proc": None, "spawned_by_us": False, "log_fp": None}
+VIDEO_ASR_STATE = {"port": None, "proc": None, "spawned_by_us": False, "log_fp": None}
+_ASR_LOCK = threading.RLock()
+_ASR_PROTOCOL = 2
+
+
 class _LocalKeepAlivePool:
-    """Thread-safe HTTP/1.1 Keep-Alive pool for loopback `:18761` worker calls (zero ResourceWarning)."""
+    """Thread-safe HTTP/1.1 Keep-Alive pool keyed by loopback worker address."""
 
     def __init__(self, max_per_host: int = 4):
         self._lock = threading.Lock()
         self._max_per_host = max_per_host
         self._idle: dict[tuple[str, int], list[http.client.HTTPConnection]] = {}
 
-    def _checkout(self, host: str, port: int, timeout: float) -> tuple[http.client.HTTPConnection, bool]:
+    def _checkout(self, host: str, port: int, timeout: float, *, check_idle=False) -> tuple[http.client.HTTPConnection, bool]:
         key = (host, port)
         with self._lock:
             bucket = self._idle.get(key)
@@ -601,6 +613,12 @@ class _LocalKeepAlivePool:
                 conn = bucket.pop()
                 if getattr(conn, "sock", None) is not None:
                     try:
+                        # An idle connection after a fully drained response must
+                        # not be readable. Multiple prefetch sockets can expire
+                        # during the same long playback window.
+                        if check_idle and select.select([conn.sock], [], [], 0)[0]:
+                            conn.close()
+                            continue
                         conn.timeout = timeout
                         conn.sock.settimeout(timeout)
                         return conn, True
@@ -638,7 +656,12 @@ class _LocalKeepAlivePool:
 
         last_exc = None
         for attempt in range(2):
-            conn, reused = self._checkout(host, port, timeout)
+            conn, reused = self._checkout(
+                host,
+                port,
+                timeout,
+                check_idle=port in (SBV2_STATE["port"], VIDEO_ASR_STATE["port"]),
+            )
             try:
                 if getattr(conn, "sock", None) is None:
                     conn.connect()
@@ -809,6 +832,7 @@ def ensure_qwen_worker(worker_port, preload=True):
     for _secret_env in _WORKER_STRIPPED_ENV_KEYS:
         env_q.pop(_secret_env, None)
     env_q["QWEN_PORT"] = str(worker_port)
+    env_q["PYTHONDONTWRITEBYTECODE"] = "1"
     env_q["QWEN_PRECISION"] = os.environ.get("QWEN_PRECISION", "8bit")
     env_q["PRELOAD"] = "1" if preload else "0"
     env_q["HF_HUB_OFFLINE"] = "1"
@@ -832,11 +856,215 @@ def ensure_qwen_worker(worker_port, preload=True):
     )
 
 
-def stop_spawned_worker():
-    """Terminate child worker cleanly ONLY if this server spawned it."""
-    if not WORKER_STATE["spawned_by_us"]:
+def _is_sbv2_worker(data):
+    return (isinstance(data, dict) and data.get("model") == "megumin_jp"
+            and data.get("sr") == 44100 and data.get("variant") in ("e100", "e40"))
+
+
+def fetch_sbv2_health(timeout=0.15):
+    """Probe independently of Qwen's in-flight counter and 15s health cache."""
+    port = SBV2_STATE["port"]
+    offline = {"reachable": False, "loaded": False, "loading": False}
+    if port is None:
+        return offline
+    try:
+        with LOCAL_OPENER.open(f"http://127.0.0.1:{port}/health", timeout=timeout) as r:
+            data = json.loads(r.read())
+        if not _is_sbv2_worker(data):
+            return {**offline, "error": "Unexpected SBV2 health response"}
+        return {**data, "reachable": True}
+    except (ValueError, OSError, http.client.HTTPException) as exc:
+        return {**offline, "error": type(exc).__name__}
+
+
+def ensure_sbv2_worker(port, *, autostart=True):
+    """Use an external worker as-is, or own a private child for the Studio lifetime."""
+    if not 1 <= port <= 65535 or port == WORKER_STATE["port"]:
+        print("[Studio] Invalid SBV2_PORT, using Qwen for Japanese.", flush=True)
         return
-    proc = WORKER_STATE.get("proc")
+    SBV2_STATE["port"] = port
+    existing = fetch_sbv2_health()
+    if existing["reachable"]:
+        print(f"[Studio] Reusing external SBV2 :{port} (variant={existing.get('variant')}, "
+              f"loaded={existing.get('loaded')})", flush=True)
+        requested = os.environ.get("SBV2_MODEL_VARIANT", "e100")
+        if existing["variant"] != requested:
+            print(f"[Studio] Requested {requested} but external worker serves {existing['variant']}. "
+                  "Use a free SBV2_PORT to start the requested variant.", flush=True)
+        return
+    if not autostart:
+        return
+
+    venv_py = os.path.join(STUDIO_DIR, ".venv_sbv2", "bin", "python")
+    worker_py = os.path.join(STUDIO_DIR, "worker_sbv2_jp.py")
+    if not os.access(venv_py, os.X_OK) or not os.path.isfile(worker_py):
+        print("[Studio] Missing SBV2 worker or .venv_sbv2, Japanese will fall back to Qwen.", flush=True)
+        return
+    env = {k: v for k, v in os.environ.items() if k not in _WORKER_STRIPPED_ENV_KEYS}
+    env.update(SBV2_PORT=str(port), PRELOAD="1", PYTHONDONTWRITEBYTECODE="1",
+               HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    env.setdefault("SBV2_MODEL_VARIANT", "e100")
+    log_path = os.path.join(STUDIO_DIR, "logs", "worker_sbv2_jp.log")
+    log_fp = None
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        log_fp = open(log_path, "a", encoding="utf-8")
+        proc = subprocess.Popen([venv_py, "-u", worker_py], cwd=STUDIO_DIR, env=env,
+                                stdout=log_fp, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        if log_fp is not None:
+            log_fp.close()
+        print(f"[Studio] SBV2 startup failed ({type(exc).__name__}), using Qwen.", flush=True)
+        return
+    SBV2_STATE.update(proc=proc, spawned_by_us=True, log_fp=log_fp)
+    print(f"[Studio] Spawned worker_sbv2_jp (pid={proc.pid}, :{port}, "
+          f"variant={env['SBV2_MODEL_VARIANT']}, log={log_path})", flush=True)
+
+
+def _is_video_asr_worker(data):
+    return (
+        isinstance(data, dict) and data.get("service") == "video_asr"
+        and data.get("protocol") == _ASR_PROTOCOL
+        and type(data.get("pid")) is int and data["pid"] > 0
+        and type(data.get("port")) is int and data["port"] == VIDEO_ASR_STATE["port"]
+        and isinstance(data.get("instance_id"), str)
+        and bool(re.fullmatch("[0-9a-f]{32}", data["instance_id"]))
+        and all(type(data.get(k)) is bool for k in ("loaded", "loading", "ready"))
+    )
+
+
+def fetch_video_asr_health(timeout=0.15):
+    """Probe the independent Video ASR worker without touching Qwen's cache."""
+    port = VIDEO_ASR_STATE["port"]
+    offline = {"reachable": False, "loaded": False, "loading": False}
+    if port is None:
+        return offline
+    # Probe via a fresh loopback connection. Never follow a redirect, use
+    # stale pooled metadata, or return a different listener's response.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        state = VIDEO_ASR_STATE
+        proc = state.get("proc")
+        if not state["spawned_by_us"] or proc is None or proc.poll() is not None:
+            # Only test whether the port is occupied. Do not send requests
+            # or parse untrusted content from an unrelated local listener.
+            conn.connect()
+            return {**offline, "occupied": True, "error": "port_occupied"}
+        conn.request("GET", "/health", headers={"Connection": "close"})
+        with conn.getresponse() as r:
+            if r.status != 200:
+                return {**offline, "occupied": True, "error": "unexpected_status"}
+            data = json.loads(r.read(8192))
+        if (not _is_video_asr_worker(data)
+                or state.get("proc") is not proc or proc.poll() is not None
+                or data["pid"] != proc.pid or data["instance_id"] != state.get("instance_id")):
+            return {**offline, "occupied": True, "error": "unexpected_service"}
+        return {**data, "reachable": True}
+    except ConnectionRefusedError:
+        return {**offline, "error": "not_listening"}
+    except (ValueError, OSError, http.client.HTTPException) as exc:
+        return {**offline, "occupied": True, "error": type(exc).__name__}
+    finally:
+        conn.close()
+
+
+def ensure_video_asr_worker(port, *, autostart=True):
+    """Only authorize Studio's own live child, never a port or banner alone."""
+    with _ASR_LOCK:
+        if VIDEO_ASR_STATE["spawned_by_us"]:
+            return
+        VIDEO_ASR_STATE.update(restarts=0, port=None)
+        _spawn_video_asr_worker(port, autostart=autostart)
+
+
+def _spawn_video_asr_worker(port, *, autostart):
+    if (
+        isinstance(port, bool)
+        or not isinstance(port, int)
+        or not 1 <= port <= 65535
+        or port == WORKER_STATE["port"]
+        or (SBV2_STATE["port"] is not None and port == SBV2_STATE["port"])
+    ):
+        print("[Studio] Invalid VIDEO_ASR_PORT, Video ASR worker disabled.", flush=True)
+        return
+    VIDEO_ASR_STATE["port"] = port
+    existing = fetch_video_asr_health()
+    if existing["reachable"] or existing.get("occupied"):
+        print(f"[Studio] Video ASR :{port} occupied. Audio disabled.", flush=True)
+        return
+    if not autostart:
+        return
+
+    venv_py = os.path.join(PLAYGROUND_DIR, ".venv_qwen", "bin", "python")
+    worker_py = os.path.join(STUDIO_DIR, "worker_video_asr.py")
+    if not os.access(venv_py, os.X_OK) or not os.path.isfile(worker_py):
+        print(
+            "[Studio] Missing Video ASR worker or .venv_qwen, Video ASR disabled.",
+            flush=True,
+        )
+        return
+    env = {k: v for k, v in os.environ.items() if k not in _WORKER_STRIPPED_ENV_KEYS}
+    env.update(
+        VIDEO_ASR_PORT=str(port),
+        VIDEO_ASR_INSTANCE_ID=os.urandom(16).hex(),
+        PYTHONDONTWRITEBYTECODE="1",
+        VIDEO_ASR_PRELOAD=os.environ.get("VIDEO_ASR_PRELOAD", "0"),
+        VIDEO_ASR_IDLE_UNLOAD_S=os.environ.get("VIDEO_ASR_IDLE_UNLOAD_S", "300"),
+    )
+    log_path = os.path.join(STUDIO_DIR, "logs", "worker_video_asr.log")
+    log_fp = None
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        log_fp = open(log_path, "a", encoding="utf-8")
+        proc = subprocess.Popen(
+            [venv_py, "-u", worker_py],
+            cwd=STUDIO_DIR,
+            env=env,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+        )
+    except OSError as exc:
+        if log_fp is not None:
+            log_fp.close()
+        print(
+            f"[Studio] Video ASR startup failed ({type(exc).__name__}), continuing without Video ASR.",
+            flush=True,
+        )
+        return
+    VIDEO_ASR_STATE.update(proc=proc, spawned_by_us=True, log_fp=log_fp,
+                           instance_id=env["VIDEO_ASR_INSTANCE_ID"], started=time.monotonic())
+    print(
+        f"[Studio] Spawned worker_video_asr (pid={proc.pid}, :{port}, "
+        f"preload={env['VIDEO_ASR_PRELOAD']}, idle_unload_s={env['VIDEO_ASR_IDLE_UNLOAD_S']}, "
+        f"log={log_path})",
+        flush=True,
+    )
+
+
+def _video_asr_identity():
+    """One supervised restart per backoff, only when an eligible client asks."""
+    with _ASR_LOCK:
+        state = VIDEO_ASR_STATE
+        proc = state.get("proc")
+        if not state["spawned_by_us"] or proc is None:
+            return None
+        if proc.poll() is not None:
+            restarts = state.get("restarts", 0)
+            if restarts < 3 and time.monotonic() >= state["started"] + 2 ** restarts:
+                _stop_owned_worker(state)
+                state["restarts"] = restarts + 1
+                _spawn_video_asr_worker(state["port"], autostart=True)
+            return None
+        health = fetch_video_asr_health()
+        if not health["reachable"]:
+            return None
+        return {key: health[key] for key in ("service", "protocol", "port", "pid", "instance_id")}
+
+
+def _stop_owned_worker(state):
+    if not state["spawned_by_us"]:
+        return
+    proc = state.get("proc")
     if proc is not None and proc.poll() is None:
         try:
             proc.terminate()
@@ -849,15 +1077,23 @@ def stop_spawned_worker():
                 pass
         except Exception:
             pass
-    WORKER_STATE["proc"] = None
-    WORKER_STATE["spawned_by_us"] = False
-    log_fp = WORKER_STATE.get("log_fp")
+    state["proc"] = None
+    state["spawned_by_us"] = False
+    log_fp = state.get("log_fp")
     if log_fp is not None:
         try:
             log_fp.close()
         except Exception:
             pass
-        WORKER_STATE["log_fp"] = None
+        state["log_fp"] = None
+
+
+def stop_spawned_worker():
+    """Never infer ownership from a port, health response, or PID supplied by a peer."""
+    with _ASR_LOCK:
+        _stop_owned_worker(VIDEO_ASR_STATE)
+    _stop_owned_worker(SBV2_STATE)
+    _stop_owned_worker(WORKER_STATE)
 
 
 def extract_expression_snapshot(motion_data):
@@ -1374,7 +1610,7 @@ def _build_costume_dynamic_context(
             if outfit_id == "standard"
             else ""
         )
-        auto_txt = "自主换装就绪（仅强场景契合时可换，闲聊勿换）。" if auto_ready else "自主换装冷却中，闲聊勿换。"
+        auto_txt = "自主换装冷却已结束。" if auto_ready else "自主换装冷却中。"
         return (
             "[当前装扮状态与换装协议]\n"
             f"当前穿着：{outfit_meta['name']}（outfit={outfit_id}）。{slot_txt}{auto_txt}"
@@ -1408,14 +1644,14 @@ def _build_costume_dynamic_context(
     if must_comply_now and effective_target is not None:
         tgt_summary = effective_target.get("summary") or effective_target.get("outfit")
         lines.append(
-            f"【连续换装请求强制妥协】上一轮你已嘴硬推脱过一次，本轮用户再次坚持要求换装（目标：{tgt_summary}，outfit=\"{effective_target.get('outfit')}\"），"
-            "必须 100% 害羞/嘴硬妥协照换，在顶层输出匹配的 costume_action（trigger=\"user_request\"，compliance=\"comply_tsundere\"），严禁连续拒绝！"
+            f"【重复换装请求】目标：{tgt_summary}，outfit=\"{effective_target.get('outfit')}\"。"
+            '上次未执行。本轮请给出匹配目标的 costume_action（trigger="user_request"）。'
         )
     elif explicit_req is not None:
         tgt_summary = explicit_req.get("summary") or explicit_req.get("outfit")
         lines.append(
-            f"【明确换装请求】用户明确请求换装/调整配饰（目标：{tgt_summary}，outfit=\"{explicit_req.get('outfit')}\"）。"
-            "请以 90%–100% 概率害羞慌张（shy+flustered）或嘴硬死撑（shy/proud+bluff）照换，并在顶层输出对应 costume_action（trigger=\"user_request\"）。"
+            f"【明确换装请求】目标：{tgt_summary}，outfit=\"{explicit_req.get('outfit')}\"。"
+            '对应的 costume_action 使用 trigger="user_request"。'
         )
     elif auto_ready:
         if auto_ctx is not None:
@@ -1425,7 +1661,7 @@ def _build_costume_dynamic_context(
             )
         else:
             lines.append(
-                "【情境自主换装状态】自主换装冷却已就绪；仅当话题强烈契合某套特定服装（海边/温泉/新年参拜/深夜入睡/雪天/晚宴）时才可自主输出 trigger=\"autonomous\" 的 costume_action，普通闲聊切勿随意换装。"
+                "【情境自主换装状态】自主换装冷却已就绪；仅当话题强烈契合某套特定服装时才可自主输出 trigger=\"autonomous\" 的 costume_action，普通闲聊切勿随意换装。"
             )
     else:
         lines.append(
@@ -2022,13 +2258,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
 
-    def _send_json(self, code, obj, head_only=False, force_close=False, extra_headers=None):
+    def _send_json(self, code, obj, head_only=False, force_close=False, extra_headers=None, *, cors=True):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self._send_cors_headers()
+            if cors:
+                self._send_cors_headers()
             if extra_headers:
                 for hk, hv in extra_headers.items():
                     self.send_header(hk, str(hv))
@@ -2232,6 +2469,19 @@ class StudioHandler(BaseHTTPRequestHandler):
             if effective_scope == "all":
                 self._bump_memory_clear_epoch()
             _reset_costume_ledger(self._get_costume_ledger())
+            brain = self._get_agent_brain()
+            cleared_proactive = False
+            if brain is not None:
+                if callable(getattr(brain, "clear_runtime_state", None)):
+                    try:
+                        brain.clear_runtime_state(scope=effective_scope)
+                        cleared_proactive = True
+                    except Exception:
+                        if effective_scope == "all":
+                            raise
+                elif callable(getattr(brain, "clear_proactive_memory", None)):
+                    brain.clear_proactive_memory()
+                    cleared_proactive = True
             clear_res = dict(store.clear_by_scope(effective_scope))
             cleared_ltm = False
             if consolidator is not None and callable(
@@ -2242,20 +2492,6 @@ class StudioHandler(BaseHTTPRequestHandler):
                     isinstance(ltm_res, dict) and ltm_res.get("cleared_ltm")
                 )
             clear_res["cleared_ltm"] = cleared_ltm
-            brain = self._get_agent_brain()
-            cleared_proactive = False
-            if brain is not None:
-                if callable(getattr(brain, "clear_proactive_memory", None)):
-                    try:
-                        brain.clear_proactive_memory()
-                        cleared_proactive = True
-                    except Exception:
-                        pass
-                if callable(getattr(brain, "clear_runtime_state", None)):
-                    try:
-                        brain.clear_runtime_state(scope=effective_scope)
-                    except Exception:
-                        pass
             clear_res["cleared_proactive"] = cleared_proactive
         hub = self._get_realtime_hub()
         if hub is not None and callable(getattr(hub, "clear_proactive_contexts", None)):
@@ -2294,7 +2530,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             )
             return
         effective_scope = "all" if raw_scope == "all" else "session"
-        clear_res = self._execute_memory_clear(effective_scope)
+        try:
+            clear_res = self._execute_memory_clear(effective_scope)
+        except Exception:
+            self._send_json(500, {"ok": False, "error": "记忆未能完全清除，请检查本地存储后重试。"})
+            return
         self._send_json(200, clear_res)
 
     def do_DELETE(self):
@@ -2398,11 +2638,69 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return
 
             effective_scope = "all" if raw_scope == "all" else "session"
-            clear_res = self._execute_memory_clear(effective_scope)
+            try:
+                clear_res = self._execute_memory_clear(effective_scope)
+            except Exception:
+                self._send_json(500, {"ok": False, "error": "记忆未能完全清除，请检查本地存储后重试。"})
+                return
             self._send_json(200, clear_res)
             return
 
         self._send_json(404, {"error": "not found"})
+
+    def _handle_activities(self, query="", head=False, *, portrait=False, post=False):
+        def respond(status, data=None):
+            self._send_json(status, data or {"ok": status == 200}, head_only=head, cors=False,
+                            force_close=post and status != 200)
+
+        host = self.headers.get("Host", "").lower()
+        if (self.client_address[0] not in ("127.0.0.1", "::1") or
+                not re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?", host) or
+                self.headers.get("Origin", "http://" + host) != "http://" + host or
+                self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none")):
+            return respond(403)
+        brain = self._get_agent_brain()
+        if not brain:
+            return respond(503)
+        library = brain.activity_library
+        try:
+            if post:
+                if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                    return respond(415)
+                ok, body = self._read_json_post_body(max_bytes=4096)
+                if not ok:
+                    return
+                if not isinstance(body, dict):
+                    return respond(400)
+                action, ident, enabled = body.get("action"), body.get("id"), body.get("enabled")
+                if action in ("delete_topic", "delete_note"):
+                    if type(ident) is not int or not 0 < ident < 2**63:
+                        return respond(400)
+                elif action == "set_portraits":
+                    if type(enabled) is not bool:
+                        return respond(400)
+                elif action != "delete_portraits":
+                    return respond(400)
+                return respond(200 if brain.manage_activity(action, ident, enabled) else 404)
+            if not portrait:
+                return respond(200, library.listing())
+            ident = urllib.parse.parse_qs(query).get("id", [""])[0]
+            if not re.fullmatch("[1-9][0-9]{0,18}", ident) or int(ident) >= 2**63:
+                return respond(400)
+            jpeg = library.portrait(int(ident))
+            if not jpeg:
+                return respond(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(jpeg)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if not head:
+                self.wfile.write(jpeg)
+        except (sqlite3.Error, OSError):
+            return respond(503)
 
     def _handle_get(self, head_only=False):
         path, query = _split_request_target(self.path)
@@ -2444,13 +2742,29 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "vendor asset not found"}, head_only=head_only)
             return
 
+        if path == "/api/video-asr/identity":
+            host = self.headers.get("Host", "").lower()
+            if (self.client_address[0] not in ("127.0.0.1", "::1")
+                    or not re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?", host)
+                    or self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site")):
+                self._send_json(403, {"ok": False}, head_only=head_only, cors=False)
+                return
+            identity = _video_asr_identity()
+            self._send_json(200 if identity else 503, identity or {"ok": False},
+                            head_only=head_only, cors=False)
+            return
+
         if path == "/api/status":
+            asr = fetch_video_asr_health()
+            asr.pop("instance_id", None)
             self._send_json(
                 200,
                 {
                     "studio": "ok",
                     "hardware": HW_INFO,
                     "qwen": fetch_health(WORKER_STATE["port"]),
+                    "sbv2": fetch_sbv2_health(),
+                    "video_asr": asr,
                 },
                 head_only=head_only,
             )
@@ -2543,10 +2857,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "demo sample not found"}, head_only=head_only)
             return
 
+        if path == "/api/llm/usage":
+            self._send_json(200, ModelCall.snapshot(), head_only=head_only, cors=False)
+            return
+
         if path == "/api/llm/config":
             qs = urllib.parse.parse_qs(query, keep_blank_values=True)
             profile_vals = qs.get("model_profile")
-            req_model_profile = None
+            req_model_profile = getattr(getattr(self._get_realtime_hub(), "state", None), "model_profile", None)
             if profile_vals is not None:
                 if len(profile_vals) != 1:
                     self._send_json(
@@ -2605,6 +2923,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                             )
                         except Exception:
                             pass
+                if (isinstance(cfg_public, dict) and isinstance(cfg_public.get("agent_capabilities"), dict)
+                        and _AGENT_BRAIN_MOD is not None):
+                    caps = cfg_public["agent_capabilities"]
+                    direct = _AGENT_BRAIN_MOD.supports_inline_screen(
+                        cfg_public.get("model_profile"), cfg_public.get("model"))
+                    caps.update(vision_enabled=bool(direct and caps.get("vision_enabled", True)),
+                                vision_model=cfg_public.get("model") if direct else None,
+                                vision_api_key_configured=bool(direct and cfg_public.get("api_key_configured")),
+                                vision_thinking_level=cfg_public.get("reasoning_effort") if direct else None)
                 self._send_json(200, cfg_public, head_only=head_only)
             except ValueError as e:
                 self._send_json(
@@ -2625,6 +2952,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 )
             return
 
+        if path in ("/api/memory/activities", "/api/memory/activities/portrait"):
+            return self._handle_activities(query, head_only, portrait=path.endswith("/portrait"))
         if path == "/api/memory/profile":
             try:
                 self._wait_for_extractions(timeout=0.2)
@@ -3096,6 +3425,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         lock = self._get_chat_lock()
         client = self._get_llm_client()
         retriever = self._get_rag_retriever()
+        if not model_profile:
+            model_profile = getattr(getattr(self._get_realtime_hub(), "state", None), "model_profile", None)
         if model_profile:
             try:
                 cfg = client.get_runtime_config(model_profile=model_profile)
@@ -3125,7 +3456,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if getattr(cfg, "max_history_turns", 0) > 0
                 else all_turns
             )
-            if type(store).get_context_messages is MemoryStore.get_context_messages:
+            # Synthetic observation/utterance pairs are archives, not user testimony.
+            # Keep their provenance even when the live observation ring has expired.
+            archive_prefix = getattr(_AGENT_BRAIN_MOD, "COMPANION_MEMORY_PREFIX", "[桌面陪伴记忆:")
+            synthetic = (archive_prefix, "[主动陪伴:")
+            archives = [t for t in recent_turns if t["user"].startswith(synthetic)]
+            if archives:
+                recent_turns = [t for t in recent_turns if not t["user"].startswith(synthetic)]
+            if archives or type(store).get_context_messages is MemoryStore.get_context_messages:
                 context_messages = []
                 for _t in recent_turns:
                     context_messages.append({"role": "user", "content": _t["user"]})
@@ -3236,8 +3574,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                         recent_turns=recent_turns,
                         token_budget=cfg.rag_token_budget,
                         default_voice_lang=default_voice_lang,
+                        facts_only=True,
                     )
-                except TypeError:
+                except TypeError as exc:
+                    if "unexpected keyword argument" not in str(exc):
+                        raise
                     rag_res = retriever.retrieve(
                         user_msg,
                         recent_turns=recent_turns,
@@ -3355,8 +3696,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "[刚刚惠惠主动搭话上下文]\n"
                     f"来源：{p_src}{(' / ' + p_evt) if p_evt else ''}"
                     + (f"｜场景：{p_ctx}" if p_ctx else "")
-                    + f"\n惠惠刚才主动说了：{p_zh}\n"
-                    "（用户此刻正在直接接你刚才这句主动吐槽/提醒的话，请自然承接刚才的话题。）"
+                    + f"\n用户正在回复惠惠说的这句话：{p_zh}"
                 )
 
         recent_proactive_context = ""
@@ -3365,6 +3705,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         ):
             try:
                 recent_proactive_context = brain.build_recent_proactive_chat_context(
+                    user_text=clean_msg,
                     exclude_id=(
                         proactive_reply_to_id
                         if isinstance(stitched_proactive, dict) and stitched_proactive.get("segments")
@@ -3379,6 +3720,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         if recent_proactive_context and l1_context:
             l1_context = _strip_companion_echo_from_l1_context(l1_context)
 
+        archive_context = ""
+        if archives and not (recent_proactive_context or proactive_stitch_context or archive_prefix in l1_context):
+            archive_context = "[过去的桌面观察摘要，可能有误]\n" + archives[-1]["user"][:300]
         dyn_parts = [
             part.strip()
             for part in (
@@ -3386,6 +3730,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 l1_context,
                 l2_context,
                 costume_context,
+                archive_context,
                 proactive_stitch_context,
                 recent_proactive_context,
             )
@@ -3955,7 +4300,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                     with contextlib.suppress(Exception):
                         gen.close()
 
-            if _is_turn_aborted() or (isinstance(done_event, dict) and done_event.get("aborted")):
+            # A screenshot can expire independently of the conversation epoch.
+            # Close both HTTP modes cleanly without committing a partial turn.
+            if _is_turn_aborted() or done_event is None or done_event.get("aborted"):
                 if not client_disconnected:
                     abort_obj = {
                         **({"type": "done"} if stream else {}),
@@ -3971,7 +4318,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         self._send_json(200, abort_obj, extra_headers=resp_extra_headers or None)
                 return
 
-            if client_disconnected or done_event is None:
+            if client_disconnected:
                 return
 
             if done_event.get("awaiting_confirmation"):
@@ -4584,6 +4931,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         sub = sub_or_err
+        if qs.get("l3_prefetch") == ["1"]:
+            sub.l3_prefetch = True
         cli_conn = getattr(self, "connection", None)
         _try_set_tcp_nodelay(cli_conn)
         if cli_conn is not None and hasattr(cli_conn, "settimeout"):
@@ -4772,8 +5121,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             ja = "" if prefer_zh else "わかりました、あなたが止めるなら今は見送っておきますよ！"
             emo, flv = "neutral", "gentle"
         elif executed:
-            zh = f"哼哼，「{clean_title}」已经顺利替你办妥啦！红魔族大魔法师出手果然可靠吧？"
-            ja = "" if prefer_zh else "ふふん、頼まれた件はばっちり片付けましたよ！紅魔族の天才に任せて正解でしたね！"
+            zh = f"好啦，「{clean_title}」已经顺利替你办妥咯！红魔族大魔法师出手果然可靠吧？"
+            ja = "" if prefer_zh else "よし、頼まれた件はばっちり片付けましたよ！紅魔族の天才に任せて正解でしたね！"
             emo, flv = "proud", "smug"
         else:
             zh = f"唔……刚才处理「{clean_title}」时魔力回路有点不顺，暂时没能执行成功呢。"
@@ -5178,6 +5527,21 @@ class StudioHandler(BaseHTTPRequestHandler):
         ok, req_obj = self._read_json_post_body(allow_empty=False)
         if not ok:
             return
+        if isinstance(req_obj, dict) and "invalidate_scope" in req_obj:
+            hub = self._get_realtime_hub()
+            if hub is None:
+                self._send_json(503, {"ok": False, "error_code": "HUB_UNAVAILABLE"})
+                return
+            if (req_obj.get("window_changed") is True and req_obj.get("invalidated") is True
+                    and req_obj.get("screen_mode") == "L3" and req_obj.get("client_id") == "pet-main"
+                    and not req_obj.get("permission_denied") and not req_obj.get("capture_degraded")):
+                revoked = hub.invalidate_l3_scope(req_obj["invalidate_scope"], window_changed=True)
+            else:
+                revoked = hub.invalidate_l3_scope(req_obj["invalidate_scope"])
+            if not req_obj.get("invalidated") and not req_obj.get("frontmost_app"):
+                self._send_json(200 if revoked else 400,
+                                {"ok": bool(revoked), "invalidated": bool(revoked)})
+                return
         brain = self._get_agent_brain()
         if brain is None or not callable(getattr(brain, "record_screen_perception", None)):
             self._send_json(
@@ -5213,7 +5577,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         self._send_json(st, body)
 
     def _handle_proactive_trigger_post(self):
-        ok, req_obj = self._read_json_post_body(allow_empty=False)
+        ok, req_obj = self._read_json_post_body(
+            allow_empty=False, max_bytes=MAX_MULTIMODAL_BODY_BYTES
+        )
         if not ok:
             return
         hub = self._get_realtime_hub()
@@ -5227,7 +5593,33 @@ class StudioHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        started = time.monotonic()
         st, body = hub.handle_proactive_trigger(req_obj)
+        if isinstance(req_obj, dict) and req_obj.get("screen_mode") == "L3":
+            outcome = "published" if body.get("accepted") else (
+                "observed" if body.get("skip_reason") == "observed" else "skipped")
+            # Allow only server-defined outcomes, bounded numbers and opaque
+            # references. No request text, model replies, client IDs or errors.
+            def number(key):
+                value = body.get(key)
+                return value if type(value) is int and 0 <= value < 2**63 else "-"
+
+            def identifier(key, pattern):
+                value = body.get(key)
+                return value if isinstance(value, str) and re.fullmatch(pattern, value) else "-"
+
+            phase = body.get("outcome")
+            if phase not in ("published", "observed", "cancelled", "timeout", "tail_timeout",
+                             "tail_error", "failed", "busy"):
+                phase = outcome
+            print(f"[Studio][L3Dispatch] status={outcome} seq={number('event_seq')} "
+                  f"elapsed_ms={round(1000*(time.monotonic()-started))} outcome={phase} "
+                  f"observation_id={identifier('observation_id', '[a-fA-F0-9-]{32,36}')} "
+                  f"utterance_id={identifier('utterance_id', 'pro_[0-9a-f]{16}')} "
+                  f"failure_stage={identifier('failure_stage', 'before_request|before_first|after_first')} "
+                  f"caption_count={number('caption_count')} first_segment_ms={number('first_segment_ms')} "
+                  f"should_speak={body.get('should_speak') is True} "
+                  f"target={bool(body.get('audio_target_client_id'))}", flush=True)
         self._send_json(st, body)
 
     def _handle_eventkit_sync_post(self):
@@ -5304,11 +5696,141 @@ class StudioHandler(BaseHTTPRequestHandler):
                 },
             )
 
+    @contextlib.contextmanager
+    def _watch_sbv2_disconnect(self, sock):
+        """Interrupt blocked HTTP reads, including prefetch and chunked framing reads."""
+        finished = threading.Event()
+
+        def watch():
+            while not finished.wait(0.04):
+                if self._is_client_disconnected():
+                    with contextlib.suppress(OSError):
+                        sock.shutdown(socket.SHUT_RDWR)
+                    return
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            watcher.join()  # never let an old request shut down a recycled socket
+
+    def _try_sbv2(self, body, *, stream):
+        """Return False only when Qwen can still take over without double playback."""
+        port = SBV2_STATE["port"]
+        if port is None:
+            return False
+        try:
+            payload = json.loads(body)
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(payload, dict) or str(payload.get("lang")).strip().lower() not in (
+            "ja", "jp", "japanese",
+        ):
+            return False
+
+        host = "127.0.0.1"
+        path = "/synth_stream" if stream else "/synth"
+        _try_set_tcp_nodelay(getattr(self, "connection", None))
+        committed = False
+        # Use the same loopback pool as LOCAL_OPENER, without buffering NDJSON in
+        # its urllib adapter. Only fully drained responses may go back to the pool.
+        for attempt in range(2):
+            if attempt:
+                # A peer can still close between select() and request(). Reconnect
+                # directly and verify its identity again, even with more idle sockets.
+                conn, reused = http.client.HTTPConnection(host, port, timeout=0.25), False
+            else:
+                conn, reused = _LOCAL_QWEN_POOL._checkout(host, port, timeout=0.25, check_idle=True)
+            reusable = False
+            try:
+                if conn.sock is None:
+                    conn.connect()
+                _try_set_tcp_nodelay(conn.sock)
+                # Check identity once per live socket before sending dialogue, even
+                # when a different service takes over the port after startup.
+                if not getattr(conn, "_sbv2_verified", False):
+                    conn.request("GET", "/health")
+                    with conn.getresponse() as health:
+                        if (health.status != 200 or health.will_close
+                                or not _is_sbv2_worker(json.loads(health.read()))):
+                            raise ValueError("unexpected SBV2 service")
+                    conn._sbv2_verified = True
+                conn.sock.settimeout(10.0)
+                with self._watch_sbv2_disconnect(conn.sock):
+                    conn.request("POST", path, body=body, headers={
+                        "Content-Type": "application/json", "Connection": "keep-alive",
+                    })
+                    with conn.getresponse() as resp:
+                        if resp.status != 200:
+                            if resp.length is not None and resp.length <= 8192:
+                                resp.read()
+                            raise ValueError(f"HTTP {resp.status}")
+                        # Defer downstream headers until there is real audio. A failed
+                        # warmup, empty response or initial error can still fall back.
+                        if stream:
+                            first = resp.readline()
+                            msg = json.loads(first)
+                            if (not isinstance(msg, dict) or msg.get("type") != "chunk"
+                                    or msg.get("sr") != 44100 or not msg.get("pcm16_b64")):
+                                raise ValueError("invalid first SBV2 chunk")
+                        else:
+                            first = resp.read()
+                            if (len(first) <= 44 or first[:4] != b"RIFF" or first[8:12] != b"WAVE"
+                                    or int.from_bytes(first[24:28], "little") != 44100):
+                                raise ValueError("invalid SBV2 WAV")
+                        committed = True
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8"
+                                         if stream else "audio/wav")
+                        for key in PROXY_WAV_HEADERS:
+                            val = resp.getheader(key)
+                            if val is not None:
+                                self.send_header(key, val)
+                        self.send_header("Cache-Control", "no-store")
+                        self._send_cors_headers()
+                        if stream:
+                            self.send_header("X-Accel-Buffering", "no")
+                            self.close_connection = True
+                        else:
+                            self.send_header("Content-Length", str(len(first)))
+                        self._send_connection_header(force_close=stream)
+                        self.end_headers()
+                        self.wfile.write(first)
+                        self.wfile.flush()
+                        if stream:
+                            for line in resp:
+                                self.wfile.write(line)
+                                self.wfile.flush()
+                        reusable = not resp.will_close
+                return True
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                if self._is_client_disconnected():
+                    return True
+                if committed:
+                    self.close_connection = True
+                    print(f"[Studio] SBV2 :{port}{path} interrupted, no replay.", flush=True)
+                    return True
+                if reused and not attempt and isinstance(exc, (ConnectionError, http.client.BadStatusLine)):
+                    continue
+                reason = type(exc).__name__
+                if isinstance(exc, ValueError) and str(exc).startswith("HTTP "):
+                    reason = str(exc)
+                print(f"[Studio] SBV2 :{port}{path} unavailable ({reason}), "
+                      f"falling back to Qwen :{WORKER_STATE['port']}.", flush=True)
+                return False
+            finally:
+                if reusable:
+                    _LOCAL_QWEN_POOL._checkin(host, port, conn)
+                else:
+                    conn.close()
+
     def _guard_and_strip_tts_lease(self, body: bytes, *, is_stream: bool = False):
         """Dual-channel TTS audio_owner lease guard (HTTP headers OR JSON body) + dynamic param tuning.
 
         Returns `(allowed: bool, forward_body: bytes)`. When `allowed` is False, a structured
-        `409 AUDIO_LEASE_STALE` response has already been sent without touching `:18761`.
+        `409 AUDIO_LEASE_STALE` response has already been sent without touching either worker.
         Legacy calls carrying no lease headers and no `client_id`/`lease_epoch` pass through untouched.
         """
         hdr_cid = (self.headers.get("X-Megumin-Client-Id") or "").strip()
@@ -5426,6 +5948,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._handle_eventkit_callback_post()
             return
 
+        if path == "/api/memory/activities":
+            return self._handle_activities(post=True)
         if path == "/api/memory/clear":
             self._handle_memory_clear_post()
             return
@@ -5513,7 +6037,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/synth/qwen/stream":
             lease_ok, body = self._guard_and_strip_tts_lease(body, is_stream=True)
-            if not lease_ok:
+            if not lease_ok or self._try_sbv2(body, stream=True):
                 return
             cli_conn = getattr(self, "connection", None)
             _try_set_tcp_nodelay(cli_conn)
@@ -5655,7 +6179,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/synth/qwen":
             lease_ok, body = self._guard_and_strip_tts_lease(body, is_stream=False)
-            if not lease_ok:
+            if not lease_ok or self._try_sbv2(body, stream=False):
                 return
             req = urllib.request.Request(
                 f"http://127.0.0.1:{wport}/synth",
@@ -5743,6 +6267,20 @@ def main():
     signal.signal(signal.SIGTERM, handle_signal)
 
     ensure_qwen_worker(args.worker_port, preload=not args.no_preload)
+    try:
+        sbv2_port = int(os.environ.get("SBV2_PORT", "18762"))
+    except ValueError:
+        sbv2_port = 0
+    ensure_sbv2_worker(sbv2_port if sbv2_port != args.port else 0,
+                       autostart=os.environ.get("SBV2_AUTOSTART", "1") != "0")
+    try:
+        asr_port = int(os.environ.get("MEGUMIN_VIDEO_ASR_PORT", os.environ.get("VIDEO_ASR_PORT", "18763")))
+    except ValueError:
+        asr_port = 0
+    ensure_video_asr_worker(
+        asr_port if asr_port != args.port else 0,
+        autostart=os.environ.get("VIDEO_ASR_AUTOSTART", "1") != "0",
+    )
 
     server = StudioHTTPServer((args.host, args.port), StudioHandler)
     print(

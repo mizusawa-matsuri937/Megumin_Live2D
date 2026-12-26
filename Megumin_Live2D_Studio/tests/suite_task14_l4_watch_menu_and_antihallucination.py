@@ -599,7 +599,7 @@ class _IsolatedApp:
                 {
                     "provider": "openai_compatible",
                     "base_url": "https://api.deepseek.com/v1",
-                    "model": "deepseek-chat",
+                    "model": "deepseek-flash",
                     "default_model_profile": default_model_profile,
                     "max_history_turns": max_history_turns,
                     "rag_enabled": False,
@@ -607,27 +607,27 @@ class _IsolatedApp:
                     "memory_db_path": str(self.db_path),
                     "model_profiles": {
                         "deepseek": {
-                            "label": "DeepSeek Chat",
+                            "label": "DeepSeek Flash",
                             "provider": "openai_compatible",
                             "base_url": "https://api.deepseek.com/v1",
-                            "model": "deepseek-chat",
+                            "model": "deepseek-flash",
                             "api_key_env": "DEEPSEEK_API_KEY",
                         },
                         "gemini_flash": {
-                            "label": "Gemini 3.6 Flash",
+                            "label": "Gemini 3.8 Flash",
                             "provider": "openai_compatible",
                             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                            "model": "gemini-3.6-flash",
-                            "api_key_env": "GEMINI_API_KEY",
-                            "reasoning_effort": "minimal",
-                        },
-                        "gemini_hydrogen": {
-                            "label": "Gemini 4 Hydrogen",
-                            "provider": "openai_compatible",
-                            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                            "model": "gemini-4-hydrogen",
+                            "model": "gemini-3.8-flash",
                             "api_key_env": "GEMINI_API_KEY",
                             "reasoning_effort": "low",
+                        },
+                        "gemini_helium": {
+                            "label": "Gemini Helium",
+                            "provider": "openai_compatible",
+                            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                            "model": "gemini-helium",
+                            "api_key_env": "GEMINI_API_KEY",
+                            "reasoning_effort": "minimal",
                         },
                     },
                     "long_term_memory": {
@@ -859,7 +859,8 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         # All 133 readonly SHA-256 anchors intact
         anchors = _load_133_anchors()
         self.assertEqual(len(anchors), 133)
-        for rel, exp_sha in anchors.items():
+        current = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors").current
+        for rel, exp_sha in current(14, anchors).items():
             fp = WORKSPACE / rel
             self.assertTrue(fp.is_file(), f"Missing anchor: {rel}")
             self.assertEqual(_sha256_file(fp), exp_sha, f"Readonly anchor altered: {rel}")
@@ -999,8 +1000,9 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         contracts = (PET_SRC_DIR / "PetContracts.swift").read_text(encoding="utf-8")
         status_src = (PET_SRC_DIR / "StatusBarController.swift").read_text(encoding="utf-8")
 
-        self.assertIn('case .L4: return "L4 · 超级模式（极速连拍 · 全场景出声）"', contracts)
+        self.assertIn('case .L4: return "L4 · 超级模式（极速连拍）"', contracts)
         self.assertNotIn("L4 · 超级模式（极速连拍看图）", contracts)
+        self.assertNotIn("全场景出声", contracts)
         self.assertIn("case openScreenCaptureSettings", contracts)
         self.assertIn(
             'screenCaptureSettingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"',
@@ -1012,9 +1014,11 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         # Legacy duplicate L4 / tier-prefixed game toggles must be completely gone
         for forbidden in (
             "fs.allL4",
+            "fs.l4Hint",
             "fs.gameL2",
             "fs.gameL3",
             "L4 全场景随时允许出声（含视频/后台音）",
+            "L4 超级模式下所有场景（含视频/后台音）均强制出声",
             "L2 全屏游戏允许出声",
             "L3 全屏游戏允许出声",
         ):
@@ -1045,21 +1049,18 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
             ".fs.video",
             "全屏玩游戏时允许出声",
             ".fs.game",
-            "case .L4:",
             "case .L0:",
-            "case .L1, .L2, .L3:",
+            "case .L1, .L2, .L3, .L4:",
             "case .L0, .L1:",
             "case .L2:",
-            "case .L3:",
+            "case .L3, .L4:",
             "policy.gameL2",
             "policy.gameL3",
-            "L4 超级模式下所有场景（含视频/后台音）均强制出声",
-            ".fs.l4Hint",
         ):
             self.assertIn(req_tok, submenu_fn, f"Missing token in buildScreenModeSubmenu: {req_tok}")
 
         self.assertIn("status.openScreenCaptureSettings", status_src)
-        self.assertIn("⚠️ 录屏权限未生效（点击打开系统设置重开开关）", status_src)
+        self.assertIn("⚠️ 录屏权限未生效（点击检查系统授权）", status_src)
         self.assertIn("func updateCaptureDegraded(_ degraded: Bool)", status_src)
 
     # ------------------------------------------------------------------
@@ -1135,6 +1136,36 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
             self.assertEqual(rr.returncode, 0, f"{label} failed: {rr.stderr}")
             self.assertEqual(rr.stdout.strip(), f"{exp_src}|{exp_id}", label)
 
+        # Discovery may find no trusted cert, but installation must never sign ad hoc.
+        self.assertNotIn("--sign - ", sh_src)
+        self.assertIn('codesign --verify --strict -R="$previous" "$APP_DIR"', sh_src)
+        self.assertIn("RENAME_SWAP", sh_src)
+        self.assertIn('permissionProvider: captureProvider',
+                      (PET_SRC_DIR / "PetAppDelegate.swift").read_text(encoding="utf-8"))
+        policy = sh_src[sh_src.index('IDENTITY=""'):sh_src.index('mkdir -p "$PKG_DIR/build"')]
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home)
+            env.pop("MEGUMIN_CODESIGN_IDENTITY", None)
+            def resolve(body: str) -> subprocess.CompletedProcess:
+                return subprocess.run(["bash", "-c",
+                    'set -euo pipefail\nPKG_DIR="$HOME"\nsecurity() { ' + body + '; }\n'
+                    + policy + '\nprintf "%s" "$IDENTITY"'],
+                    capture_output=True, text=True, env=env, timeout=10)
+
+            missing = resolve('echo "0 valid identities found"')
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("ad-hoc build", missing.stderr)
+            leaf = "A" * 40
+            local = resolve(f"""if [[ "$2" != -v ]]; then echo '  1) {leaf} "Megumin Local Dev" (CSSMERR_TP_NOT_TRUSTED)'; fi""")
+            self.assertEqual((local.returncode, local.stdout), (0, leaf))
+            pin = pathlib.Path(home) / "Library/Application Support/com.megumin.desktop-pet/signing.sha1"
+            pin.parent.mkdir(parents=True)
+            pin.write_text(leaf + "\n")
+            selected = resolve("""echo '  1) BBB "Apple Development: Other (X)"'""")
+            self.assertEqual((selected.returncode, selected.stdout), (0, leaf))
+            pin.write_text("malformed")
+            self.assertNotEqual(resolve("exit 1").returncode, 0)
+
         # 2) Swift contracts for TCC live probe, flash ordering & alert bubble dispatch
         perc = (PET_SRC_DIR / "ScreenPerceptionEngine.swift").read_text(encoding="utf-8")
         delegate = (PET_SRC_DIR / "PetAppDelegate.swift").read_text(encoding="utf-8")
@@ -1150,7 +1181,11 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         self.assertLess(verify_fn.index("invalidateFilterCache()"), verify_fn.index("probeLiveCapturePermission()"))
 
         # onWatchSampleTriggered?() must occur strictly AFTER captureSingleFrame(...) succeeds
-        for fn_pat in (r"public\s+func\s+runSampleTick\(", r"public\s+func\s+handleScreenCaptureRequest\("):
+        regular = _extract_swift_block(perc, r"public\s+func\s+runSampleTick\(")
+        self.assertIn("await runSampleTick(primeL3: false)", regular)
+        polling = _extract_swift_block(perc, r"private\s+func\s+restartPollingTask\(")
+        self.assertIn("runSampleTick(primeL3: true)", polling)
+        for fn_pat in (r"private\s+func\s+runSampleTick\(primeL3:", r"public\s+func\s+handleScreenCaptureRequest\("):
             fn_body = _extract_swift_block(perc, fn_pat)
             self.assertIn("captureSingleFrame(", fn_body)
             self.assertIn("onWatchSampleTriggered?()", fn_body)
@@ -1341,7 +1376,10 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(all_defs, ensure_ascii=False)), 2700)
 
         for q in CASUAL_FASTLANE_PROMPTS:
-            self.assertIsNone(ab.select_turn_tool_definitions(q), f"False tool trigger: {q!r}")
+            # Read-only access does not authorize private files or a side effect.
+            available = {d["function"]["name"] for d in ab.select_turn_tool_definitions(q) or ()}
+            self.assertLessEqual(available, {"read_screen_context", "web_search", "web_fetch_url"})
+            self.assertFalse(available & ab.L2_TOOL_NAMES)
             self.assertFalse(ab._is_explicit_screen_watch_query(q), f"False explicit watch: {q!r}")
 
         rep_tools = ab.select_turn_tool_definitions("帮我找一下桌面上昨天写的那份季度报告")
@@ -1358,7 +1396,10 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         cd_tools = ab.select_turn_tool_definitions("看看我的倒计时还剩多久")
         self.assertIsNotNone(cd_tools)
         assert cd_tools is not None
-        self.assertLessEqual(len(cd_tools), 4)
+        cd_names = {d["function"]["name"] for d in cd_tools}
+        self.assertIn("query_timers_and_schedule", cd_names)
+        self.assertLessEqual(cd_names - {"read_screen_context", "web_search", "web_fetch_url"},
+                             {"query_timers_and_schedule", "manage_timer_pomodoro", "manage_todo_calendar"})
 
         for q in ("你看看我正在干什么", "看我的屏幕", "现在再来看看屏幕", "看看我桌面上有什么"):
             self.assertTrue(ab._is_explicit_screen_watch_query(q), f"Missed explicit watch: {q!r}")
@@ -1396,6 +1437,7 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         self.assertNotIn("問題集", guarded_ja[0]["ja"])
 
         for good_zh in (
+            "这次看不到屏幕。刚刚查到官网有视频可以参考。",
             "抱歉，我现在录屏权限没生效，完全看不到你的屏幕，请重开权限或截图发给我。",
             "现在处于 L0 闭眼模式，我看不到屏幕上的内容，你可以截图发给我！",
             "唔，桌宠端没连上线，我看不见你那边呢，发张截图吧。",
@@ -1418,19 +1460,22 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         def _chat_resp(payload: dict[str, Any], _idx: int) -> list[dict[str, str]]:
             sys_txt = "\n".join(str(m.get("content") or "") for m in payload.get("messages", []) if m.get("role") == "system")
             if reply_mode["mode"] == "grounded":
-                assert "Terminal" in sys_txt or "pytest" in sys_txt, sys_txt[-400:]
+                parts = payload["messages"][-1]["content"]
+                self.assertEqual(payload["model"], "deepseek-flash")
+                self.assertEqual(
+                    [part["image_url"]["url"] for part in parts if part["type"] == "image_url"],
+                    [f"data:image/png;base64,{png_b64}"],
+                )
                 return [
                     {"ja": "ターミナルが見えますよ！", "zh": "看到你的 Terminal 正在跑测试呢！", "emotion": "happy", "lang": "ja"},
                 ]
             if reply_mode["mode"] == "fabricate":
-                assert "防伪造硬门禁" in sys_txt, "Missing anti-hallucination hard gate in system prompt"
+                self.assertIn('"can_see_screen_content": false', sys_txt)
+                self.assertIn("blind_reason", sys_txt)
                 return [{"ja": "ふふん！", "zh": "你正在做高数习题集，第3题很经典呢！", "emotion": "proud", "lang": "ja"}]
             return [{"ja": "見えません。", "zh": "抱歉，现在录屏权限未生效，我看不到你的屏幕，请截图发给我。", "emotion": "shy", "lang": "ja"}]
 
-        pool = _RecordingPool(
-            vision_responder=lambda _p, _i: "Terminal 窗口正在运行 pytest 单元测试",
-            chat_responder=_chat_resp,
-        )
+        pool = _RecordingPool(chat_responder=_chat_resp)
         with tempfile.TemporaryDirectory(prefix="megumin_t14_ac04_") as td:
             app = _IsolatedApp(pathlib.Path(td), now_fn=lambda: clock["now"], pool=pool)
             try:
@@ -1607,10 +1652,12 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                 st_b, evs_b = _invoke_ndjson(app, "/api/chat/stream", {"message": "你看看我正在干什么", "client_id": "pet-main"})
                 self.assertEqual(st_b, 200)
                 app.wait_for_extractions(timeout=2.0)
-                # Explicit watch bypasses Pass 1 -> only 1 synthesis LLM call with json_object & no tools
+                # The explicit capture is executed once. Further reads may be available.
                 self.assertEqual(len(pool.chat_calls) - calls_before, 1)
-                self.assertNotIn("tools", pool.chat_calls[-1]["payload"])
-                self.assertEqual(pool.chat_calls[-1]["payload"].get("response_format"), {"type": "json_object"})
+                synthesis = pool.chat_calls[-1]["payload"]
+                self.assertNotIn("read_screen_context", {d["function"]["name"] for d in synthesis.get("tools", [])})
+                self.assertIn("screen_recording_permission_denied", json.dumps(synthesis["messages"]))
+                self.assertTrue(all(d["function"]["name"] in ab.L1_TOOL_NAMES for d in synthesis.get("tools", [])))
                 ts_states = [e["state"] for e in evs_b if e.get("type") == "tool_status" and e.get("tool_name") == "read_screen_context"]
                 self.assertEqual(ts_states, ["running", "degraded"])
                 segs_b = [e["segment"] for e in evs_b if e.get("type") == "segment"]
@@ -1657,6 +1704,7 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                 )
                 _drain_subscriber(sub_pet)
                 reply_mode["mode"] = "grounded"
+                calls_before = len(pool.chat_calls)
                 th_ok = _spawn_capture_responder("ok")
                 st_g, evs_g = _invoke_ndjson(app, "/api/chat/stream", {"message": "看看我桌面上有什么", "client_id": "pet-main"})
                 th_ok.join(timeout=1.5)
@@ -1666,6 +1714,9 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                 self.assertEqual(ts_g, ["running", "completed"])
                 segs_g = [e["segment"] for e in evs_g if e.get("type") == "segment"]
                 self.assertTrue(segs_g and "Terminal" in segs_g[0]["zh"])
+                self.assertEqual(pool.vision_calls, [])
+                self.assertEqual(len(pool.chat_calls) - calls_before, 1)
+                self.assertTrue(pool.chat_calls[-1]["stream"])
             finally:
                 app.close()
 
@@ -2028,14 +2079,14 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         png_b64 = _make_minimal_png_b64(b"AbCd1234EfGh5678IjKl9012MnOp3456QrSt7890")
         clock = {"now": 1_860_000_000.0}
 
-        # 1) HydrogenVisionClient proactive_compact=True: Hydrogen -> 640, Flash -> 384
+        # 1) HeliumVisionClient proactive_compact=True: Helium -> 640, Flash -> 384
         vpool = _RecordingPool(vision_responder=lambda _p, _i: "测试画面变化")
-        vclient = ab.HydrogenVisionClient(pool=vpool)
+        vclient = ab.HeliumVisionClient(pool=vpool)
         vclient.analyze_images(
             [{"mime_type": "image/png", "data_b64": png_b64}],
             user_question="变化",
             api_key=FAKE_GEMINI_KEY,
-            vision_model="gemini-4-hydrogen",
+            vision_model="gemini-helium",
             proactive_compact=True,
         )
         vclient.analyze_images(
@@ -2048,17 +2099,15 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         self.assertEqual(vpool.vision_calls[0]["payload"]["generationConfig"]["maxOutputTokens"], 640)
         self.assertEqual(vpool.vision_calls[1]["payload"]["generationConfig"]["maxOutputTokens"], 384)
 
-        # 2) Single-pass headroom (1024 Hydrogen / 640 Flash), HTTP 500 + truncated MAX_TOKENS + exc fallback (no secret leak)
+        # 2) Single-pass budget. No second upload, other model or fabricated speech on failure.
         sp_seq: list[Any] = [
-            # 1: Hydrogen single-pass success
+            # 1: Helium single-pass success
             json.dumps({"visual_gist": "H画面", "segments": [{"ja": "よし！", "zh": "H成功", "emotion": "proud", "lang": "ja"}]}),
             # 2: Flash single-pass success
             json.dumps({"visual_gist": "F画面", "segments": [{"ja": "よし！", "zh": "F成功", "emotion": "proud", "lang": "ja"}]}),
-            # 3: Single-pass HTTP 500 -> triggers #4 two-pass vision
+            # 3: HTTP error, 4: empty response, 5: truncated JSON.
             (500, {"Content-Type": "application/json"}, b'{"error":"boom"}'),
-            # 4: Two-pass vision after HTTP 500
-            "两步回退视觉观察A：红队得分",
-            # 5: Single-pass truncated JSON (MAX_TOKENS) -> triggers #6 two-pass vision
+            "",
             (
                 200,
                 {"Content-Type": "application/json"},
@@ -2074,12 +2123,8 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                     ensure_ascii=False,
                 ).encode("utf-8"),
             ),
-            # 6: Two-pass vision after MAX_TOKENS truncation
-            "两步回退视觉观察B：门将扑救",
-            # 7: Single-pass exception containing fake API key + raw base64 -> triggers #8 two-pass vision
-            RuntimeError(f"boom key={FAKE_GEMINI_KEY} img=data:image/png;base64,{png_b64} raw={png_b64}"),
-            # 8: Two-pass vision after exception
-            "两步回退视觉观察C：安全脱敏",
+            # 6: transport exception containing fake credentials and raw image bytes
+            OSError(f"boom key={FAKE_GEMINI_KEY} img=data:image/png;base64,{png_b64} raw={png_b64}"),
         ]
         pool = _RecordingPool(vision_responder=lambda _p, i: sp_seq[i - 1])
         with tempfile.TemporaryDirectory(prefix="megumin_t14_ac07_") as td:
@@ -2092,63 +2137,73 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                     self.assertEqual(st, 200)
                     return str(res["attachment_id"])
 
-                # Hydrogen 1024
-                _, mh = app.agent_brain.generate_proactive_segments(
+                # Helium 1024
+                seg_h, mh = app.agent_brain.generate_proactive_segments(
                     {"event_type": "visual_change", "screen_mode": "L4", "attachment_id": _stage()},
                     llm_client_inst=app.llm_client,
-                    model_profile="gemini_hydrogen",
+                    model_profile="gemini_helium",
                     now_ts=clock["now"],
                 )
                 self.assertTrue(mh["single_pass_multimodal"])
                 self.assertEqual(pool.vision_calls[0]["payload"]["generationConfig"]["maxOutputTokens"], 1024)
 
-                # Flash 640
-                _, mf = app.agent_brain.generate_proactive_segments(
+                # Flash (3.8 Flash) 1024 + LOW
+                seg_f, mf = app.agent_brain.generate_proactive_segments(
                     {"event_type": "visual_change", "screen_mode": "L4", "attachment_id": _stage()},
                     llm_client_inst=app.llm_client,
                     model_profile="gemini_flash",
                     now_ts=clock["now"],
                 )
                 self.assertTrue(mf["single_pass_multimodal"])
-                self.assertEqual(pool.vision_calls[1]["payload"]["generationConfig"]["maxOutputTokens"], 640)
+                self.assertEqual(pool.vision_calls[1]["payload"]["generationConfig"]["maxOutputTokens"], 1024)
+                self.assertEqual(pool.vision_calls[1]["payload"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
-                # HTTP 500 fallback -> two-pass preserves staged image & uses Gemini chat max_tokens=768
+                self.assertEqual((seg_h[0]["zh"], seg_f[0]["zh"]), ("H成功", "F成功"))
+                self.assertEqual(mh["proactive_memory_candidate"]["visual_gist"], "H画面")
+                self.assertEqual(mf["proactive_memory_candidate"]["visual_gist"], "F画面")
+                self.assertIn("/models/gemini-helium:generateContent", pool.vision_calls[0]["url"])
+                self.assertIn("/models/gemini-3.8-flash:generateContent", pool.vision_calls[1]["url"])
+                self.assertEqual(len(pool.vision_calls), 2)
                 buf_log = io.StringIO()
-                with contextlib.redirect_stdout(buf_log):
-                    _, m500 = app.agent_brain.generate_proactive_segments(
-                        {"event_type": "visual_change", "screen_mode": "L4", "attachment_id": _stage()},
-                        llm_client_inst=app.llm_client,
-                        model_profile="gemini_flash",
-                        now_ts=clock["now"],
-                    )
-                    _, mtrunc = app.agent_brain.generate_proactive_segments(
-                        {"event_type": "visual_change", "screen_mode": "L4", "attachment_id": _stage()},
-                        llm_client_inst=app.llm_client,
-                        model_profile="gemini_hydrogen",
-                        now_ts=clock["now"],
-                    )
-                    _, mexc = app.agent_brain.generate_proactive_segments(
-                        {"event_type": "visual_change", "screen_mode": "L4", "attachment_id": _stage()},
-                        llm_client_inst=app.llm_client,
-                        model_profile="gemini_flash",
-                        now_ts=clock["now"],
-                    )
+                with contextlib.redirect_stdout(buf_log), contextlib.redirect_stderr(buf_log):
+                    for profile, model, code in (
+                        ("gemini_flash", "gemini-3.8-flash", "VISION_UNAVAILABLE"),
+                        ("gemini_helium", "gemini-helium", "VISION_UNAVAILABLE"),
+                        ("gemini_helium", "gemini-helium", "VISION_UNAVAILABLE"),
+                        ("gemini_flash", "gemini-3.8-flash", "VISION_NET_ERROR"),
+                    ):
+                        before = len(pool.vision_calls)
+                        segs, failed = app.agent_brain.generate_proactive_segments(
+                            {"event_type": "visual_change", "screen_mode": "L4", "attachment_id": _stage()},
+                            llm_client_inst=app.llm_client, model_profile=profile, now_ts=clock["now"],
+                        )
+                        self.assertEqual(segs, [])
+                        self.assertEqual(failed["error_code"], code)
+                        self.assertFalse(failed.get("used_vision"))
+                        self.assertNotIn("proactive_memory_candidate", failed)
+                        self.assertEqual(len(pool.vision_calls), before + 1)
+                        self.assertIn(f"/models/{model}:generateContent", pool.vision_calls[-1]["url"])
+                        self.assertEqual(pool.chat_calls, [])
+                        self.assertNotIn(FAKE_GEMINI_KEY, str(failed))
+                        self.assertNotIn(png_b64, str(failed))
                 logs = buf_log.getvalue()
-                self.assertIn("[Studio][ProactiveSinglePass] fallback_to_two_pass", logs)
                 self.assertIn("http_500", logs)
                 self.assertIn("MAX_TOKENS", logs)
-                self.assertNotIn(FAKE_GEMINI_KEY, logs, "Secret leaked in single-pass fallback log!")
-                self.assertNotIn(png_b64, logs, "Raw base64 leaked in single-pass fallback log!")
+                self.assertNotIn(FAKE_GEMINI_KEY, logs)
+                self.assertNotIn(png_b64, logs)
+                for call in pool.vision_calls:
+                    parts = call["payload"]["contents"][0]["parts"]
+                    self.assertEqual([p["inlineData"]["data"] for p in parts if "inlineData" in p], [png_b64])
 
-                for m_fb, v_idx, exp_gist in ((m500, 3, "红队得分"), (mtrunc, 5, "门将扑救"), (mexc, 7, "安全脱敏")):
-                    self.assertFalse(m_fb["single_pass_multimodal"])
-                    self.assertTrue(m_fb["used_vision"])
-                    self.assertIn(exp_gist, m_fb["proactive_memory_candidate"]["visual_gist"])
-                    # Confirm exact in-memory StagedAttachment image data survived into two-pass vision call
-                    sent_b64 = pool.vision_calls[v_idx]["payload"]["contents"][0]["parts"][0]["inlineData"]["data"]
-                    self.assertEqual(sent_b64, png_b64)
-
+                # Gemini text-only events retain their own token budget.
+                app.agent_brain.generate_proactive_segments(
+                    {"event_type": "visual_change", "screen_mode": "L4", "event_context": "测试Gemini"},
+                    llm_client_inst=app.llm_client,
+                    model_profile="gemini_flash",
+                    now_ts=clock["now"],
+                )
                 self.assertEqual(pool.chat_calls[-1]["payload"]["max_tokens"], 768)
+                self.assertEqual(pool.chat_calls[-1]["payload"]["model"], "gemini-3.8-flash")
 
                 # DeepSeek proactive chat max_tokens=384
                 app.agent_brain.generate_proactive_segments(
@@ -2161,12 +2216,12 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
             finally:
                 app.close()
 
-        # 3) First-frame VISION_NET_ERROR: visual_gist == "", top-level error_code forwarded, no reuse_last_vision poisoning
+        # 3) A failed first frame never becomes speech or a reusable observation.
         pool_err = _RecordingPool(vision_responder=lambda _p, _i: OSError("network unreachable"))
         with tempfile.TemporaryDirectory(prefix="megumin_t14_ac07_err_") as td:
-            app_e = _IsolatedApp(pathlib.Path(td), now_fn=lambda: clock["now"], pool=pool_err, default_model_profile="deepseek")
+            app_e = _IsolatedApp(pathlib.Path(td), now_fn=lambda: clock["now"], pool=pool_err, default_model_profile="gemini_flash")
             try:
-                _invoke_json(app_e, "POST", "/api/sync/state", {"screen_mode": "L4"})
+                _invoke_json(app_e, "POST", "/api/sync/state", {"screen_mode": "L4", "model_profile": "gemini_flash"})
                 app_e.realtime_hub.subscribe("pet-main", "pet")
                 _, att = _invoke_json(
                     app_e, "POST", "/api/attachments/stage", {"mime_type": "image/png", "data_b64": png_b64, "source": "screen_auto"}
@@ -2187,13 +2242,14 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                     },
                 )
                 self.assertEqual(st_tr, 200)
-                self.assertTrue(body_tr["accepted"])
-                self.assertEqual(body_tr.get("error_code"), "VISION_NET_ERROR")
-
-                # Confirm committed proactive memory has strictly empty visual_gist
-                recent = app_e.agent_brain.proactive_memory.get_recent_entries(now=clock["now"] + 1.0, max_items=5, max_age_s=60.0)
-                for entry in recent:
-                    self.assertEqual(entry.visual_gist, "", f"visual_gist poisoned: {entry.visual_gist!r}")
+                self.assertFalse(body_tr["accepted"])
+                self.assertEqual(body_tr["skip_reason"], "VISION_NET_ERROR")
+                self.assertFalse(body_tr.get("segments"))
+                self.assertEqual(len(pool_err.vision_calls), 1)
+                self.assertIn("/models/gemini-3.8-flash:generateContent", pool_err.vision_calls[0]["url"])
+                self.assertEqual(pool_err.chat_calls, [])
+                self.assertEqual(len(app_e.agent_brain.proactive_memory), 0)
+                self.assertEqual(app_e.agent_brain.proactive_coalescer.pending_count(), 0)
 
                 # Subsequent static frame (< 45s) with reuse_last_vision=True must NOT reuse failed frame
                 clock["now"] += 10.0
@@ -2209,7 +2265,7 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
                         "event_context": "静态帧",
                     },
                     llm_client_inst=app_e.llm_client,
-                    model_profile="deepseek",
+                    model_profile="gemini_flash",
                     now_ts=clock["now"],
                 )
                 self.assertFalse(meta_next["reused_last_vision"])
@@ -2233,15 +2289,17 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
             app = _IsolatedApp(pathlib.Path(td), now_fn=lambda: clock["now"], pool=pool)
             hub = app.realtime_hub
             try:
-                # 1) L4 <-> silent_bubble interlock
+                # 1) L4 & silent_bubble are independent (L4 can stay silent; muting under L4 stays in L4)
                 _, s_mute = _invoke_json(
                     app, "POST", "/api/sync/state", {"screen_mode": "L2", "pet_focus_mode": "silent_bubble", "global_muted": True}
                 )
                 self.assertEqual((s_mute["screen_mode"], s_mute["pet_focus_mode"], s_mute["global_muted"]), ("L2", "silent_bubble", True))
                 _, s_l4 = _invoke_json(app, "POST", "/api/sync/state", {"screen_mode": "L4"})
-                self.assertEqual((s_l4["screen_mode"], s_l4["pet_focus_mode"], s_l4["global_muted"]), ("L4", "normal", False))
-                _, s_down = _invoke_json(app, "POST", "/api/sync/state", {"pet_focus_mode": "silent_bubble"})
-                self.assertEqual((s_down["screen_mode"], s_down["pet_focus_mode"]), ("L2", "silent_bubble"))
+                self.assertEqual((s_l4["screen_mode"], s_l4["pet_focus_mode"], s_l4["global_muted"]), ("L4", "silent_bubble", True))
+                _, s_l4_unmute = _invoke_json(app, "POST", "/api/sync/state", {"pet_focus_mode": "normal", "global_muted": False})
+                self.assertEqual((s_l4_unmute["screen_mode"], s_l4_unmute["pet_focus_mode"], s_l4_unmute["global_muted"]), ("L4", "normal", False))
+                _, s_l4_remute = _invoke_json(app, "POST", "/api/sync/state", {"pet_focus_mode": "silent_bubble"})
+                self.assertEqual((s_l4_remute["screen_mode"], s_l4_remute["pet_focus_mode"]), ("L4", "silent_bubble"))
                 _invoke_json(app, "POST", "/api/sync/state", {"screen_mode": "L2", "pet_focus_mode": "normal", "global_muted": False})
 
                 # 2) Lease preemption & recovery after pet disconnect
@@ -2373,10 +2431,11 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
 
         {extracted}
 
-        // Denied L4 switch + alert + remote settings_changed echo
+        // Denied L4 switch + alert + remote settings_changed echo (respects mute; does not force unmute)
         handleMeguminNativeEvent({{
           detail: {{ type: 'applyMenuAction', action: 'setScreenMode', payload: {{ screenMode: 'L4', forceWarn: false, silent: true, permissionDenied: true }} }},
         }});
+        const mutePreservedOnDenied = petViewState.focusMode === 'silent_bubble' && petViewState.globalMuted === true;
         handleMeguminNativeEvent({{
           detail: {{ type: 'screenPermissionAlert', mode: 'L4', message: '⚠️ 录屏权限未生效' }},
         }});
@@ -2387,7 +2446,7 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         // Error state healed
         const healed = healIdleErrorStateBeforeProactive(dialogueController);
 
-        // After alert expires, granted re-switch shows L4 notice & wakes audio
+        // After alert expires, granted re-switch shows L4 notice & wakes audio when unmuted
         __advanceMs(8500);
         petViewState.permissionAlertUntilMs = 0;
         petViewState.screenMode = 'L2';
@@ -2396,6 +2455,7 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         }});
         print(JSON.stringify({{
           alertSurvivedEcho,
+          mutePreservedOnDenied,
           muteCleared,
           healed,
           dcState: dialogueController.state,
@@ -2405,11 +2465,147 @@ class TestTask14L4WatchMenuAndAntiHallucination(unittest.TestCase):
         """
         res = _run_jsc(probe)
         self.assertTrue(res["alertSurvivedEcho"])
+        self.assertTrue(res["mutePreservedOnDenied"])
         self.assertTrue(res["muteCleared"])
         self.assertTrue(res["healed"])
         self.assertEqual(res["dcState"], "idle")
         self.assertEqual(res["awakeCalls"], 1)
         self.assertIn("L4", res["recoveredTag"])
+
+        # 5) Bare jsc verification of clipboard image paste enhancement (items/files + native fallback + paste events)
+        paste_extracted = "\n\n".join(
+            _extract_js_function(html, fn)
+            for fn in (
+                "isLikelyImageFilenameText",
+                "collectClipboardImageFiles",
+                "handlePasteImageOnInput",
+                "handleMeguminNativeEvent",
+            )
+        )
+        paste_probe = f"""
+        {_js_mock_dom_preamble()}
+        __els.petMiniTextarea = {{
+          value: '',
+          selectionStart: 0,
+          selectionEnd: 0,
+          focus() {{}},
+          setSelectionRange(a, b) {{ this.selectionStart = a; this.selectionEnd = b; }},
+        }};
+        let isPetMode = true;
+        const stagedFiles = [];
+        const stagedNative = [];
+        const bridgePosted = [];
+        const notices = [];
+        const toasts = [];
+        let miniOpened = 0;
+        let typingReported = 0;
+        const petViewState = {{
+          miniInputVisible: false,
+          screenMode: 'L2',
+          focusMode: 'normal',
+          globalMuted: false,
+        }};
+        const window = {{
+          webkit: {{ messageHandlers: {{ meguminPet: {{ postMessage: () => {{}} }} }} }},
+        }};
+        function postPetBridgeMessage(msg) {{ bridgePosted.push(msg); return true; }}
+        function stageBrowserImageFile(file, src) {{ stagedFiles.push({{ name: file.name || '', type: file.type || '', src }}); }}
+        function stageImageAttachmentUI(payload) {{ stagedNative.push(payload); return Promise.resolve({{ ok: true, attachment_id: 'att_paste_1' }}); }}
+        function setPetMiniInputVisibleUI(v) {{ petViewState.miniInputVisible = Boolean(v); if (v) miniOpened += 1; }}
+        function notifyPetTransientNotice(msg, tag) {{ notices.push({{ msg, tag }}); return true; }}
+        function showToast(msg) {{ toasts.push(msg); }}
+        function reportTypingActivityThrottled() {{ typingReported += 1; }}
+        function applyPetViewportLayoutUI() {{}}
+        function showPetScreenPermissionAlertUI() {{}}
+        function scheduleNextPetAlphaMaskTick() {{}}
+        function emitPetInteractionHooks() {{}}
+        function applyPetScreenModeUI() {{}}
+        function setPetFocusMuteModeUI() {{ return Promise.resolve(); }}
+        function ensurePetAudioContextAwakeForSpeech() {{}}
+
+        {paste_extracted}
+
+        (async () => {{
+          // A) clipboardData.files fallback (items empty, files has image)
+          let prevA = false;
+          handlePasteImageOnInput({{
+            preventDefault: () => {{ prevA = true; }},
+            clipboardData: {{
+              items: [],
+              files: [{{ name: 'shot.png', type: 'image/png', size: 512, lastModified: 1 }}],
+              getData: () => '',
+            }},
+          }});
+
+          // B) Native WKWebView swallows pure image -> empty plainText triggers requestClipboardImagePaste
+          let prevB = false;
+          handlePasteImageOnInput({{
+            preventDefault: () => {{ prevB = true; }},
+            clipboardData: {{ items: [], files: [], getData: () => '' }},
+          }});
+
+          // C) Finder photo right-click paste sends filename string -> asks Swift with fallbackText
+          let prevC = false;
+          handlePasteImageOnInput({{
+            preventDefault: () => {{ prevC = true; }},
+            clipboardData: {{ items: [], files: [], getData: () => 'IMG_1024.HEIC' }},
+          }});
+
+          // D) Regular plain text paste is NOT intercepted
+          let prevD = false;
+          handlePasteImageOnInput({{
+            preventDefault: () => {{ prevD = true; }},
+            clipboardData: {{ items: [], files: [], getData: () => '今天天气真好' }},
+          }});
+
+          // E) Native clipboardImagePasted stages image and opens/focuses mini input
+          handleMeguminNativeEvent({{
+            detail: {{
+              type: 'clipboardImagePasted',
+              images: [{{ mimeType: 'image/jpeg', dataB64: '/9j/4AAQ', width: 320, height: 240 }}],
+            }},
+          }});
+          await Promise.resolve();
+          await Promise.resolve();
+
+          // F) Native clipboardPasteFallbackText inserts text into #petMiniTextarea
+          $('petMiniTextarea').value = 'hello ';
+          $('petMiniTextarea').selectionStart = 6;
+          $('petMiniTextarea').selectionEnd = 6;
+          handleMeguminNativeEvent({{
+            detail: {{ type: 'clipboardPasteFallbackText', text: 'avatar.png' }},
+          }});
+
+          print(JSON.stringify({{
+            prevA, prevB, prevC, prevD,
+            stagedFiles,
+            bridgePosted,
+            stagedNativeCount: stagedNative.length,
+            stagedNativeSource: stagedNative[0]?.source || '',
+            miniOpened,
+            taValue: $('petMiniTextarea').value,
+            typingReported,
+          }}));
+        }})();
+        """
+        pres = _run_jsc(paste_probe)
+        self.assertTrue(pres["prevA"])
+        self.assertTrue(pres["prevB"])
+        self.assertTrue(pres["prevC"])
+        self.assertFalse(pres["prevD"])
+        self.assertEqual(pres["stagedFiles"], [{"name": "shot.png", "type": "image/png", "src": "paste"}])
+        self.assertEqual(
+            pres["bridgePosted"],
+            [
+                {"type": "requestClipboardImagePaste", "fallbackText": ""},
+                {"type": "requestClipboardImagePaste", "fallbackText": "IMG_1024.HEIC"},
+            ],
+        )
+        self.assertEqual(pres["stagedNativeCount"], 1)
+        self.assertEqual(pres["stagedNativeSource"], "paste")
+        self.assertEqual(pres["miniOpened"], 1)
+        self.assertEqual(pres["taValue"], "hello avatar.png")
+        self.assertEqual(pres["typingReported"], 1)
 
 
 if __name__ == "__main__":

@@ -1078,7 +1078,10 @@ class MeguminRagRetriever:
         recent_turns: Sequence[Mapping[str, Any]] = (),
         token_budget: int = 750,
         default_voice_lang: str = "ja",
+        *,
+        facts_only: bool = False,
     ) -> RagResult:
+        """Use facts_only for chat. Full cards and examples remain available for corpus review."""
         t0 = time.monotonic()
         norm_default_lang = "zh" if str(default_voice_lang or "ja").strip().lower() == "zh" else "ja"
 
@@ -1285,6 +1288,41 @@ class MeguminRagRetriever:
         top_lore_trace = lore_candidate_traces[:5]
 
         ranked_lore = sorted(lore_scores.items(), key=lambda kv: (-kv[1], kv[0]))
+        if facts_only:
+            # Scene cards contain prescribed reactions even in canon_summary.
+            # Use the existing relevance ranking, but never pack scripts or acting directions.
+            selected = []
+            lines = []
+            ranked_ids = [cid for cid, _ in ranked_lore]
+            for cid in dict.fromkeys(guaranteed_entity_ids + carryover_entity_ids + ranked_ids):
+                chunk = snap.chunks_by_id[cid]
+                if chunk["kind"] == "scene" or not chunk.get("golden_window_safe"):
+                    continue
+                line = _format_lore_card(chunk, include_guard=False)
+                candidate = _render_context_block([], lines + [line], [])
+                if estimate_tokens(candidate) <= token_budget:
+                    lines.append(line)
+                    selected.append(chunk)
+                if len(selected) == 3:  # Same card budget as entity lookup.
+                    break
+            block = _render_context_block([], lines, [])
+            if not block:
+                return _make_empty("no_lore", zh_mode=zh_voice_mode, top_lore_trace=top_lore_trace)
+            tokens = estimate_tokens(block)
+            return RagResult(
+                lore_chunks=selected,
+                context_block=block,
+                estimated_tokens=tokens,
+                trace={
+                    "gate_reason": "hit",
+                    "direct_entities": direct_entity_ids,
+                    "carryover_entities": carryover_entity_ids,
+                    "selected_lore_ids": [c["id"] for c in selected],
+                    "zh_voice_mode": zh_voice_mode,
+                    "estimated_tokens": tokens,
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 3),
+                },
+            )
         top_lore_score = ranked_lore[0][1] if ranked_lore else 0.0
 
         anti_omniscient_by_text = any(tok in query_lower for tok in _ANTI_OMNISCIENT_TRIGGERS)

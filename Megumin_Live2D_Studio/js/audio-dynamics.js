@@ -7,6 +7,7 @@
  *   Stage 2: 20ms voiced-frame gated (-32.0 dBFS) RMS loudness equalization -> -18.0 dBFS (+/-9.0 dB clamp)
  *            with pre-gain `lipSyncF32` branch decoupled from emotion offset & masterVolume
  *   Stage 3: Bidirectional (emotion, intensity, flavor) dB offset (-2.5..+4.5 dB) x masterVolume (0.0..1.5)
+ *            + restrained 3-band RBJ Audio EQ Cookbook tonal shaping (250 Hz low-shelf, 2 kHz peak, 4 kHz high-shelf)
  *   Stage 4: C1-continuous True-Peak Soft-Knee limiter (knee -3.0 dBFS -> ceiling -1.0 dBFS / 0.89125)
  */
 
@@ -21,6 +22,14 @@ export const LIMITER_CEILING_DBFS = -1.0;
 export const SOFT_KNEE_CURVE_SAMPLES = 4097;
 export const SOFT_KNEE_SHAPER_HEADROOM = 4.0;
 export const PRE_SHAPER_SCALE_GAIN = 1 / SOFT_KNEE_SHAPER_HEADROOM;
+
+export const EQ_LOW_SHELF_HZ = 250;
+export const EQ_MID_PEAK_HZ = 2000;
+export const EQ_MID_PEAK_Q = 1.0;
+export const EQ_HIGH_SHELF_HZ = 4000;
+export const EQ_MIN_GAIN_DB = -3.0;
+export const EQ_MAX_GAIN_DB = 2.5;
+export const EQ_BYPASS_EPS_DB = 0.05;
 
 const _SHAPER_CURVE_CACHE = new Map();
 const EMPTY_F32 = new Float32Array(0);
@@ -166,38 +175,427 @@ export function resolveEmotionAudioProfile(opts = {}) {
   const flv = String(flavor || 'default').trim().toLowerCase();
 
   let speedRate = 1.0;
+  let emotionOffsetDb = 0.0;
+
   if (flv === 'exhausted') {
     speedRate = 0.93;
-  } else if (flv === 'chant' || flv === 'fierce') {
-    speedRate = inten === 'high' ? 1.14 : 1.10;
-  } else if (emo === 'excited' || emo === 'angry') {
-    speedRate = inten === 'high' ? 1.12 : (inten === 'mid' ? 1.07 : 1.00);
-  } else if (emo === 'surprised') {
-    speedRate = inten === 'high' ? 1.08 : (inten === 'mid' ? 1.06 : 1.00);
-  } else if (emo === 'sad' && inten === 'low') {
-    speedRate = 0.95;
-  } else if (flv === 'gentle' || (emo === 'shy' && inten === 'low')) {
-    speedRate = 0.96;
-  }
-
-  let emotionOffsetDb = 0.0;
-  if (flv === 'exhausted') {
     emotionOffsetDb = -2.5;
-  } else if (flv === 'chant' || flv === 'fierce') {
+  } else if (flv === 'chant') {
+    speedRate = inten === 'high' ? 1.14 : 1.10;
     emotionOffsetDb = 4.5;
-  } else if (emo === 'excited' || emo === 'angry') {
-    emotionOffsetDb = inten === 'high' ? 4.0 : (inten === 'mid' ? 2.5 : 2.0);
-  } else if (emo === 'surprised' && inten === 'high') {
-    emotionOffsetDb = 2.5;
-  } else if (emo === 'proud' && inten === 'high') {
-    emotionOffsetDb = 2.0;
-  } else if (flv === 'gentle' || ((emo === 'sad' || emo === 'shy') && inten === 'low')) {
+  } else if (flv === 'fierce') {
+    speedRate = inten === 'high' ? 1.10 : 1.06;
+    emotionOffsetDb = 4.5;
+  } else if (emo === 'excited') {
+    speedRate = inten === 'high' ? 1.12 : (inten === 'low' ? 1.02 : 1.07);
+    emotionOffsetDb = inten === 'high' ? 4.0 : (inten === 'low' ? 1.5 : 2.5);
+  } else if (emo === 'angry') {
+    speedRate = inten === 'high' ? 1.09 : (inten === 'low' ? 0.98 : 1.05);
+    emotionOffsetDb = inten === 'high' ? 3.8 : (inten === 'low' ? 1.5 : 2.4);
+  } else if (emo === 'surprised') {
+    speedRate = inten === 'high' ? 1.08 : (inten === 'low' ? 1.02 : 1.06);
+    emotionOffsetDb = inten === 'high' ? 2.5 : (inten === 'low' ? 0.5 : 1.0);
+  } else if (flv === 'gentle') {
+    // Preserve sad+low slower cadence (0.95x) while gentle (-1.8 dB) wins over happy/neutral/proud/sad+mid/shy.
+    speedRate = emo === 'sad' && inten === 'low' ? 0.95 : 0.96;
     emotionOffsetDb = -1.8;
-  } else if (emo === 'sad' && inten === 'mid') {
-    emotionOffsetDb = -1.5;
+  } else if (emo === 'happy') {
+    speedRate = inten === 'high' ? 1.05 : (inten === 'low' ? 1.00 : 1.03);
+    emotionOffsetDb = inten === 'high' ? 1.8 : (inten === 'low' ? 0.5 : 1.2);
+  } else if (emo === 'proud') {
+    if (inten === 'high') {
+      speedRate = 1.00;
+      emotionOffsetDb = 2.0;
+    } else if (flv === 'smug') {
+      speedRate = 0.98;
+      emotionOffsetDb = 0.8;
+    } else {
+      speedRate = inten === 'low' ? 1.00 : 0.99;
+      emotionOffsetDb = inten === 'low' ? 0.3 : 1.0;
+    }
+  } else if (emo === 'sad') {
+    if (inten === 'low') {
+      speedRate = 0.95;
+      emotionOffsetDb = -1.8;
+    } else if (inten === 'high') {
+      speedRate = 0.94;
+      emotionOffsetDb = -0.5;
+    } else {
+      speedRate = 0.97;
+      emotionOffsetDb = -1.5;
+    }
+  } else if (emo === 'shy') {
+    if (flv === 'flustered') {
+      speedRate = 1.04;
+      emotionOffsetDb = -0.4;
+    } else if (inten === 'low') {
+      speedRate = 0.96;
+      emotionOffsetDb = -1.8;
+    } else if (inten === 'high') {
+      speedRate = 1.00;
+      emotionOffsetDb = -0.5;
+    } else {
+      speedRate = 0.98;
+      emotionOffsetDb = -1.0;
+    }
   }
 
   return { speedRate, emotionOffsetDb };
+}
+
+function makeFlatEqProfile() {
+  return { lowShelfDb: 0, midPeakDb: 0, highShelfDb: 0, bypassed: true };
+}
+
+function roundEqDb(v) {
+  const clamped = clampVal(Number(v), EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+  const rounded = (clamped < 0 ? -1 : 1) * (Math.round(Math.abs(clamped) * 100) / 100);
+  return rounded === 0 ? 0 : rounded;
+}
+
+function normalizeEqProfile(profile) {
+  if (!profile || typeof profile !== 'object' || profile.bypassed === true) {
+    return makeFlatEqProfile();
+  }
+  const rawLow = Number(profile.lowShelfDb);
+  const rawMid = Number(profile.midPeakDb);
+  const rawHigh = Number(profile.highShelfDb);
+  const lowShelfDb = Number.isFinite(rawLow) ? roundEqDb(rawLow) : 0;
+  const midPeakDb = Number.isFinite(rawMid) ? roundEqDb(rawMid) : 0;
+  const highShelfDb = Number.isFinite(rawHigh) ? roundEqDb(rawHigh) : 0;
+  if (
+    Math.abs(lowShelfDb) < EQ_BYPASS_EPS_DB &&
+    Math.abs(midPeakDb) < EQ_BYPASS_EPS_DB &&
+    Math.abs(highShelfDb) < EQ_BYPASS_EPS_DB
+  ) {
+    return makeFlatEqProfile();
+  }
+  return { lowShelfDb, midPeakDb, highShelfDb, bypassed: false };
+}
+
+/**
+ * Resolve restrained 3-band RBJ Audio EQ Cookbook tonal shaping gains (dB)
+ * strictly clamped to `[-3.0, +2.5] dB`. Returns an exact bypassed profile
+ * whenever dynamic audio is disabled, in `direct` mode, or for plain `neutral`.
+ */
+export function resolveEmotionEqProfile(opts = {}) {
+  const {
+    emotion = 'neutral',
+    intensity = 'mid',
+    flavor = 'default',
+    dynamicAudioEnabled = true,
+    mode = 'dialogue',
+  } = opts || {};
+
+  const safeMode = typeof mode === 'string' ? mode.trim().toLowerCase() : 'dialogue';
+  if (!dynamicAudioEnabled || safeMode === 'direct') {
+    return makeFlatEqProfile();
+  }
+
+  const emo = String(emotion || 'neutral').trim().toLowerCase();
+  const inten = String(intensity || 'mid').trim().toLowerCase();
+  const flv = String(flavor || 'default').trim().toLowerCase();
+
+  if (flv === 'exhausted') {
+    return normalizeEqProfile({ lowShelfDb: 1.5, midPeakDb: -0.8, highShelfDb: -2.8 });
+  }
+  if (flv === 'chant') {
+    return normalizeEqProfile({ lowShelfDb: -0.5, midPeakDb: 1.2, highShelfDb: 2.2 });
+  }
+  if (flv === 'fierce') {
+    return normalizeEqProfile({ lowShelfDb: 0.5, midPeakDb: 2.0, highShelfDb: -0.5 });
+  }
+  if (emo === 'excited') {
+    const scale = inten === 'high' ? 1.0 : (inten === 'low' ? 0.6 : 0.85);
+    return normalizeEqProfile({
+      lowShelfDb: -0.5 * scale,
+      midPeakDb: 0.8 * scale,
+      highShelfDb: 2.0 * scale,
+    });
+  }
+  if (emo === 'angry') {
+    return normalizeEqProfile({ lowShelfDb: 0.5, midPeakDb: 1.8, highShelfDb: -0.6 });
+  }
+  if (emo === 'surprised') {
+    return normalizeEqProfile({ lowShelfDb: -0.5, midPeakDb: 0.6, highShelfDb: 1.6 });
+  }
+  if (flv === 'gentle') {
+    return normalizeEqProfile({ lowShelfDb: 1.2, midPeakDb: -0.5, highShelfDb: -2.0 });
+  }
+  if (emo === 'happy') {
+    return normalizeEqProfile({ lowShelfDb: -0.3, midPeakDb: 0.5, highShelfDb: 1.8 });
+  }
+  if (emo === 'proud' || flv === 'smug') {
+    return normalizeEqProfile({ lowShelfDb: 0.3, midPeakDb: 1.0, highShelfDb: 1.0 });
+  }
+  if (emo === 'shy') {
+    return normalizeEqProfile({ lowShelfDb: 1.0, midPeakDb: -0.4, highShelfDb: -1.8 });
+  }
+  if (emo === 'sad') {
+    return normalizeEqProfile({ lowShelfDb: 1.2, midPeakDb: -0.6, highShelfDb: -2.2 });
+  }
+  return makeFlatEqProfile();
+}
+
+function designRbjBiquad(type, sampleRate, freqHz, gainDb, qVal = EQ_MID_PEAK_Q) {
+  if (!Number.isFinite(gainDb) || Math.abs(gainDb) < EQ_BYPASS_EPS_DB) {
+    return { active: false, gainDb: 0, b0: 1, b1: 0, b2: 0, a1: 0, a2: 0, z1: 0, z2: 0 };
+  }
+  const sr = Math.max(8000, Number(sampleRate) || 24000);
+  const f0 = clampVal(Number(freqHz) || 1000, 10, sr * 0.45);
+  const g = clampVal(Number(gainDb), EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+  const A = Math.pow(10, g / 40);
+  const w0 = (2 * Math.PI * f0) / sr;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+
+  let b0 = 1;
+  let b1 = 0;
+  let b2 = 0;
+  let a0 = 1;
+  let a1 = 0;
+  let a2 = 0;
+
+  if (type === 'lowshelf') {
+    // Shelf slope S = 1.0 (matches W3C WebAudio BiquadFilterNode 'lowshelf')
+    const alpha = (sinW0 * 0.5) * Math.SQRT2;
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+    const ap1 = A + 1;
+    const am1 = A - 1;
+    b0 = A * (ap1 - am1 * cosW0 + twoSqrtAAlpha);
+    b1 = 2 * A * (am1 - ap1 * cosW0);
+    b2 = A * (ap1 - am1 * cosW0 - twoSqrtAAlpha);
+    a0 = ap1 + am1 * cosW0 + twoSqrtAAlpha;
+    a1 = -2 * (am1 + ap1 * cosW0);
+    a2 = ap1 + am1 * cosW0 - twoSqrtAAlpha;
+  } else if (type === 'highshelf') {
+    // Shelf slope S = 1.0 (matches W3C WebAudio BiquadFilterNode 'highshelf')
+    const alpha = (sinW0 * 0.5) * Math.SQRT2;
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+    const ap1 = A + 1;
+    const am1 = A - 1;
+    b0 = A * (ap1 + am1 * cosW0 + twoSqrtAAlpha);
+    b1 = -2 * A * (am1 + ap1 * cosW0);
+    b2 = A * (ap1 + am1 * cosW0 - twoSqrtAAlpha);
+    a0 = ap1 - am1 * cosW0 + twoSqrtAAlpha;
+    a1 = 2 * (am1 - ap1 * cosW0);
+    a2 = ap1 - am1 * cosW0 - twoSqrtAAlpha;
+  } else {
+    // Peaking EQ (matches W3C WebAudio BiquadFilterNode 'peaking')
+    const safeQ = Math.max(0.1, Number(qVal) || EQ_MID_PEAK_Q);
+    const alpha = sinW0 / (2 * safeQ);
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosW0;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosW0;
+    a2 = 1 - alpha / A;
+  }
+
+  const invA0 = 1 / a0;
+  return {
+    active: true,
+    gainDb: g,
+    b0: b0 * invA0,
+    b1: b1 * invA0,
+    b2: b2 * invA0,
+    a1: a1 * invA0,
+    a2: a2 * invA0,
+    z1: 0,
+    z2: 0,
+  };
+}
+
+function updateBandCoeffsPreservingState(prevBand, type, sampleRate, freqHz, gainDb, qVal) {
+  const next = designRbjBiquad(type, sampleRate, freqHz, gainDb, qVal);
+  if (prevBand && next.active) {
+    next.z1 = prevBand.z1;
+    next.z2 = prevBand.z2;
+  }
+  return next;
+}
+
+/**
+ * Stateful zero-DOM 3-band RBJ Audio EQ Cookbook biquad filter (Transposed Direct Form II,
+ * IEEE-754 float64 state & coefficients). Bands with `|gainDb| < 0.05` are skipped.
+ */
+export class EmotionEqFilter {
+  constructor(opts = {}) {
+    const {
+      sampleRate = 24000,
+      eqProfile = null,
+      lowShelfDb = 0,
+      midPeakDb = 0,
+      highShelfDb = 0,
+      bypassed = undefined,
+    } = opts || {};
+
+    this.sampleRate = Math.max(8000, Number(sampleRate) || 24000);
+    this._low = designRbjBiquad('lowshelf', this.sampleRate, EQ_LOW_SHELF_HZ, 0);
+    this._mid = designRbjBiquad('peaking', this.sampleRate, EQ_MID_PEAK_HZ, 0, EQ_MID_PEAK_Q);
+    this._high = designRbjBiquad('highshelf', this.sampleRate, EQ_HIGH_SHELF_HZ, 0);
+    this.profile = makeFlatEqProfile();
+    this.bypassed = true;
+
+    const initial = eqProfile && typeof eqProfile === 'object'
+      ? eqProfile
+      : { lowShelfDb, midPeakDb, highShelfDb, bypassed };
+    this.setProfile(initial, this.sampleRate);
+  }
+
+  setProfile(eqProfile, sampleRate = this.sampleRate) {
+    const nextSr = Math.max(8000, Number(sampleRate) || this.sampleRate || 24000);
+    const next = normalizeEqProfile(eqProfile);
+    const srChanged = nextSr !== this.sampleRate;
+    if (
+      !srChanged &&
+      next.bypassed === this.profile.bypassed &&
+      next.lowShelfDb === this.profile.lowShelfDb &&
+      next.midPeakDb === this.profile.midPeakDb &&
+      next.highShelfDb === this.profile.highShelfDb
+    ) {
+      return this.getProfile();
+    }
+    this.sampleRate = nextSr;
+    this.profile = next;
+    this._low = updateBandCoeffsPreservingState(this._low, 'lowshelf', nextSr, EQ_LOW_SHELF_HZ, next.lowShelfDb);
+    this._mid = updateBandCoeffsPreservingState(this._mid, 'peaking', nextSr, EQ_MID_PEAK_HZ, next.midPeakDb, EQ_MID_PEAK_Q);
+    this._high = updateBandCoeffsPreservingState(this._high, 'highshelf', nextSr, EQ_HIGH_SHELF_HZ, next.highShelfDb);
+    this.bypassed = !(this._low.active || this._mid.active || this._high.active);
+    return this.getProfile();
+  }
+
+  reset() {
+    this._low.z1 = 0;
+    this._low.z2 = 0;
+    this._mid.z1 = 0;
+    this._mid.z2 = 0;
+    this._high.z1 = 0;
+    this._high.z2 = 0;
+  }
+
+  isBypassed() {
+    return this.bypassed;
+  }
+
+  getProfile() {
+    return { ...this.profile };
+  }
+
+  processSample(sample) {
+    let x = Number.isFinite(sample) ? sample : 0;
+    if (this.bypassed) return x;
+    if (this._low.active) {
+      const b = this._low;
+      const y = b.b0 * x + b.z1;
+      b.z1 = b.b1 * x - b.a1 * y + b.z2;
+      b.z2 = b.b2 * x - b.a2 * y;
+      x = y;
+    }
+    if (this._mid.active) {
+      const b = this._mid;
+      const y = b.b0 * x + b.z1;
+      b.z1 = b.b1 * x - b.a1 * y + b.z2;
+      b.z2 = b.b2 * x - b.a2 * y;
+      x = y;
+    }
+    if (this._high.active) {
+      const b = this._high;
+      const y = b.b0 * x + b.z1;
+      b.z1 = b.b1 * x - b.a1 * y + b.z2;
+      b.z2 = b.b2 * x - b.a2 * y;
+      x = y;
+    }
+    return x;
+  }
+
+  processBlock(input, output = null) {
+    const n = input ? input.length : 0;
+    const dst = output || new Float32Array(n);
+    if (n === 0) return dst;
+    if (this.bypassed) {
+      if (dst !== input) {
+        if (dst instanceof Float32Array && input instanceof Float32Array) {
+          dst.set(input.subarray(0, n), 0);
+        } else {
+          for (let i = 0; i < n; i += 1) dst[i] = input[i];
+        }
+      }
+      return dst;
+    }
+
+    const low = this._low;
+    const mid = this._mid;
+    const high = this._high;
+    const lowOn = low.active;
+    const midOn = mid.active;
+    const highOn = high.active;
+
+    const lb0 = low.b0, lb1 = low.b1, lb2 = low.b2, la1 = low.a1, la2 = low.a2;
+    let lz1 = low.z1, lz2 = low.z2;
+    const mb0 = mid.b0, mb1 = mid.b1, mb2 = mid.b2, ma1 = mid.a1, ma2 = mid.a2;
+    let mz1 = mid.z1, mz2 = mid.z2;
+    const hb0 = high.b0, hb1 = high.b1, hb2 = high.b2, ha1 = high.a1, ha2 = high.a2;
+    let hz1 = high.z1, hz2 = high.z2;
+
+    for (let i = 0; i < n; i += 1) {
+      const raw = input[i];
+      let x = Number.isFinite(raw) ? raw : 0;
+      if (lowOn) {
+        const y = lb0 * x + lz1;
+        lz1 = lb1 * x - la1 * y + lz2;
+        lz2 = lb2 * x - la2 * y;
+        x = y;
+      }
+      if (midOn) {
+        const y = mb0 * x + mz1;
+        mz1 = mb1 * x - ma1 * y + mz2;
+        mz2 = mb2 * x - ma2 * y;
+        x = y;
+      }
+      if (highOn) {
+        const y = hb0 * x + hz1;
+        hz1 = hb1 * x - ha1 * y + hz2;
+        hz2 = hb2 * x - ha2 * y;
+        x = y;
+      }
+      dst[i] = x;
+    }
+
+    low.z1 = Math.abs(lz1) < 1e-30 ? 0 : lz1;
+    low.z2 = Math.abs(lz2) < 1e-30 ? 0 : lz2;
+    mid.z1 = Math.abs(mz1) < 1e-30 ? 0 : mz1;
+    mid.z2 = Math.abs(mz2) < 1e-30 ? 0 : mz2;
+    high.z1 = Math.abs(hz1) < 1e-30 ? 0 : hz1;
+    high.z2 = Math.abs(hz2) < 1e-30 ? 0 : hz2;
+    return dst;
+  }
+}
+
+/**
+ * Stateless convenience helper applying the 3-band RBJ emotion EQ to a mono buffer
+ * without mutating the input array. Accepts either `eqProfile`, explicit `lowShelfDb` /
+ * `midPeakDb` / `highShelfDb`, or `emotion` / `intensity` / `flavor` / `mode` options.
+ */
+export function applyEmotionEqMono(samples, opts = {}) {
+  const f32 = toFloat32Mono(samples);
+  if (f32.length === 0) return new Float32Array(0);
+  const { sampleRate = 24000, eqProfile = null } = opts || {};
+  const hasExplicitGains = Boolean(
+    opts && (
+      opts.lowShelfDb !== undefined ||
+      opts.midPeakDb !== undefined ||
+      opts.highShelfDb !== undefined
+    ),
+  );
+  const resolved = eqProfile && typeof eqProfile === 'object'
+    ? normalizeEqProfile(eqProfile)
+    : (hasExplicitGains ? normalizeEqProfile(opts) : resolveEmotionEqProfile(opts));
+  if (resolved.bypassed) {
+    return new Float32Array(f32);
+  }
+  const filter = new EmotionEqFilter({ sampleRate, eqProfile: resolved });
+  return filter.processBlock(f32);
 }
 
 /**
@@ -246,9 +644,10 @@ export function buildSoftKneeWaveShaperCurve(
 }
 
 /**
- * Apply Stage 3 (emotion dB offset x masterVolume) + Stage 4 (Soft-Knee limiter)
- * to pre-gain Float32 PCM (single buffer or array of chunks) producing Int16 PCM
- * for replay WAV / HTML5 fallback with < 0.02 dB parity against the WebAudio Branch B graph.
+ * Apply Stage 3 (optional 3-band RBJ emotion EQ + emotion dB offset x masterVolume) +
+ * Stage 4 (Soft-Knee limiter) to pre-gain Float32 PCM (single buffer or array of chunks)
+ * producing Int16 PCM for replay WAV / HTML5 fallback with < 0.02 dB parity on the limiter
+ * and matching RBJ tonal shaping against the WebAudio Branch B graph.
  */
 export function applySpeakerStagesToInt16(
   lipSyncF32OrChunks,
@@ -256,14 +655,21 @@ export function applySpeakerStagesToInt16(
     emotionOffsetDb = 0.0,
     masterVolume = 1.0,
     dynamicAudioEnabled = true,
+    eqProfile = null,
+    eqFilter = null,
+    sampleRate = 24000,
   } = {},
 ) {
   const chunks = Array.isArray(lipSyncF32OrChunks)
     ? lipSyncF32OrChunks
     : (lipSyncF32OrChunks ? [lipSyncF32OrChunks] : []);
   let total = 0;
+  let maxChunkLen = 0;
   for (let c = 0; c < chunks.length; c += 1) {
-    if (chunks[c] && chunks[c].length) total += chunks[c].length;
+    if (chunks[c] && chunks[c].length) {
+      total += chunks[c].length;
+      if (chunks[c].length > maxChunkLen) maxChunkLen = chunks[c].length;
+    }
   }
   if (total === 0) return new Int16Array(0);
 
@@ -297,11 +703,31 @@ export function applySpeakerStagesToInt16(
     return out;
   }
 
+  let activeEq = null;
+  let eqScratch = null;
+  if (dynOn) {
+    if (eqFilter && typeof eqFilter.processBlock === 'function' && !eqFilter.bypassed) {
+      activeEq = eqFilter;
+    } else if (eqProfile && typeof eqProfile === 'object') {
+      const normEq = normalizeEqProfile(eqProfile);
+      if (!normEq.bypassed) {
+        activeEq = new EmotionEqFilter({ sampleRate, eqProfile: normEq });
+      }
+    }
+    if (activeEq) {
+      eqScratch = new Float32Array(maxChunkLen);
+    }
+  }
+
   for (let c = 0; c < chunks.length; c += 1) {
     const arr = chunks[c];
     if (!arr || !arr.length) continue;
-    for (let i = 0; i < arr.length; i += 1, w += 1) {
-      const scaled = arr[i] * postGain;
+    const len = arr.length;
+    const src = activeEq
+      ? activeEq.processBlock(arr, eqScratch.length === len ? eqScratch : eqScratch.subarray(0, len))
+      : arr;
+    for (let i = 0; i < len; i += 1, w += 1) {
+      const scaled = src[i] * postGain;
       const ax = scaled < 0 ? -scaled : scaled;
       let y = scaled;
       if (!(ax <= KNEE_LIN)) {
@@ -1024,6 +1450,13 @@ export class StreamingVoicedRmsNormalizer {
   }
 }
 
+// The 44.1 kHz JP-Extra source already renders emotion and tempo. Applying
+// Qwen's WSOLA, RMS makeup and extra EQ/gain would color it a second time.
+// Use the decoded source rate so a Japanese 24 kHz fallback keeps Qwen's DSP.
+function applyEmotionDynamics(enabled, sampleRate) {
+  return Boolean(enabled) && sampleRate !== 44100;
+}
+
 /**
  * Stateful streaming 4-stage audio dynamics session for `speakStream` NDJSON chunks.
  * Produces synchronized `speakerF32` / `speakerPcm16` (Stage 1-4) and pre-gain `lipSyncF32` (Stage 1-2).
@@ -1051,7 +1484,7 @@ export class AudioDynamicsSession {
     this.flavor = String(flavor || 'default').trim().toLowerCase();
     this.mode = typeof mode === 'string' ? mode.trim().toLowerCase() : 'dialogue';
     this.driver = driver || 'auto';
-    this.dynamicAudioEnabled = Boolean(dynamicAudioEnabled);
+    this.dynamicAudioEnabled = applyEmotionDynamics(dynamicAudioEnabled, this.sampleRate);
     const rawVol = masterVolume === null || masterVolume === undefined || masterVolume === '' ? 1.0 : Number(masterVolume);
     this.masterVolume = Number.isFinite(rawVol) ? clampVal(rawVol, MASTER_VOL_MIN, MASTER_VOL_MAX) : 1.0;
     this.enableTimeStretch = enableTimeStretch !== false;
@@ -1066,10 +1499,18 @@ export class AudioDynamicsSession {
       dynamicAudioEnabled: this.dynamicAudioEnabled,
       mode: this.mode,
     });
+    this.eqProfile = resolveEmotionEqProfile({
+      emotion: this.emotion,
+      intensity: this.intensity,
+      flavor: this.flavor,
+      dynamicAudioEnabled: this.dynamicAudioEnabled,
+      mode: this.mode,
+    });
 
     const effectiveRate = this.enableTimeStretch ? this.profile.speedRate : 1.0;
     this._wsola = new WsolaStreamer({ sampleRate: this.sampleRate, rate: effectiveRate });
     this._normalizer = new StreamingVoicedRmsNormalizer({ sampleRate: this.sampleRate });
+    this._eqFilter = new EmotionEqFilter({ sampleRate: this.sampleRate, eqProfile: this.eqProfile });
 
     this._totalProcessingMs = 0;
     this._peakLinear = 0;
@@ -1090,7 +1531,7 @@ export class AudioDynamicsSession {
   }
 
   setDynamicAudioEnabled(enabled) {
-    this.dynamicAudioEnabled = Boolean(enabled);
+    this.dynamicAudioEnabled = applyEmotionDynamics(enabled, this.sampleRate);
     this.profile = resolveEmotionAudioProfile({
       emotion: this.emotion,
       intensity: this.intensity,
@@ -1098,6 +1539,16 @@ export class AudioDynamicsSession {
       dynamicAudioEnabled: this.dynamicAudioEnabled,
       mode: this.mode,
     });
+    this.eqProfile = resolveEmotionEqProfile({
+      emotion: this.emotion,
+      intensity: this.intensity,
+      flavor: this.flavor,
+      dynamicAudioEnabled: this.dynamicAudioEnabled,
+      mode: this.mode,
+    });
+    if (this._eqFilter) {
+      this._eqFilter.setProfile(this.eqProfile, this.sampleRate);
+    }
     return this.dynamicAudioEnabled;
   }
 
@@ -1111,6 +1562,10 @@ export class AudioDynamicsSession {
 
   getEffectiveEmotionOffsetDb() {
     return this.dynamicAudioEnabled ? this.profile.emotionOffsetDb : 0.0;
+  }
+
+  getEffectiveEqProfile() {
+    return this.dynamicAudioEnabled ? { ...this.eqProfile } : makeFlatEqProfile();
   }
 
   _isBitExactPassthrough() {
@@ -1132,13 +1587,15 @@ export class AudioDynamicsSession {
         outputFloat32: this.hardwareSpeakerStages ? null : EMPTY_F32,
         lipSyncFloat32: EMPTY_F32,
         profile: { ...this.profile },
+        eqProfile: this.getEffectiveEqProfile(),
         telemetry: this.getTelemetry(),
       };
     }
 
     // Hardware dual-branch mode (WebAudio R06): CPU executes ONLY Stage 1 (WSOLA) + Stage 2
     // (-18.0 dBFS voiced RMS EQ) producing a single 24kHz pre-gain `lipSyncF32`.
-    // Stage 3 (emotionGain + masterVolumeGain) & Stage 4 (softKneeWaveShaper) run in WebAudio C++ SIMD.
+    // Stage 3 (emotionGain + masterVolumeGain + 3-band BiquadFilterNode EQ) &
+    // Stage 4 (softKneeWaveShaper) run in WebAudio C++ SIMD on Branch B only.
     if (this.hardwareSpeakerStages) {
       let lipSyncF32;
       if (this.dynamicAudioEnabled) {
@@ -1171,9 +1628,13 @@ export class AudioDynamicsSession {
         ? Math.pow(10, this.profile.emotionOffsetDb / 20)
         : 1.0;
       const postGain = emotionLinear * this.masterVolume;
+      const maxEqBoostDb = this.dynamicAudioEnabled && !this.eqProfile.bypassed
+        ? Math.max(0, this.eqProfile.lowShelfDb, this.eqProfile.midPeakDb, this.eqProfile.highShelfDb)
+        : 0;
+      const eqBoostLin = maxEqBoostDb > 0 ? Math.pow(10, maxEqBoostDb / 20) : 1.0;
       const estPeak = postGain <= 0
         ? 0
-        : applySoftKneeLimiterSample(maxLip * postGain);
+        : applySoftKneeLimiterSample(maxLip * postGain * eqBoostLin);
       if (estPeak > this._peakLinear) this._peakLinear = estPeak;
       this._lipSyncSumSq += lipSq;
       this._lipSyncSamples += n;
@@ -1186,6 +1647,7 @@ export class AudioDynamicsSession {
         outputFloat32: null,
         lipSyncFloat32: lipSyncF32,
         profile: { ...this.profile },
+        eqProfile: this.getEffectiveEqProfile(),
         telemetry: this.getTelemetry(),
       };
     }
@@ -1225,6 +1687,7 @@ export class AudioDynamicsSession {
         outputFloat32: speakerF32,
         lipSyncFloat32: lipSyncF32,
         profile: { ...this.profile },
+        eqProfile: makeFlatEqProfile(),
         telemetry: this.getTelemetry(),
       };
     }
@@ -1249,11 +1712,13 @@ export class AudioDynamicsSession {
       this._lastNormGainDb = 0.0;
     }
 
-    // Stage 3 + Stage 4 fused with lip-sync RMS accumulation & fast-path Soft-Knee limiter
+    // Stage 3 (optional stateful 3-band RBJ EQ + emotion gain) + Stage 4 (Soft-Knee limiter)
+    // EQ runs strictly on the speaker branch after `lipSyncF32` decoupling and before limiting.
     const emotionLinear = this.dynamicAudioEnabled
       ? Math.pow(10, this.profile.emotionOffsetDb / 20)
       : 1.0;
     const postGain = emotionLinear * this.masterVolume;
+    const eqActive = Boolean(this.dynamicAudioEnabled && this._eqFilter && !this._eqFilter.bypassed);
 
     const speakerF32 = new Float32Array(n);
     const speakerPcm16 = new Int16Array(n);
@@ -1262,15 +1727,17 @@ export class AudioDynamicsSession {
 
     if (postGain <= 0) {
       // Newly allocated typed arrays are already zero-filled (exact digital silence)
+      if (eqActive) this._eqFilter.reset();
       for (let i = 0; i < n; i += 1) {
         const lip = lipSyncF32[i];
         lipSq += lip * lip;
       }
     } else {
+      const stage3Src = eqActive ? this._eqFilter.processBlock(lipSyncF32, speakerF32) : lipSyncF32;
       for (let i = 0; i < n; i += 1) {
         const lip = lipSyncF32[i];
         lipSq += lip * lip;
-        const scaled = lip * postGain;
+        const scaled = stage3Src[i] * postGain;
         const ax = scaled < 0 ? -scaled : scaled;
         let y = scaled;
         if (!(ax <= KNEE_LIN)) {
@@ -1304,6 +1771,7 @@ export class AudioDynamicsSession {
       outputFloat32: speakerF32,
       lipSyncFloat32: lipSyncF32,
       profile: { ...this.profile },
+      eqProfile: this.getEffectiveEqProfile(),
       telemetry: this.getTelemetry(),
     };
   }
@@ -1353,6 +1821,7 @@ export class AudioDynamicsSession {
       inputVoicedRmsDbfs,
       normMakeupGainDb: Number(this._lastNormGainDb.toFixed(3)),
       emotionOffsetDb: this.dynamicAudioEnabled ? this.profile.emotionOffsetDb : 0.0,
+      eqProfile: this.getEffectiveEqProfile(),
       masterVolume: Number(this.masterVolume.toFixed(3)),
       outputPeakLinear,
       outputPeakDbfs,
@@ -1388,13 +1857,20 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
   const sr = Math.max(8000, Number(sampleRate) || 24000);
   const rawVol = masterVolume === null || masterVolume === undefined || masterVolume === '' ? 1.0 : Number(masterVolume);
   const safeVol = Number.isFinite(rawVol) ? clampVal(rawVol, MASTER_VOL_MIN, MASTER_VOL_MAX) : 1.0;
-  const dynOn = Boolean(dynamicAudioEnabled);
+  const dynOn = applyEmotionDynamics(dynamicAudioEnabled, sr);
   const safeMode = typeof mode === 'string' ? mode.trim().toLowerCase() : 'dialogue';
   const emo = String(emotion || 'neutral').trim().toLowerCase();
   const inten = String(intensity || 'mid').trim().toLowerCase();
   const flv = String(flavor || 'default').trim().toLowerCase();
 
   const profile = resolveEmotionAudioProfile({
+    emotion: emo,
+    intensity: inten,
+    flavor: flv,
+    dynamicAudioEnabled: dynOn,
+    mode: safeMode,
+  });
+  const eqProfile = resolveEmotionEqProfile({
     emotion: emo,
     intensity: inten,
     flavor: flv,
@@ -1415,6 +1891,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
       outputFloat32: emptyF32,
       lipSyncFloat32: emptyF32,
       profile,
+      eqProfile: { ...eqProfile },
       telemetry: {
         mode: safeMode,
         driver,
@@ -1426,6 +1903,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
         inputVoicedRmsDbfs: null,
         normMakeupGainDb: 0.0,
         emotionOffsetDb: dynOn ? profile.emotionOffsetDb : 0.0,
+        eqProfile: { ...eqProfile },
         masterVolume: Number(safeVol.toFixed(3)),
         outputPeakLinear: 0.0,
         outputPeakDbfs: null,
@@ -1455,6 +1933,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
       outputFloat32: speakerF32,
       lipSyncFloat32: lipSyncF32,
       profile,
+      eqProfile: makeFlatEqProfile(),
       telemetry: {
         mode: safeMode,
         driver,
@@ -1466,6 +1945,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
         inputVoicedRmsDbfs: inStats.voicedCount > 0 ? toSafeDbfs(inStats.voicedRms) : null,
         normMakeupGainDb: 0.0,
         emotionOffsetDb: 0.0,
+        eqProfile: makeFlatEqProfile(),
         masterVolume: 1.0,
         outputPeakLinear: Number(peakLin.toFixed(5)),
         outputPeakDbfs: peakLin > 0 ? toSafeDbfs(peakLin) : null,
@@ -1507,7 +1987,11 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
       const a = lip < 0 ? -lip : lip;
       if (a > maxLip) maxLip = a;
     }
-    const peakLin = postGain <= 0 ? 0 : applySoftKneeLimiterSample(maxLip * postGain);
+    const maxEqBoostDb = dynOn && !eqProfile.bypassed
+      ? Math.max(0, eqProfile.lowShelfDb, eqProfile.midPeakDb, eqProfile.highShelfDb)
+      : 0;
+    const eqBoostLin = maxEqBoostDb > 0 ? Math.pow(10, maxEqBoostDb / 20) : 1.0;
+    const peakLin = postGain <= 0 ? 0 : applySoftKneeLimiterSample(maxLip * postGain * eqBoostLin);
     const lipRms = n > 0 ? Math.sqrt(lipSumSq / n) : 0;
     const procMs = Math.max(0, nowClockMs() - t0);
     return {
@@ -1517,6 +2001,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
       outputFloat32: null,
       lipSyncFloat32: lipSyncF32,
       profile,
+      eqProfile: { ...eqProfile },
       telemetry: {
         mode: safeMode,
         driver,
@@ -1528,6 +2013,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
         inputVoicedRmsDbfs,
         normMakeupGainDb: Number(normMakeupGainDb.toFixed(3)),
         emotionOffsetDb: dynOn ? profile.emotionOffsetDb : 0.0,
+        eqProfile: { ...eqProfile },
         masterVolume: Number(safeVol.toFixed(3)),
         outputPeakLinear: Number(peakLin.toFixed(5)),
         outputPeakDbfs: peakLin > 0 ? toSafeDbfs(peakLin) : null,
@@ -1542,6 +2028,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
   const lipSyncF32 = new Float32Array(n);
   const speakerF32 = new Float32Array(n);
   const speakerPcm16 = new Int16Array(n);
+  const eqActive = Boolean(dynOn && !eqProfile.bypassed);
   let peakLin = 0;
   let lipSumSq = 0;
 
@@ -1551,6 +2038,35 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
       const lip = stretched[i] * normGain;
       lipSyncF32[i] = lip;
       lipSumSq += lip * lip;
+    }
+  } else if (eqActive) {
+    for (let i = 0; i < n; i += 1) {
+      const lip = stretched[i] * normGain;
+      lipSyncF32[i] = lip;
+      lipSumSq += lip * lip;
+    }
+    const eqFilter = new EmotionEqFilter({ sampleRate: sr, eqProfile });
+    eqFilter.processBlock(lipSyncF32, speakerF32);
+    for (let i = 0; i < n; i += 1) {
+      const scaled = speakerF32[i] * postGain;
+      const ax = scaled < 0 ? -scaled : scaled;
+      let y = scaled;
+      if (!(ax <= KNEE_LIN)) {
+        if (ax > KNEE_LIN && Number.isFinite(scaled)) {
+          const sat = KNEE_LIN + KNEE_WIDTH * Math.tanh((ax - KNEE_LIN) * INV_KNEE_WIDTH);
+          y = scaled < 0 ? -sat : sat;
+        } else {
+          y = applySoftKneeLimiterSample(scaled);
+        }
+      }
+      speakerF32[i] = y;
+      const ay = y < 0 ? -y : y;
+      if (ay > peakLin) peakLin = ay;
+      const s16 = y * 32767;
+      let q = s16 >= 0 ? (s16 + 0.5) | 0 : (s16 - 0.5) | 0;
+      if (q > 32767) q = 32767;
+      else if (q < -32768) q = -32768;
+      speakerPcm16[i] = q;
     }
   } else {
     for (let i = 0; i < n; i += 1) {
@@ -1589,6 +2105,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
     outputFloat32: speakerF32,
     lipSyncFloat32: lipSyncF32,
     profile,
+    eqProfile: { ...eqProfile },
     telemetry: {
       mode: safeMode,
       driver,
@@ -1600,6 +2117,7 @@ export function processFullWavDynamics(inputPcm, opts = {}) {
       inputVoicedRmsDbfs,
       normMakeupGainDb: Number(normMakeupGainDb.toFixed(3)),
       emotionOffsetDb: dynOn ? profile.emotionOffsetDb : 0.0,
+      eqProfile: { ...eqProfile },
       masterVolume: Number(safeVol.toFixed(3)),
       outputPeakLinear: Number(peakLin.toFixed(5)),
       outputPeakDbfs: peakLin > 0 ? toSafeDbfs(peakLin) : null,
@@ -1646,6 +2164,9 @@ export function buildAudioDynamicsStateSnapshot(opts = {}) {
           inputVoicedRmsDbfs: lastTelemetry.inputVoicedRmsDbfs ?? null,
           normMakeupGainDb: lastTelemetry.normMakeupGainDb ?? 0.0,
           emotionOffsetDb: lastTelemetry.emotionOffsetDb ?? 0.0,
+          eqProfile: lastTelemetry.eqProfile && typeof lastTelemetry.eqProfile === 'object'
+            ? normalizeEqProfile(lastTelemetry.eqProfile)
+            : makeFlatEqProfile(),
           masterVolume: lastTelemetry.masterVolume ?? vol,
           outputPeakLinear: lastTelemetry.outputPeakLinear ?? 0.0,
           outputPeakDbfs: lastTelemetry.outputPeakDbfs ?? null,

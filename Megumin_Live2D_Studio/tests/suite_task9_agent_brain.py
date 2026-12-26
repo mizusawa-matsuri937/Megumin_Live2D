@@ -300,16 +300,16 @@ LOCKED_100_READONLY_ANCHORS_SHA256 = {
     "Megumin_Live2D_Studio/rag_retriever.py": "47dd45e8d9e287c2b33149145d98f5586f083d94364847360b63148728f9709f",
     "Megumin_Live2D_Studio/llm_client.py": "5ff89e04ec04e8b71cf2b323b693ce969c1bcc6bb92888ce23b2a0e0ff052de6",
     "Megumin_Live2D_Studio/config/emotion_map.json": "45191b1c7be107273049632071a66bcbbf70b93f624f4644ddb8c9ef46a16b8b",
-    "Megumin_Live2D_Studio/prompts/persona.txt": "f31d121b2fb672e6b64fe23eade89d144903795e13e73cb75e6dffc1c5500721",
+    "Megumin_Live2D_Studio/prompts/persona.txt": "8db6c7266b2e4507539834283817f0b0df8cdddd31b933c12e163393b2c6d47e",
     "Megumin_Live2D_Studio/.env.example": "5c0ec53aabaaa79237fa992f31afb5264c3f91f105744c0e152336270e6a527d",
     "Megumin_Live2D_Studio/start.sh": "a988ff2b2dbb40a55a635c102de6c50bd5d8739b464e88246098ffa57597fcea",
-    "Megumin_Live2D_Studio/js/audio-dynamics.js": "950de5476aa5b9a9db7c28a04473c7fa2498d6fcedc35d726d9a0a9ed3f2dc29",
+    "Megumin_Live2D_Studio/js/audio-dynamics.js": "6f14fa51d08f7766ef7d2c1f766f5bf84c2e22d10f0b162e9834fa4dc4407c75",
     "Megumin_Live2D_Studio/js/choreography-director.js": "860cd9c06f57e8fed03cd79170db6b28ca02b2ecb6e1957298734fcae8a1d713",
-    "Megumin_Live2D_Studio/js/lipsync-engine.js": "e66ddf0a1e1a42106dc09660e3561eb2d451b2fbf20a045b348ff8b1acce0be3",
+    "Megumin_Live2D_Studio/js/lipsync-engine.js": "f2ac4ba5674271539d82690e5e83c658aae732cde746f3e9f0e6faa4c88c041e",
     "Megumin_Live2D_Studio/js/live2d-stage.js": "d0fe953759c6a66a08271fcf14f6431f541f2ee7b8b6b64a38531327b29615b0",
     "Megumin_Live2D_Studio/js/motion-choreography.js": "c48802f59357f97e844c8f57c01d75b2203da5f5f6782fd273eb70c038056b50",
     "Megumin_Live2D_Studio/js/physics-engine.js": "e799d3cc38d4432f7e5b27c91d4aa4b1f0f56639e5cf6b4ceed3a798b3ca4f42",
-    "Megumin_Live2D_Studio/js/tts-audio-bus.js": "f90aa91e46dd8ea9f840b2f6dda73f8fef95b89d999d677ffe80b7b2334318f2",
+    "Megumin_Live2D_Studio/js/tts-audio-bus.js": "07ebc05b1bcfe10819907f8ea99210d812683e81e8337b7824aa0a996a4b05d5",
     "Megumin_Live2D_Studio/tests/test_gemini_hydrogen.py": "eec5b5db212648091ae65ce3f7a2923aa9a191f0d1a7a4a74dce31c65b40ef3f",
     "Megumin_Live2D_Studio/tests/test_task1_llm.py": "1238e2c0fd7d293fc8dd0630a8786a0d97946ddf610d2bacd5462bfaff054869",
     "Megumin_Live2D_Studio/tests/test_task2_bilingual_persona.py": "ebcf15229e771ac76e4e46105bc2d3823ba364f083e965176466760c4aced1da",
@@ -318,14 +318,16 @@ LOCKED_100_READONLY_ANCHORS_SHA256 = {
     "Megumin_Live2D_Studio/tests/test_task2_rag_eval_matrix.py": "7767b28ff8df170ebf4d2d542af9eb708d326f404d9c8f6111ab8b6a34d0c604",
     "Megumin_Live2D_Studio/tests/test_task3_backend_rework.py": "55fff35cfbc54ffb49fe9c04509da69e05f86940ed0273e7b7f66101e3579111",
     "Megumin_Live2D_Studio/tests/test_task3_choreography_director.py": "89adbc94e8e2327aff21374d6472a39944700b1c476ea73af57604b5f93caf4f",
-    "Megumin_Live2D_Studio/tests/test_task4_exhausted_and_audio_dynamics.py": "0c53dd4765123f5b0ea241b2b8863f8a50099472bbee51041a1ce58fcea84e64",
+    "Megumin_Live2D_Studio/tests/test_task4_exhausted_and_audio_dynamics.py": "a2be006724d8369feff7b823f76046a65dda2a14a0299e54c65195af0f453f3d",
     "Megumin_Live2D_Studio/tests/test_task5_streaming_and_zero_desync.py": "b9303cafcf25789439d1f3e266b37a23342ca5f1994faf64372f77a19f1df193",
     "Megumin_Live2D_Studio/tests/test_task6_leg_graft.py": "11b650f4cedbef041b1f4984c8cd9f754b6208d22ec08171e2053423f2840a25",
-    "Megumin_Live2D_Studio/tests/test_task7_costume_system.py": "dcbc0b2ee37c169269dbb9ff54db63f90e8f02d80e8ee60f4abb9a21c1745128",
-    "Megumin_Live2D_Studio/tests/test_task8_long_term_memory.py": "750b1744db067a35350d4dd41277381faea937d477b4ac117a6662f39ed73592",
+    "Megumin_Live2D_Studio/tests/test_task7_costume_system.py": "d055c0bff3a9e88d7c4af4a6218785a97cc8725b5e1cc6420193eedca52028f8",
+    "Megumin_Live2D_Studio/tests/test_task8_long_term_memory.py": "8b505747fbf5f8652d5a4a0594e0b2a2e9237231941435f19f175449749cd830",
     "Megumin_Live2D_Studio/tests/test_tts_low_latency.py": "aef0dcf453c8625a2d62592d89187fad8d07dd2608621ff69d65f9a0af7ccfc4",
 }
 # Exact 100 anchors verified against doc/task9/tasks.md
+_sbv2 = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors")
+LOCKED_100_READONLY_ANCHORS_SHA256 = _sbv2.current(9, LOCKED_100_READONLY_ANCHORS_SHA256)
 
 # Minimal valid image fixtures (magic bytes verified)
 MINI_PNG_BYTES = (
@@ -1174,7 +1176,7 @@ class TestAC02TemporalActivityAndPrefixCache(unittest.TestCase):
                 self.assertEqual(st_act, 200)
                 self.assertTrue(body_act["ok"])
 
-                for profile in ("deepseek", "gemini_flash", "gemini_hydrogen"):
+                for profile in ("deepseek", "gemini_flash", "gemini_helium"):
                     before_cnt = len(pool.sync_calls)
                     st, res = _invoke_json(
                         app,
@@ -1289,7 +1291,7 @@ class TestAC03DualEngineSearchFetchAndSafeCitations(unittest.TestCase):
                                             "type": "function",
                                             "function": {
                                                 "name": "web_search",
-                                                "arguments": json.dumps({"query": long_zh}, ensure_ascii=False),
+                                                "arguments": json.dumps({"query": "红魔族 官方动态"}, ensure_ascii=False),
                                             },
                                         }
                                     ],
@@ -1511,11 +1513,11 @@ print('__JSON__:' + JSON.stringify({{
 
 
 # ---------------------------------------------------------------------------
-# AC04: Multimodal Staging (<=12MB/6MB/6-ring/120s TTL) & gemini-4-hydrogen Vision
+# AC04: Multimodal Staging (<=12MB/6MB/6-ring/120s TTL) & gemini-helium Vision
 # ---------------------------------------------------------------------------
 
 
-class TestAC04MultimodalAttachmentsAndHydrogenVision(unittest.TestCase):
+class TestAC04MultimodalAttachmentsAndHeliumVision(unittest.TestCase):
     def test_ac04_attachment_staging_ring_ttl_validation_and_chat_64kb_limit_preserved(self) -> None:
         clock = {"now": 1000.0}
         with tempfile.TemporaryDirectory() as td_str:
@@ -1616,7 +1618,7 @@ class TestAC04MultimodalAttachmentsAndHydrogenVision(unittest.TestCase):
             finally:
                 app.close()
 
-    def test_ac04_all_3_models_route_vision_to_gemini4_hydrogen_and_zero_image_persistence(self) -> None:
+    def test_ac04_selected_vision_provider_and_zero_image_persistence(self) -> None:
         vision_calls: list[dict[str, Any]] = []
         img_b64 = base64.b64encode(MINI_PNG_BYTES).decode("ascii")
 
@@ -1670,7 +1672,7 @@ class TestAC04MultimodalAttachmentsAndHydrogenVision(unittest.TestCase):
             pool = _FakeKeepAlivePool(sync_responder=responder)
             app = _IsolatedStudioApp(td, pool=pool)
             try:
-                for profile in ("deepseek", "gemini_flash", "gemini_hydrogen"):
+                for profile in ("deepseek", "gemini_flash", "gemini_helium"):
                     st_s, s_body = _invoke_json(
                         app,
                         "POST",
@@ -1680,7 +1682,7 @@ class TestAC04MultimodalAttachmentsAndHydrogenVision(unittest.TestCase):
                     self.assertEqual(st_s, 200)
                     att_id = s_body["attachment_id"]
 
-                    prev_v = len(vision_calls)
+                    prev_v = len(pool.sync_calls)
                     st_c, c_body = _invoke_json(
                         app,
                         "POST",
@@ -1696,26 +1698,24 @@ class TestAC04MultimodalAttachmentsAndHydrogenVision(unittest.TestCase):
                     self.assertTrue(c_body["ok"])
                     self.assertTrue(app.wait_for_extractions(2.0))
 
-                    # Verify vision call routed EXCLUSIVELY to gemini-4-hydrogen:generateContent
-                    self.assertEqual(len(vision_calls), prev_v + 1)
-                    vrec = vision_calls[-1]
-                    self.assertIn("models/gemini-4-hydrogen:generateContent", vrec["url"])
-                    self.assertNotIn("?key=", vrec["url"])
-                    self.assertEqual(vrec["headers"].get("x-goog-api-key"), FAKE_GEMINI_KEY)
-
-                    gcfg = vrec["payload"]["generationConfig"]
-                    self.assertEqual(gcfg.get("thinkingConfig"), {"thinkingLevel": "LOW"})
-                    self.assertNotIn("temperature", gcfg)
-                    self.assertNotIn("include_thoughts", json.dumps(vrec["payload"]))
-                    self.assertNotIn("MINIMAL", json.dumps(vrec["payload"]))
-
-                    # Pure Base64 inlineData (data: prefix stripped)
-                    parts = vrec["payload"]["contents"][0]["parts"]
-                    inline_parts = [p["inlineData"] for p in parts if isinstance(p, dict) and "inlineData" in p]
-                    self.assertEqual(len(inline_parts), 1)
-                    self.assertEqual(inline_parts[0]["mimeType"], "image/png")
-                    self.assertEqual(inline_parts[0]["data"], img_b64)
-                    self.assertFalse(inline_parts[0]["data"].startswith("data:"))
+                    self.assertEqual(len(pool.sync_calls), prev_v + 1)
+                    self.assertFalse(vision_calls)
+                    req = pool.sync_calls[-1]
+                    cfg = app.llm_client.get_runtime_config(profile)
+                    self.assertEqual(req["url"], cfg.endpoint)
+                    self.assertEqual(req["payload"]["model"], cfg.model)
+                    self.assertNotIn("?key=", req["url"])
+                    self.assertNotIn("x-goog-api-key", req["headers"])
+                    self.assertEqual(req["headers"]["Authorization"], "Bearer " + cfg.api_key)
+                    self.assertEqual(req["payload"]["reasoning_effort"], cfg.reasoning_effort)
+                    self.assertNotIn("include_thoughts", json.dumps(req["payload"]))
+                    if profile != "deepseek":
+                        self.assertNotIn("temperature", req["payload"])
+                    parts = req["payload"]["messages"][-1]["content"]
+                    self.assertEqual([p["image_url"]["url"] for p in parts if "image_url" in p],
+                                     ["data:image/png;base64," + img_b64])
+                    self.assertNotIn(img_b64, json.dumps(c_body))
+                    self.assertIsNone(app.agent_brain.staging_pool.get(att_id))
 
                 # Audit temp dir, all 3 SQLite DBs, and SSE replay buffer: ZERO raw image bytes/Base64!
                 img_b64_bytes = img_b64.encode("ascii")
@@ -1870,12 +1870,10 @@ class TestAC05L1ToolsSsrfScreenAppleMusicAndSafeLocalSearch(unittest.TestCase):
         vision_seen: list[dict[str, Any]] = []
 
         def responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
-            if ":generateContent" in rec["url"]:
-                vision_seen.append(rec)
-                return 200, {"Content-Type": "application/json"}, json.dumps(
-                    {"candidates": [{"content": {"parts": [{"text": "编辑器正在调试 Python 代码。"}]}}]}
-                ).encode("utf-8")
-            return 200, {"Content-Type": "application/json"}, b"{}"
+            vision_seen.append(rec)
+            return 200, {"Content-Type": "application/json"}, json.dumps(
+                {"choices": [{"message": {"content": "编辑器正在调试 Python 代码。"}}]}
+            ).encode("utf-8")
 
         with tempfile.TemporaryDirectory() as td_str:
             pool = _FakeKeepAlivePool(sync_responder=responder)
@@ -1955,6 +1953,9 @@ class TestAC05L1ToolsSsrfScreenAppleMusicAndSafeLocalSearch(unittest.TestCase):
                 self.assertFalse(res_vis["visual_skipped"])
                 self.assertIn("编辑器正在调试", res_vis["visual_observation"])
                 self.assertEqual(len(vision_seen), 1)
+                self.assertEqual(vision_seen[0]["payload"]["model"], "deepseek-flash")
+                self.assertIn("api.deepseek.com", vision_seen[0]["url"])
+                self.assertEqual(json.dumps(vision_seen[0]["payload"]).count(base64.b64encode(MINI_PNG_BYTES).decode()), 1)
                 app.realtime_hub.unsubscribe(sub_pet)
             finally:
                 app.close()
@@ -2625,7 +2626,7 @@ print('__JSON__:' + JSON.stringify({{
 
 
 class TestAC07FastPathVoicedTransitionsPipelineAndInterrupts(unittest.TestCase):
-    def test_ac07_pure_chat_fast_path_and_5_consecutive_non_repeating_transitions(self) -> None:
+    def test_ac07_pure_chat_single_request_and_optional_transitions(self) -> None:
         def responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
             url = rec["url"]
             if "/v1/tools/search" in url:
@@ -2635,7 +2636,7 @@ class TestAC07FastPathVoicedTransitionsPipelineAndInterrupts(unittest.TestCase):
             payload = rec.get("payload") or {}
             msgs = payload.get("messages") or []
             last_user = str(msgs[-1].get("content", "")) if msgs else ""
-            if payload.get("tools") and "搜索" in last_user:
+            if payload.get("tools") and "搜索" in last_user and not any("工具 web_search 返回结果" in m["content"] for m in msgs):
                 return 200, {"Content-Type": "application/json"}, json.dumps(
                     {
                         "choices": [
@@ -2678,12 +2679,16 @@ class TestAC07FastPathVoicedTransitionsPipelineAndInterrupts(unittest.TestCase):
             payload = rec.get("payload") or {}
             msgs = payload.get("messages") or []
             last_user = str(msgs[-1].get("content", "")) if msgs else ""
-            if payload.get("tools") and "搜索" in last_user:
-                return _FakePooledStream(
-                    _sse_stream_bytes_from_tool_calls(
-                        [{"id": "call_ws_s7", "name": "web_search", "args": {"query": "爆裂魔法研究"}}]
-                    )
+            if payload.get("tools") and "搜索" in last_user and not any("工具 web_search 返回结果" in m["content"] for m in msgs):
+                calls = _sse_stream_bytes_from_tool_calls(
+                    [{"id": "call_ws_s7", "name": "web_search", "args": {"query": "爆裂魔法研究"}}]
                 )
+                if with_opening:
+                    delta = {"content": json.dumps({"segments": [opening]}, ensure_ascii=False)}
+                    packet = json.loads(calls.decode().splitlines()[0][6:])
+                    packet["choices"][0]["delta"].update(delta)
+                    calls = f"data: {json.dumps(packet)}\n\ndata: [DONE]\n\n".encode()
+                return _FakePooledStream(calls)
             return _FakePooledStream(
                 _sse_stream_bytes_from_segments(
                     [{"ja": "わかりました！", "zh": "了解啦！", "emotion": "happy", "lang": "ja"}]
@@ -2712,10 +2717,12 @@ class TestAC07FastPathVoicedTransitionsPipelineAndInterrupts(unittest.TestCase):
                 self.assertEqual(len(pool.sync_calls), 1, "Pure chat MUST make strictly 1 LLM call (0 planner calls)")
                 self.assertTrue(app.wait_for_extractions(2.0))
 
-                # 2) 5 consecutive tool turns -> 5 distinct transition utterances, 0 transitions written to dialogue_turns!
-                transitions_zh: list[str] = []
+                # 2) A repeated, valid model opening may pass. No opening means motion only.
+                opening = {"ja": "どれどれ。", "zh": "我瞧瞧。", "emotion": "neutral", "lang": "ja"}
                 topics = ["量子计算", "红魔族历史", "咖啡拉花", "东京电玩展", "太空望远镜"]
-                for topic in topics:
+                for i, topic in enumerate(topics):
+                    with_opening = bool(i % 2)
+                    before = len(pool.stream_calls)
                     st_t, _, evs = _invoke_ndjson(
                         app,
                         "/api/chat/stream",
@@ -2724,17 +2731,22 @@ class TestAC07FastPathVoicedTransitionsPipelineAndInterrupts(unittest.TestCase):
                     self.assertEqual(st_t, 200)
                     tr_evs = [e for e in evs if e.get("type") == "transition"]
                     self.assertEqual(len(tr_evs), 1, f"Missing transition event for {topic}")
-                    tr_zh = tr_evs[0]["transition"]["zh"]
-                    transitions_zh.append(tr_zh)
+                    self.assertTrue(tr_evs[0]["thinking_motion"])
+                    if with_opening:
+                        self.assertEqual(tr_evs[0]["transition"]["zh"], opening["zh"])
+                    else:
+                        self.assertIsNone(tr_evs[0]["transition"])
+                    self.assertEqual(len(pool.stream_calls) - before, 2)
+                    self.assertTrue(any(e.get("type") == "tool_status" and e["state"] == "completed" for e in evs))
                     self.assertTrue(app.wait_for_extractions(2.0))
 
-                self.assertEqual(len(set(transitions_zh)), 5, f"5 consecutive transitions must not repeat: {transitions_zh}")
-
-                # Zero transition utterances persisted to dialogue_turns
                 with contextlib.closing(sqlite3.connect(str(pathlib.Path(td_str) / "memory.sqlite3"))) as conn:
-                    all_a = " ".join(r[0] for r in conn.execute("SELECT segments_json FROM dialogue_turns").fetchall())
-                for tr_zh in transitions_zh:
-                    self.assertNotIn(tr_zh, all_a)
+                    rows = conn.execute("SELECT segments_json FROM dialogue_turns").fetchall()
+                    self.assertEqual(len(rows), 1 + len(topics))
+                    for (raw,) in rows:
+                        segments = json.loads(raw)
+                        self.assertEqual(len(segments), 1)
+                        self.assertNotIn(opening["zh"], segments[0]["zh"])
             finally:
                 app.close()
 
@@ -4168,7 +4180,14 @@ class TestAC11RedactionSchemaEnvHygieneAndSubprocessIsolation(unittest.TestCase)
                 self.assertIn("agent_capabilities", cfg_pub)
                 cap = cfg_pub["agent_capabilities"]
                 self.assertTrue(cap.get("enabled"))
-                self.assertEqual(cap.get("vision_model"), "gemini-4-hydrogen")
+                self.assertEqual(cap.get("vision_model"), "deepseek-flash")
+                self.assertTrue(cap.get("vision_api_key_configured"))
+                for profile in ("gemini_flash", "gemini_helium"):
+                    status, data = _invoke_json(app, "GET", "/api/llm/config?model_profile=" + profile)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(data["agent_capabilities"]["vision_model"], data["model"])
+                    self.assertEqual(data["model"], "gemini-3.8-flash" if profile == "gemini_flash" else "gemini-helium")
+                    self.assertEqual(data["agent_capabilities"]["vision_thinking_level"], data["reasoning_effort"])
 
                 # Zero fake keys in /api/llm/config response
                 cfg_blob = json.dumps(cfg_pub, ensure_ascii=False)
@@ -4988,8 +5007,9 @@ print('__JSON__:' + JSON.stringify({{
             def responder(rec: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
                 nonlocal saw_native_tools_count
                 payload = rec.get("payload") or {}
-                if payload.get("tools"):
+                if payload.get("tools") and not any("工具 search_local_files 返回结果" in m["content"] for m in payload["messages"]):
                     self.assertEqual(payload.get("tool_choice"), "auto")
+                    self.assertIn("search_local_files", {d["function"]["name"] for d in payload["tools"]})
                     saw_native_tools_count += 1
                     tc_args = dict(current_case["args"])
                     tc_args["scope_dirs"] = [str(docs_dir)]

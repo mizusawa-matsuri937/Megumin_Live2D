@@ -1,5 +1,5 @@
 /**
- * Unified Qwen3-TTS client + resilient dual-path (Web Audio + Native HTML5 <audio>) playback bus
+ * Unified SBV2 JP / Qwen3-TTS client + resilient dual-path (Web Audio + Native HTML5 <audio>) playback bus
  * for Megumin Live2D Studio.
  *
  * Key reliability guarantees against browser/macOS silent-playback bugs:
@@ -19,10 +19,19 @@
 
 import {
   AudioDynamicsSession,
+  EmotionEqFilter,
   applySpeakerStagesToInt16,
   buildAudioDynamicsStateSnapshot,
   processFullWavDynamics,
+  resolveEmotionEqProfile,
 } from './audio-dynamics.js';
+
+const FLAT_EQ_PROFILE = Object.freeze({
+  lowShelfDb: 0,
+  midPeakDb: 0,
+  highShelfDb: 0,
+  bypassed: true,
+});
 
 export const CLOCK_WATCHDOG_DELAY_MS = 220;
 export const STREAM_INITIAL_PREBUFFER_SEC = 0.095;
@@ -119,6 +128,24 @@ function nowClockMs() {
     return performance.now();
   }
   return Date.now();
+}
+
+// Direct dubbing also goes through this bus. Only put the three voice controls
+// on Japanese requests, never UI options, lockSeed, callbacks or signal objects.
+function voicePayload(payload, { emotion, flavor, intensity }) {
+  if (!['ja', 'jp', 'japanese'].includes(String(payload?.lang).trim().toLowerCase())) {
+    return payload;
+  }
+  return { ...payload, emotion, flavor, intensity };
+}
+
+async function requestSpeechStream(payload, dynamics, signal) {
+  return fetch('/api/synth/qwen/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(voicePayload(payload, dynamics)),
+    signal,
+  });
 }
 
 export function base64ToInt16(b64) {
@@ -256,7 +283,8 @@ export function decodePcmWavFallback(arrayBuf, audioCtx) {
 
 export function computeSpliceRampSamples(sampleRate = 24000) {
   const sr = Number(sampleRate) || 24000;
-  return Math.min(48, Math.max(1, Math.round(sr * 0.002)));
+  const twoMs = Math.max(1, Math.round(sr * 0.002));
+  return sr === 44100 ? twoMs : Math.min(48, twoMs);
 }
 
 export function encodeWavBufferFromInt16(
@@ -288,8 +316,9 @@ export function encodeWavBufferFromInt16(
   view.setUint32(40, dataBytes, true);
 
   const halfSamples = Math.floor(totalSamples / 2);
-  const nIn = Math.min(48, Math.max(0, Math.floor(Number(fadeInSamples) || 0)), halfSamples);
-  const nOut = Math.min(48, Math.max(0, Math.floor(Number(fadeOutSamples) || 0)), halfSamples);
+  const rampLimit = sampleRate === 44100 ? computeSpliceRampSamples(sampleRate) : 48;
+  const nIn = Math.min(rampLimit, Math.max(0, Math.floor(Number(fadeInSamples) || 0)), halfSamples);
+  const nOut = Math.min(rampLimit, Math.max(0, Math.floor(Number(fadeOutSamples) || 0)), halfSamples);
   const fadeOutStart = totalSamples - nOut;
 
   let off = 44;
@@ -560,6 +589,7 @@ export class MeguminTTSAudioBus {
     this._lastDynamicsTelemetry = null;
     this._activeDynamicsSession = null;
     this._activeEmotionOffsetDb = 0.0;
+    this._activeEqProfile = { ...FLAT_EQ_PROFILE };
 
     this.audioCtx = null;
     this.lipSyncInit = null;
@@ -600,6 +630,7 @@ export class MeguminTTSAudioBus {
     this._pcmFollowerTimer = null;
     this._lastDecodedPcmByUrl = new Map();
     this._pendingBlockedBlob = null;
+    this._unlockOnly = false;
 
     this._playbackWaiters = new Set();
     this._audioStartTimers = new Set();
@@ -694,14 +725,21 @@ export class MeguminTTSAudioBus {
     return false;
   }
 
-  _syncHardwareSpeakerDynamics(emotionOffsetDb = this._activeEmotionOffsetDb, { immediate = false } = {}) {
+  _syncHardwareSpeakerDynamics(
+    emotionOffsetDb = this._activeEmotionOffsetDb,
+    { immediate = false, eqProfile = undefined } = {},
+  ) {
     if (emotionOffsetDb !== undefined && emotionOffsetDb !== null && Number.isFinite(Number(emotionOffsetDb))) {
       this._activeEmotionOffsetDb = Number(emotionOffsetDb);
+    }
+    if (eqProfile && typeof eqProfile === 'object') {
+      this._activeEqProfile = { ...eqProfile };
     }
     if (this.lipSyncEngine && typeof this.lipSyncEngine.setSpeakerDynamics === 'function') {
       this.lipSyncEngine.setSpeakerDynamics({
         emotionOffsetDb: this._activeEmotionOffsetDb,
         masterVolume: this._masterVolume,
+        eqProfile: this._activeEqProfile,
         immediate,
       });
     }
@@ -720,6 +758,7 @@ export class MeguminTTSAudioBus {
   setDynamicAudioEnabled(enabled) {
     this._dynamicAudioEnabled = Boolean(enabled);
     let nextEmoDb = 0.0;
+    let nextEqProfile = FLAT_EQ_PROFILE;
     if (
       this._activeDynamicsSession &&
       typeof this._activeDynamicsSession.setDynamicAudioEnabled === 'function'
@@ -728,10 +767,14 @@ export class MeguminTTSAudioBus {
       if (typeof this._activeDynamicsSession.getEffectiveEmotionOffsetDb === 'function') {
         nextEmoDb = this._activeDynamicsSession.getEffectiveEmotionOffsetDb();
       }
+      if (typeof this._activeDynamicsSession.getEffectiveEqProfile === 'function') {
+        nextEqProfile = this._activeDynamicsSession.getEffectiveEqProfile();
+      }
     } else if (this._dynamicAudioEnabled) {
       nextEmoDb = this._activeEmotionOffsetDb;
+      nextEqProfile = this._activeEqProfile;
     }
-    this._syncHardwareSpeakerDynamics(nextEmoDb, { immediate: false });
+    this._syncHardwareSpeakerDynamics(nextEmoDb, { immediate: false, eqProfile: nextEqProfile });
     this._emitState();
     return this._dynamicAudioEnabled;
   }
@@ -1488,7 +1531,7 @@ export class MeguminTTSAudioBus {
     if (!audioEl || !this.lipSyncEngine) return;
 
     // 1. If AudioContext is running and its hardware clock is healthy, feed ZERO-DELAY analysis
-    //    input (bypassing `netSyncDelayNode` completely per R08 / B6) with a native 24kHz AudioBuffer
+    //    input (bypassing `netSyncDelayNode` completely per R08 / B6) with a native-rate AudioBuffer
     //    isolated in `_html5MirrorSources`. Skip when `_needsClockCheck` marks an unverified/frozen clock.
     const hasZeroDelayAttach =
       typeof this.lipSyncEngine.connectZeroDelayAnalysisSource === 'function' ||
@@ -1575,6 +1618,7 @@ export class MeguminTTSAudioBus {
     wavBlob,
     {
       signal = null,
+      ephemeralAudio = false,
       onAudioStart = null,
       pcmInfo = null,
       audioBuffer = null,
@@ -1600,7 +1644,9 @@ export class MeguminTTSAudioBus {
     if (signal?.aborted) return { aborted: true };
 
     const wavUrl = existingUrl || URL.createObjectURL(wavBlob);
-    if (!existingUrl) {
+    // L3 playback is scoped to this turn. Never promote its audio into
+    // the unscoped replay element, download link or recovery cache.
+    if (!existingUrl && !ephemeralAudio) {
       if (!useReplayEl) {
         this._revokeLastDialogueWavUrl();
         this._lastDialogueWavUrl = wavUrl;
@@ -1609,9 +1655,9 @@ export class MeguminTTSAudioBus {
       }
       this._lastWavUrl = wavUrl;
     }
-    this._cachePcmForUrl(wavUrl, { pcmInfo: resolvedPcm, audioBuffer });
+    if (!ephemeralAudio) this._cachePcmForUrl(wavUrl, { pcmInfo: resolvedPcm, audioBuffer });
 
-    if (!useReplayEl && this.replayAudioEl) {
+    if (!ephemeralAudio && !useReplayEl && this.replayAudioEl) {
       this.replayAudioEl.src = wavUrl;
     }
 
@@ -1649,6 +1695,7 @@ export class MeguminTTSAudioBus {
             el.pause();
           } catch {}
         }
+        if (ephemeralAudio && !existingUrl) this._revokeRelayTempUrl(wavUrl);
         this._emitState();
         if (!aborted && !err) {
           this._wakePlaybackWaiters('idle');
@@ -1709,7 +1756,8 @@ export class MeguminTTSAudioBus {
             return;
           }
           if (playErr && (playErr.name === 'NotAllowedError' || playErr.name === 'AutoplayBlockedError')) {
-            this._pendingBlockedBlob = wavBlob;
+            this._unlockOnly = ephemeralAudio;
+            if (!ephemeralAudio) this._pendingBlockedBlob = wavBlob;
             this._autoplayBlocked = true;
             if (typeof this.onAutoplayBlocked === 'function') {
               try {
@@ -1730,6 +1778,10 @@ export class MeguminTTSAudioBus {
   async retryBlockedAudio() {
     this.unlockAudio({ allowCreate: true });
     await this.ensureAudioReady().catch(() => {});
+    if (this._unlockOnly) {
+      this._unlockOnly = false;
+      return { ok: true, unlockedOnly: true };
+    }
     const blob = this._pendingBlockedBlob;
     this._pendingBlockedBlob = null;
     if (blob) {
@@ -1822,7 +1874,7 @@ export class MeguminTTSAudioBus {
    * swaps active/standby on `ended`, applies `<= 48`-sample boundary micro-ramps without
    * mutating raw PCM, and keeps `_speechAudioPlaying = true` until the final hop ends.
    */
-  _createHtml5StreamRelay({ signal = null, ctrlSignal = null, onAudioStart = null } = {}) {
+  _createHtml5StreamRelay({ signal = null, ctrlSignal = null, onAudioStart = null, ephemeralAudio = false } = {}) {
     const pool = this._ensureSpeechAudioPool();
     if (!pool) return null;
 
@@ -2140,7 +2192,8 @@ export class MeguminTTSAudioBus {
             playErr &&
             (playErr.name === 'NotAllowedError' || playErr.name === 'AutoplayBlockedError')
           ) {
-            this._pendingBlockedBlob = hop.wavBlob;
+            this._unlockOnly = ephemeralAudio;
+            if (!ephemeralAudio) this._pendingBlockedBlob = hop.wavBlob;
             this._autoplayBlocked = true;
             if (typeof this.onAutoplayBlocked === 'function') {
               try {
@@ -2298,14 +2351,21 @@ export class MeguminTTSAudioBus {
     this._audioEndTimers.clear();
   }
 
-  _scheduleAudioStart(delayMs, fn, signal = null, info = {}) {
-    if (typeof fn !== 'function') return;
+  _scheduleAudioStart(delayMs, fn, signal = null, info = {}, clockWaitMs = CLOCK_WATCHDOG_DELAY_MS) {
     if (signal?.aborted) return;
-    const ms = Math.max(0, Math.round(Number(delayMs) || 0));
-    if (ms <= 4 || typeof setTimeout !== 'function') {
-      try {
-        fn({ ...info, audibleDelayMs: 0 });
-      } catch {}
+    const web = info.driver === 'webaudio' && Number.isFinite(info.audibleStartAt);
+    const token = this._streamTurnToken;
+    const ms = Math.max(0, Math.ceil(Number(delayMs) || 0));
+    // Motion/subtitle synchronization uses the scheduled wall-clock edge
+    // (including clause continuations). It must not depend on the observer.
+    const notifyPresentation = () => {
+      if (typeof fn === 'function') {
+        try { fn({ ...info, audibleDelayMs: ms }); } catch {}
+      }
+    };
+    if (typeof setTimeout !== 'function') {
+      notifyPresentation();
+      if (web && this.isSpeaking()) this._emitState();
       return;
     }
     const entry = { id: null, signal, onAbort: null, cancelled: false };
@@ -2327,18 +2387,31 @@ export class MeguminTTSAudioBus {
       }
       cleanup();
     };
-    entry.id = setTimeout(() => {
+    // The streaming watchdog switches drivers after 220 ms. A decoded
+    // buffer has its own deadline and can still start after a cold device
+    // spends longer than that opening. Keep observing until its own timeout.
+    let checksLeft = Math.ceil(clockWaitMs / 8);
+    const check = () => {
       entry.id = null;
+      if (entry.cancelled || signal?.aborted || token !== this._streamTurnToken ||
+          !web || !this.onAudioStateChange || !this.audioCtx ||
+          this._audibleEndTime < info.audibleStartAt) return cleanup();
+      if (this.audioCtx.currentTime < info.audibleStartAt && checksLeft-- > 0) {
+        entry.id = setTimeout(check, 8);
+        return;
+      }
       cleanup();
-      if (entry.cancelled || signal?.aborted) return;
-      try {
-        fn({ ...info, audibleDelayMs: ms });
-      } catch {}
+      if (this.audioCtx.currentTime >= info.audibleStartAt && this.isSpeaking()) this._emitState();
+    };
+    entry.id = setTimeout(() => {
+      if (!entry.cancelled && !signal?.aborted && token === this._streamTurnToken) notifyPresentation();
+      check();
     }, ms);
     this._audioStartTimers.add(entry);
     if (signal) {
       signal.addEventListener('abort', entry.onAbort, { once: true });
     }
+    return entry.onAbort;
   }
 
   _recordAudibleWindow(startAt, durationSec) {
@@ -2513,7 +2586,7 @@ export class MeguminTTSAudioBus {
       throw new Error('音频总线未就绪');
     }
 
-    this._syncHardwareSpeakerDynamics(0.0, { immediate: true });
+    this._syncHardwareSpeakerDynamics(0.0, { immediate: true, eqProfile: FLAT_EQ_PROFILE });
     const abuf = this.audioCtx.createBuffer(1, totalSamples, sr);
     abuf.copyToChannel(data, 0);
 
@@ -2581,21 +2654,30 @@ export class MeguminTTSAudioBus {
   _buildReplayWavFromSession(session) {
     const sr = session.sampleRate || 24000;
     const total = session.totalPcmSamples || 0;
-    if (total <= 0) return { wavUrl: null, wavBlob: null, mergedLipFloat: null };
+    if (session.ephemeralAudio || total <= 0) return { wavUrl: null, wavBlob: null, mergedLipFloat: null };
 
     let wavBlob = null;
     if (session.dynOpts.isPassthrough && session.passthroughPcm16Chunks.length > 0) {
       wavBlob = encodeWavFromInt16(session.passthroughPcm16Chunks, sr);
-    } else if (session.speakerPcmChunks.length > 0) {
+    } else if (
+      session.speakerPcmChunks.length === session.lipChunks.length &&
+      session.speakerPcmChunks.length > 0
+    ) {
       wavBlob = encodeWavFromInt16(session.speakerPcmChunks, sr);
     } else if (session.lipChunks.length > 0) {
       const emoDb = session.dynamicsSession
         ? session.dynamicsSession.getEffectiveEmotionOffsetDb()
         : 0.0;
+      const eqProfile =
+        session.dynamicsSession && typeof session.dynamicsSession.getEffectiveEqProfile === 'function'
+          ? session.dynamicsSession.getEffectiveEqProfile()
+          : FLAT_EQ_PROFILE;
       const speakerInt16 = applySpeakerStagesToInt16(session.lipChunks, {
         emotionOffsetDb: emoDb,
         masterVolume: this._masterVolume,
         dynamicAudioEnabled: session.dynOpts.dynamicAudioEnabled,
+        eqProfile,
+        sampleRate: sr,
       });
       wavBlob = encodeWavFromInt16([speakerInt16], sr);
     }
@@ -2737,12 +2819,20 @@ export class MeguminTTSAudioBus {
               } catch {}
             }
           } else if (session.html5Relay) {
+            const sr = session.sampleRate || 24000;
+            const eqProfile =
+              typeof session.dynamicsSession.getEffectiveEqProfile === 'function'
+                ? session.dynamicsSession.getEffectiveEqProfile()
+                : FLAT_EQ_PROFILE;
             const spk16 = flushed.speakerPcm16 || applySpeakerStagesToInt16(flushed.lipSyncF32, {
               emotionOffsetDb: session.dynamicsSession.getEffectiveEmotionOffsetDb(),
               masterVolume: this._masterVolume,
               dynamicAudioEnabled: session.dynOpts.dynamicAudioEnabled,
+              eqProfile,
+              eqFilter: session.dynamicsSession._eqFilter || null,
+              sampleRate: sr,
             });
-            session.html5Relay.pushChunk(spk16, flushed.lipSyncF32, session.sampleRate || 24000);
+            session.html5Relay.pushChunk(spk16, flushed.lipSyncF32, sr);
           }
         }
         this._lastDynamicsTelemetry = {
@@ -2772,6 +2862,14 @@ export class MeguminTTSAudioBus {
       this._emitState();
     }
     return { finalized: true, url: wavUrl };
+  }
+
+  // Start local synthesis without opening an AudioContext, consuming PCM, or
+  // changing playback state. Only the validated stream_start can take the body.
+  prepareL3Stream(payload, dynamics, signal) {
+    return requestSpeechStream(payload, dynamics, signal).then(
+      response => ({ response }), error => ({ error }),
+    );
   }
 
   async speakStream(payload, opts = {}) {
@@ -2806,7 +2904,9 @@ export class MeguminTTSAudioBus {
       ? activeCont.dynOpts
       : this._resolveSegmentDynamicsOpts(payload, opts, { defaultEnableTimeStretch: false });
 
-    const ctrl = makeAbortController();
+    const preview = opts?.ephemeralAudio && !isContinuation ? opts?.preparedStream : null;
+    const ctrl = preview?.ctrl || makeAbortController();
+    if (ctrl.signal.aborted) return { aborted: true };
     let activeReader = null;
     let idleTimedOut = false;
     const cancelReader = () => {
@@ -2858,12 +2958,19 @@ export class MeguminTTSAudioBus {
 
     // Zero-serial parallel launch at t = 0ms: fire streaming fetch immediately,
     // overlapping in parallel with on-demand AudioContext readiness / lip-sync init.
-    const fetchPromise = fetch('/api/synth/qwen/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: ctrl.signal,
-    });
+    const request = () => requestSpeechStream(payload, dynOpts, ctrl.signal);
+    const fetchPromise = preview
+      ? preview.response.then(({ response, error }) => {
+          if (error) throw error;
+          // Retry only an explicit pre-audio service rejection. A lease loss,
+          // disconnect or partially read stream must never cause another POST.
+          if (response.status === 503 && !ctrl.signal.aborted) {
+            Promise.resolve(response.body?.cancel?.()).catch(() => {});
+            return request();
+          }
+          return response;
+        })
+      : request();
     const audioReadyPromise =
       !isContinuation && this._outputDriver !== 'html5'
         ? this.ensureAudioReady().catch(() => {})
@@ -2889,6 +2996,7 @@ export class MeguminTTSAudioBus {
           passthroughPcm16Chunks: [],
           isDialogue: Boolean(isDialogue),
           skipReplayWav: Boolean(skipReplayWav),
+          ephemeralAudio: Boolean(opts?.ephemeralAudio),
           lastScheduledBuf: null,
           lastScheduledEndAt: 0,
         };
@@ -2942,6 +3050,7 @@ export class MeguminTTSAudioBus {
         signal,
         ctrlSignal: ctrl.signal,
         onAudioStart: fireAudioStartOnce,
+        ephemeralAudio: session.ephemeralAudio,
       });
       return session.html5Relay;
     };
@@ -2953,14 +3062,31 @@ export class MeguminTTSAudioBus {
       if (session.speakerPcmChunks.length === session.lipChunks.length && session.speakerPcmChunks.length > 0) {
         return session.speakerPcmChunks.slice();
       }
+      const sr = session.sampleRate || 24000;
       const emoDb = session.dynamicsSession
         ? session.dynamicsSession.getEffectiveEmotionOffsetDb()
         : 0.0;
+      const eqProfile =
+        session.dynamicsSession && typeof session.dynamicsSession.getEffectiveEqProfile === 'function'
+          ? session.dynamicsSession.getEffectiveEqProfile()
+          : FLAT_EQ_PROFILE;
+      let sharedEqFilter = null;
+      if (session.dynOpts.dynamicAudioEnabled && !eqProfile.bypassed) {
+        if (session.dynamicsSession && session.dynamicsSession._eqFilter) {
+          session.dynamicsSession._eqFilter.reset();
+          sharedEqFilter = session.dynamicsSession._eqFilter;
+        } else {
+          sharedEqFilter = new EmotionEqFilter({ sampleRate: sr, eqProfile });
+        }
+      }
       return session.lipChunks.map((lc) =>
         applySpeakerStagesToInt16(lc, {
           emotionOffsetDb: emoDb,
           masterVolume: this._masterVolume,
           dynamicAudioEnabled: session.dynOpts.dynamicAudioEnabled,
+          eqProfile,
+          eqFilter: sharedEqFilter,
+          sampleRate: sr,
         }),
       );
     };
@@ -3140,17 +3266,29 @@ export class MeguminTTSAudioBus {
         const emoDb = session.dynamicsSession
           ? session.dynamicsSession.getEffectiveEmotionOffsetDb()
           : 0.0;
-        this._syncHardwareSpeakerDynamics(emoDb, { immediate: isFirstScheduledBlock });
+        const eqProfile =
+          session.dynamicsSession && typeof session.dynamicsSession.getEffectiveEqProfile === 'function'
+            ? session.dynamicsSession.getEffectiveEqProfile()
+            : FLAT_EQ_PROFILE;
+        this._syncHardwareSpeakerDynamics(emoDb, {
+          immediate: isFirstScheduledBlock,
+          eqProfile,
+        });
 
         const speedRate = session.dynamicsSession
           ? session.dynamicsSession.getEffectiveSpeedRate()
           : 1.0;
-        const initialLeadSec = computeInitialLeadSec(speedRate);
+        // JP-Extra sends its first 32-frame window (~367 ms of audio) in
+        // consecutive blocks. Keep a short CoreAudio scheduling margin.
+        const initialLeadSec = sr === 44100 ? 0.024 : computeInitialLeadSec(speedRate);
 
         const nowCtx = this.audioCtx.currentTime;
         let playbackF32 = lipSyncF32;
         let isReanchor = false;
-        if (isFirstScheduledBlock || this._nextPlayTime <= 0 || this._nextPlayTime > nowCtx + 30) {
+        // Fast 44.1 kHz synthesis can legitimately queue more than 30 s.
+        // Trust the cursor only when it belongs to this session's previous block.
+        const queuedHere = sr === 44100 && this._nextPlayTime === session.lastScheduledEndAt;
+        if (isFirstScheduledBlock || this._nextPlayTime <= 0 || (!queuedHere && this._nextPlayTime > nowCtx + 30)) {
           this._nextPlayTime = nowCtx + initialLeadSec;
         } else if (this._nextPlayTime < nowCtx) {
           // R05 / B3 + Task 9.5: System jitter underrun -> re-anchor with 2.5ms cosine micro-ramp
@@ -3166,7 +3304,7 @@ export class MeguminTTSAudioBus {
         }
         const chunkStartAt = this._nextPlayTime;
 
-        // R06 / B4: Single native 24kHz AudioBuffer & single AudioBufferSourceNode -> voiceSourceBus
+        // R06 / B4: One native-rate AudioBuffer (44.1 or 24 kHz) -> voiceSourceBus
         // (zero JS resampleFloat32; browser C++ SIMD resamples cleanly -> 0.000 sample drift)
         const abuf = this.audioCtx.createBuffer(1, playbackF32.length, sr);
         abuf.copyToChannel(playbackF32, 0);
@@ -3226,12 +3364,20 @@ export class MeguminTTSAudioBus {
         if (!relay) {
           throw makeAutoplayBlockedError('当前运行环境不支持 HTML5 Audio 播放');
         }
+        const sr = session.sampleRate || 24000;
+        const eqProfile =
+          session.dynamicsSession && typeof session.dynamicsSession.getEffectiveEqProfile === 'function'
+            ? session.dynamicsSession.getEffectiveEqProfile()
+            : FLAT_EQ_PROFILE;
         const spk16 = speakerPcm16 || rawPassthroughPcm16 || applySpeakerStagesToInt16(lipSyncF32, {
           emotionOffsetDb: session.dynamicsSession ? session.dynamicsSession.getEffectiveEmotionOffsetDb() : 0.0,
           masterVolume: this._masterVolume,
           dynamicAudioEnabled: session.dynOpts.dynamicAudioEnabled,
+          eqProfile,
+          eqFilter: session.dynamicsSession ? session.dynamicsSession._eqFilter || null : null,
+          sampleRate: sr,
         });
-        relay.pushChunk(spk16, lipSyncF32, session.sampleRate);
+        relay.pushChunk(spk16, lipSyncF32, sr);
       }
     };
 
@@ -3245,7 +3391,7 @@ export class MeguminTTSAudioBus {
       }
       if (msg.type === 'chunk') {
         if (ctrl.signal.aborted || signal?.aborted) return;
-        session.sampleRate = msg.sr || session.sampleRate || 24000;
+        session.sampleRate = Number(msg.sr) || session.sampleRate || 24000;
         const pcm16 = base64ToInt16(msg.pcm16_b64);
         if (!pcm16.length) return;
 
@@ -3438,6 +3584,7 @@ export class MeguminTTSAudioBus {
           inputVoicedRmsDbfs: null,
           normMakeupGainDb: 0.0,
           emotionOffsetDb: 0.0,
+          eqProfile: { ...FLAT_EQ_PROFILE },
           masterVolume: 1.0,
           outputPeakLinear: Number(peakLin.toFixed(5)),
           outputPeakDbfs: peakLin > 1e-9 ? Number((20 * Math.log10(peakLin)).toFixed(3)) : null,
@@ -3639,7 +3786,7 @@ export class MeguminTTSAudioBus {
    * Non-destructive background WAV synthesis & decode for pipelined dialogue prefetch.
    * CRITICAL (R03 / B1): ONLY fetches HTTP stream/WAV & decodes PCM in memory; NEVER calls
    * `ensureAudioReady()` or `_verifyAndHealAudioContext()` so live Segment 0 playback is
-   * never interrupted or torn down. Produces at most ONE native 24kHz AudioBuffer (R06 / B4).
+   * never interrupted or torn down. Produces at most ONE native-rate AudioBuffer (R06 / B4).
    * Pass `{ preferBinaryWav: true }` to directly fetch binary WAV from `/api/synth/qwen`
    * (zero Base64 bloat) and `{ skipReplayWav: true }` to skip synchronous CPU `Math.tanh`
    * speaker WAV re-encoding on the WebAudio dialogue path.
@@ -3656,6 +3803,7 @@ export class MeguminTTSAudioBus {
     }
 
     const dynOpts = this._resolveSegmentDynamicsOpts(payload, opts);
+    const requestPayload = voicePayload(payload, dynOpts);
 
     const reqCtrl = makeAbortController();
     let activeReader = null;
@@ -3713,6 +3861,7 @@ export class MeguminTTSAudioBus {
       let nextDynResult = null;
       try {
         nextPcmInfo = extractPcmMonoFromWav(nextArrayBuf);
+        nextMeta.sr = nextPcmInfo.sampleRate;
       } catch {}
 
       if (!dynOpts.isPassthrough && nextPcmInfo && nextPcmInfo.samples && nextPcmInfo.samples.length > 0) {
@@ -3760,7 +3909,7 @@ export class MeguminTTSAudioBus {
       let meta = null;
 
       if (preferBinaryWav) {
-        const binaryPayload = payload && typeof payload === 'object' ? { ...payload } : {};
+        const binaryPayload = requestPayload && typeof requestPayload === 'object' ? requestPayload : {};
         const binResp = await this._withIdleTimeout(
           fetch('/api/synth/qwen', {
             method: 'POST',
@@ -3778,7 +3927,7 @@ export class MeguminTTSAudioBus {
         ({ arrayBuf, pcmInfo, speakerPcmInfo, lipSyncPcmInfo, dynResult, meta } = decoded);
       } else {
         const streamPayload = {
-          ...(payload && typeof payload === 'object' ? payload : {}),
+          ...(requestPayload && typeof requestPayload === 'object' ? requestPayload : {}),
           streaming_interval: Math.max(0.5, Number(payload?.streaming_interval) || 0.5),
         };
 
@@ -3806,7 +3955,7 @@ export class MeguminTTSAudioBus {
             fetch('/api/synth/qwen', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
+              body: JSON.stringify(requestPayload),
               signal: reqCtrl.signal,
             }),
             chunkIdleTimeoutMs,
@@ -3979,7 +4128,7 @@ export class MeguminTTSAudioBus {
       const effectiveLipPcm = lipSyncPcmInfo || pcmInfo;
       let audioBuffer = null;
 
-      // Build at most ONE native 24kHz AudioBuffer directly from pre-gain PCM ONLY if an
+      // Build at most ONE native-rate AudioBuffer directly from pre-gain PCM ONLY if an
       // AudioContext already exists and is open (never calling ensureAudioReady / heal).
       if (
         this.audioCtx &&
@@ -4002,7 +4151,7 @@ export class MeguminTTSAudioBus {
       if (!audioBuffer && (effectiveLipPcm || speakerPcmInfo)) {
         const refInfo = effectiveLipPcm || speakerPcmInfo;
         // Lightweight descriptor so `prefResult.value.audioBuffer` truthy check passes and
-        // `playDecodedBuffer()` materializes a native 24kHz AudioBuffer lazily on demand.
+        // `playDecodedBuffer()` materializes a native-rate AudioBuffer lazily on demand.
         audioBuffer = {
           duration: refInfo.duration,
           length: refInfo.samples.length,
@@ -4023,6 +4172,7 @@ export class MeguminTTSAudioBus {
         speakerPcmInfo: speakerPcmInfo || pcmInfo,
         dynamicsTelemetry: dynResult ? dynResult.telemetry : null,
         dynamicsProfile: dynResult ? dynResult.profile : null,
+        dynamicsEqProfile: dynResult ? dynResult.eqProfile : null,
         bakedMasterVolume: dynOpts.masterVolume,
         meta,
       };
@@ -4041,7 +4191,7 @@ export class MeguminTTSAudioBus {
   }
 
   /**
-   * Play a pre-decoded AudioBuffer through WebAudio using the exact same single native 24kHz
+   * Play a pre-decoded AudioBuffer through WebAudio using the exact same single native-rate
    * AudioBufferSourceNode -> persistent `voiceSourceBus` hardware graph as `speakStream` (R06),
    * or automatically via native HTML5 `<audio>` (`outputDriver === 'html5'` or fallback).
    */
@@ -4055,14 +4205,21 @@ export class MeguminTTSAudioBus {
       lipSyncAudioBuffer = null,
       dynamicsTelemetry = null,
       dynamicsProfile = null,
+      dynamicsEqProfile = null,
+      eqProfile = null,
       emotionOffsetDb = null,
+      emotion = null,
+      intensity = null,
+      flavor = null,
+      mode = null,
       bakedMasterVolume = null,
       onAudioStart = null,
       skipReplayWav = false,
+      ephemeralAudio = false,
     } = {},
   ) {
-    if (!audioBuffer && !wavBlob) {
-      return { aborted: Boolean(signal?.aborted) };
+    if (!audioBuffer && !wavBlob && !pcmInfo && !lipSyncPcmInfo) {
+      return { ok: false, submitted: false, aborted: Boolean(signal?.aborted) };
     }
     if (signal?.aborted) {
       return { aborted: true };
@@ -4147,6 +4304,7 @@ export class MeguminTTSAudioBus {
         return this._playWavBlobViaHtml5(wavBlob, {
           signal,
           onAudioStart,
+          ephemeralAudio,
           pcmInfo: effectiveLipPcm,
           audioBuffer:
             lipSyncAudioBuffer ||
@@ -4167,14 +4325,37 @@ export class MeguminTTSAudioBus {
         resolvedEmoDb = Number(dynamicsTelemetry.emotionOffsetDb);
       }
     }
-    this._syncHardwareSpeakerDynamics(resolvedEmoDb, { immediate: true });
+    let resolvedEqProfile = FLAT_EQ_PROFILE;
+    if (eqProfile && typeof eqProfile === 'object') {
+      resolvedEqProfile = eqProfile;
+    } else if (this._dynamicAudioEnabled) {
+      if (dynamicsEqProfile && typeof dynamicsEqProfile === 'object') {
+        resolvedEqProfile = dynamicsEqProfile;
+      } else if (dynamicsTelemetry && dynamicsTelemetry.eqProfile && typeof dynamicsTelemetry.eqProfile === 'object') {
+        resolvedEqProfile = dynamicsTelemetry.eqProfile;
+      } else if (dynamicsProfile && dynamicsProfile.eqProfile && typeof dynamicsProfile.eqProfile === 'object') {
+        resolvedEqProfile = dynamicsProfile.eqProfile;
+      } else if (emotion || flavor || (dynamicsTelemetry && dynamicsTelemetry.mode !== 'direct')) {
+        resolvedEqProfile = resolveEmotionEqProfile({
+          emotion: emotion ?? dynamicsTelemetry?.emotion ?? 'neutral',
+          intensity: intensity ?? dynamicsTelemetry?.intensity ?? 'mid',
+          flavor: flavor ?? dynamicsTelemetry?.flavor ?? 'default',
+          dynamicAudioEnabled: true,
+          mode: mode ?? dynamicsTelemetry?.mode ?? 'dialogue',
+        });
+      }
+    }
+    this._syncHardwareSpeakerDynamics(resolvedEmoDb, {
+      immediate: true,
+      eqProfile: resolvedEqProfile,
+    });
 
     const nowCtx = this.audioCtx.currentTime;
     const safeNext =
       this._nextPlayTime > nowCtx && this._nextPlayTime <= nowCtx + 30 ? this._nextPlayTime : 0;
     const startAt = Math.max(nowCtx + 0.005, safeNext);
 
-    // R06 / B4: Single native 24kHz AudioBufferSourceNode -> persistent voiceSourceBus
+    // R06 / B4: Single native-rate AudioBufferSourceNode -> persistent voiceSourceBus
     // (splits in hardware to both speaker destination path and lip-sync analysis path)
     const src = this.audioCtx.createBufferSource();
     src.buffer = playBuf;
@@ -4185,7 +4366,7 @@ export class MeguminTTSAudioBus {
     this._lastMode = 'dialogue';
     this._pendingBlockedBlob = null;
 
-    if (wavBlob && !skipReplayWav) {
+    if (wavBlob && !skipReplayWav && !ephemeralAudio) {
       this._revokeLastDialogueWavUrl();
       const wavUrl = URL.createObjectURL(wavBlob);
       this._lastDialogueWavUrl = wavUrl;
@@ -4208,10 +4389,14 @@ export class MeguminTTSAudioBus {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let submitted = false;
+      let cancelStart = null;
       let tailTimerId = null;
       let wallTimerHandle = null;
 
       const clearTimers = () => {
+        cancelStart?.();
+        cancelStart = null;
         if (tailTimerId !== null) {
           clearTimeout(tailTimerId);
           this._audioEndTimers.delete(tailTimerId);
@@ -4242,6 +4427,9 @@ export class MeguminTTSAudioBus {
         try {
           src.disconnect();
         } catch {}
+        if (this._activeSources.size === 0 && this._audibleEndTime === win.audEnd) {
+          this._audibleStartTime = this._audibleEndTime = this._nextPlayTime = 0;
+        }
         if (timedOut) {
           this._needsClockCheck = true;
           for (const residual of Array.from(this._activeSources)) {
@@ -4267,7 +4455,7 @@ export class MeguminTTSAudioBus {
         ) {
           this._wakePlaybackWaiters('idle');
         }
-        resolve(timedOut ? { aborted: false, driver: 'webaudio', timedOut: true } : { aborted, driver: 'webaudio' });
+        resolve({ ok: !aborted && !timedOut, submitted, aborted, driver: 'webaudio', timedOut });
       };
 
       const onWaiterWake = (reason) => {
@@ -4312,6 +4500,7 @@ export class MeguminTTSAudioBus {
 
       try {
         src.start(startAt);
+        submitted = true;
         if (typeof setTimeout === 'function') {
           wallTimerHandle = this._scheduleDeadlineTimer(maxWallWaitMs, () => {
             if (wallTimerHandle) {
@@ -4326,12 +4515,12 @@ export class MeguminTTSAudioBus {
           0,
           Math.round((win.audStart - this.audioCtx.currentTime) * 1000),
         );
-        this._scheduleAudioStart(audibleDelayMs, onAudioStart, signal, {
+        cancelStart = this._scheduleAudioStart(audibleDelayMs, onAudioStart, signal, {
           startAt,
           audibleStartAt: win.audStart,
           outputLatencySec: win.lat,
           driver: 'webaudio',
-        });
+        }, maxWallWaitMs);
         this._emitState();
       } catch (err) {
         clearTimers();
@@ -4345,6 +4534,16 @@ export class MeguminTTSAudioBus {
           src.disconnect();
         } catch {}
         settled = true;
+        if (submitted) {
+          try { src.stop(); } catch {}
+        }
+        if (this._activeSources.size === 0 && this._audibleEndTime === win.audEnd) {
+          this._audibleStartTime = this._audibleEndTime = this._nextPlayTime = 0;
+        }
+        if (submitted) {
+          resolve({ ok: false, submitted: true, aborted: false });
+          return;
+        }
         this._emitState();
         if (wavBlob) {
           if (this._lastDynamicsTelemetry) {
@@ -4353,6 +4552,7 @@ export class MeguminTTSAudioBus {
           this._playWavBlobViaHtml5(wavBlob, {
             signal,
             onAudioStart,
+            ephemeralAudio,
             pcmInfo: effectiveLipPcm,
             audioBuffer: playBuf,
           }).then(resolve, reject);
@@ -4601,7 +4801,7 @@ export class MeguminTTSAudioBus {
         fetch('/api/synth/qwen', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(voicePayload(payload, dynOpts)),
           signal: ctrl.signal,
         }),
         chunkIdleTimeoutMs,
@@ -4654,7 +4854,7 @@ export class MeguminTTSAudioBus {
       const duration = parseFloat(resp.headers.get('X-Audio-Duration') || '0') || null;
       const rtf = parseFloat(resp.headers.get('X-RTF') || '0') || null;
       const rssMb = parseFloat(resp.headers.get('X-RSS-MB') || '0') || null;
-      const sr = parseInt(resp.headers.get('X-Sample-Rate') || '24000', 10);
+      const sr = pcmInfo?.sampleRate || parseInt(resp.headers.get('X-Sample-Rate') || '24000', 10);
       const backend = resp.headers.get('X-Backend') || null;
 
       let autoplayBlocked = false;
@@ -4669,6 +4869,7 @@ export class MeguminTTSAudioBus {
         } catch (playErr) {
           if (playErr && playErr.name === 'NotAllowedError') {
             autoplayBlocked = true;
+            this._unlockOnly = false;
             this._pendingBlockedBlob = blob;
             if (typeof this.onAutoplayBlocked === 'function') {
               try {

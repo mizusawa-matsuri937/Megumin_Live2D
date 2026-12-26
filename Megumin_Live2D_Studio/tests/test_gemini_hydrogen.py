@@ -1,18 +1,18 @@
-"""Comprehensive unit & in-process HTTP integration tests for Gemini 4 Hydrogen multi-model support.
+"""Comprehensive unit & in-process HTTP integration tests for Gemini Helium multi-model support.
 
 Covers:
-- Multi-profile config loading (`deepseek` default + `gemini_hydrogen`), backward compatibility
-  without `model_profiles`, env override precedence, and Gemini 4 `minimal` -> `low` clamping
+- Multi-profile config loading (`deepseek` default + `gemini_flash` + `gemini_helium`), backward compatibility
+  without `model_profiles`, env override precedence, and Gemini Helium reasoning_effort normalization
 - Strict API key isolation (`DEEPSEEK_API_KEY`/`LLM_API_KEY` vs `GEMINI_API_KEY`/`GOOGLE_API_KEY`),
   placeholder rejection, AIza/GEMINI_API_KEY redaction in `llm_client` & `memory_store`,
   and `_WORKER_STRIPPED_ENV_KEYS`
-- Request payload shaping (Gemini omits `temperature`, sets `reasoning_effort="low"`,
+- Request payload shaping (Gemini omits `temperature`, sets `reasoning_effort="minimal"`,
   `max_tokens=4096`, `response_format={"type": "json_object"}`, never enables `include_thoughts`;
   DeepSeek payload unchanged)
 - `rag_inject_mode="user_prefix"` message layout (single immutable system message + history +
   wrapped final user message; dynamic context never stored in `MemoryStore`)
 - `StatelessLLMClient.chat()`, `chat_stream()`, and `StudioHandler` routes (`/api/llm/config`,
-  `/api/chat`, `/api/chat/stream`) with `gemini_hydrogen`, `deepseek`, unknown/non-string
+  `/api/chat`, `/api/chat/stream`) with `gemini_helium`, `gemini_flash`, `deepseek`, unknown/non-string
   `model_profile` -> HTTP 400 `INVALID_REQUEST`, and legacy no-arg `get_runtime_config()` stubs
 """
 
@@ -40,7 +40,7 @@ import server
 FAKE_DS_KEY = "sk" + "-test-deepseek-key-1234567890"
 FAKE_DS_FALLBACK_KEY = "sk" + "-test-llm-fallback-key-9876543210"
 FAKE_DS_DOTENV_KEY = "sk" + "-test-dotenv-deepseek-1122334455"
-FAKE_GEMINI_KEY = "AIza" + "SyTestGeminiHydrogenKey0123456789ABCD"
+FAKE_GEMINI_KEY = "AIza" + "SyTestGeminiHeliumKey0123456789ABCDEF"
 FAKE_GOOGLE_KEY = "AIza" + "SyTestGoogleFallbackKey9876543210WXYZ"
 FAKE_GEMINI_DOTENV_KEY = "AIza" + "SyTestDotenvGeminiKey5566778899EFGH"
 
@@ -309,11 +309,11 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         cfg_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
-        self.assertEqual(cfg_gem.model_profile, "gemini_hydrogen")
+        self.assertEqual(cfg_gem.model_profile, "gemini_helium")
         self.assertEqual(cfg_gem.provider, "openai_compatible")
-        self.assertEqual(cfg_gem.model, "gemini-4-hydrogen")
+        self.assertEqual(cfg_gem.model, "gemini-helium")
         self.assertEqual(
             cfg_gem.base_url,
             "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -324,7 +324,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         )
         self.assertEqual(cfg_gem.max_tokens, 4096)
         self.assertFalse(cfg_gem.send_temperature)
-        self.assertEqual(cfg_gem.reasoning_effort, "low")
+        self.assertEqual(cfg_gem.reasoning_effort, "minimal")
         self.assertEqual(cfg_gem.rag_inject_mode, "user_prefix")
         self.assertEqual(cfg_gem.missing_api_key_hint, "GEMINI_API_KEY")
 
@@ -343,19 +343,19 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         }
         self.assertEqual(
             [m["id"] for m in cfg_gem.available_models],
-            ["deepseek", "gemini_flash", "gemini_hydrogen"],
+            ["deepseek", "gemini_flash", "gemini_helium", "openai_luna", "openai_terra", "openai_chat"],
         )
         for entry in cfg_gem.available_models:
             self.assertEqual(set(entry.keys()), expected_keys)
             self.assertNotIn("api_key", entry)
 
         pub = cfg_gem.to_public_dict()
-        self.assertEqual(pub["model_profile"], "gemini_hydrogen")
-        self.assertEqual(pub["reasoning_effort"], "low")
+        self.assertEqual(pub["model_profile"], "gemini_helium")
+        self.assertEqual(pub["reasoning_effort"], "minimal")
         self.assertEqual(pub["missing_api_key_hint"], "GEMINI_API_KEY")
         self.assertEqual(pub["max_tokens"], 4096)
         self.assertEqual(pub["rag_inject_mode"], "user_prefix")
-        self.assertEqual(len(pub["available_models"]), 3)
+        self.assertEqual(len(pub["available_models"]), 6)
         self.assertNotIn("api_key", pub)
 
         cfg_flash = llm_client.load_runtime_config(
@@ -364,14 +364,14 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
             model_profile="gemini_flash",
         )
         self.assertEqual(cfg_flash.model_profile, "gemini_flash")
-        self.assertEqual(cfg_flash.model, "gemini-3.6-flash")
+        self.assertEqual(cfg_flash.model, "gemini-3.8-flash")
         self.assertEqual(
             cfg_flash.endpoint,
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         )
         self.assertEqual(cfg_flash.max_tokens, 4096)
         self.assertFalse(cfg_flash.send_temperature)
-        self.assertEqual(cfg_flash.reasoning_effort, "minimal")
+        self.assertEqual(cfg_flash.reasoning_effort, "low")
         self.assertEqual(cfg_flash.rag_inject_mode, "user_prefix")
         self.assertEqual(cfg_flash.missing_api_key_hint, "GEMINI_API_KEY")
 
@@ -397,13 +397,13 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         cfg_gem_only_ds = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"DEEPSEEK_API_KEY": FAKE_DS_KEY, "LLM_API_KEY": FAKE_DS_FALLBACK_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         self.assertFalse(cfg_gem_only_ds.api_key_configured)
         self.assertEqual(cfg_gem_only_ds.api_key, "")
         avail_map = {m["id"]: m for m in cfg_gem_only_ds.available_models}
         self.assertTrue(avail_map["deepseek"]["api_key_configured"])
-        self.assertFalse(avail_map["gemini_hydrogen"]["api_key_configured"])
+        self.assertFalse(avail_map["gemini_helium"]["api_key_configured"])
 
         # 2) Only Gemini / Google key present -> DeepSeek must stay unconfigured
         cfg_ds_only_gem = llm_client.load_runtime_config(
@@ -415,7 +415,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         self.assertEqual(cfg_ds_only_gem.api_key, "")
         avail_map2 = {m["id"]: m for m in cfg_ds_only_gem.available_models}
         self.assertFalse(avail_map2["deepseek"]["api_key_configured"])
-        self.assertTrue(avail_map2["gemini_hydrogen"]["api_key_configured"])
+        self.assertTrue(avail_map2["gemini_helium"]["api_key_configured"])
 
         # 3) Precedence: environ[GEMINI_API_KEY] > environ[GOOGLE_API_KEY] > dotenv[GEMINI_API_KEY] > dotenv[GOOGLE_API_KEY]
         pathlib.Path(self.env_file).write_text(
@@ -425,7 +425,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
             encoding="utf-8",
         )
         cfg_dot = llm_client.load_runtime_config(
-            env_file=self.env_file, environ={}, model_profile="gemini_hydrogen"
+            env_file=self.env_file, environ={}, model_profile="gemini_helium"
         )
         self.assertEqual(cfg_dot.api_key, FAKE_GEMINI_DOTENV_KEY)
 
@@ -433,7 +433,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         cfg_env_google = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"GOOGLE_API_KEY": FAKE_GOOGLE_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         self.assertEqual(cfg_env_google.api_key, FAKE_GOOGLE_KEY)
 
@@ -441,7 +441,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         cfg_env_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"GEMINI_API_KEY": FAKE_GEMINI_KEY, "GOOGLE_API_KEY": FAKE_GOOGLE_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         self.assertEqual(cfg_env_gem.api_key, FAKE_GEMINI_KEY)
 
@@ -474,22 +474,22 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
             cfg = llm_client.load_runtime_config(
                 env_file=self.env_file,
                 environ={"GEMINI_API_KEY": ph, "GOOGLE_API_KEY": ph},
-                model_profile="gemini_hydrogen",
+                model_profile="gemini_helium",
             )
             self.assertFalse(cfg.api_key_configured, f"Placeholder should be rejected: {ph!r}")
             self.assertEqual(cfg.api_key, "")
 
-    def test_env_overrides_and_gemini4_minimal_clamp(self) -> None:
+    def test_env_overrides_and_gemini_helium_effort_normalization(self) -> None:
         # LLM_MODEL_PROFILE changes default; explicit model_profile still overrides
         cfg_def_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
-            environ={"LLM_MODEL_PROFILE": "gemini_hydrogen"},
+            environ={"LLM_MODEL_PROFILE": "gemini_helium"},
         )
-        self.assertEqual(cfg_def_gem.model_profile, "gemini_hydrogen")
+        self.assertEqual(cfg_def_gem.model_profile, "gemini_helium")
 
         cfg_explicit_ds = llm_client.load_runtime_config(
             env_file=self.env_file,
-            environ={"LLM_MODEL_PROFILE": "gemini_hydrogen"},
+            environ={"LLM_MODEL_PROFILE": "gemini_helium"},
             model_profile="deepseek",
         )
         self.assertEqual(cfg_explicit_ds.model_profile, "deepseek")
@@ -498,7 +498,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         cfg_mock = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"LLM_PROVIDER": "mock"},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         self.assertEqual(cfg_mock.provider, "mock")
         self.assertTrue(all(m["provider"] == "mock" for m in cfg_mock.available_models))
@@ -508,17 +508,17 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
             "LLM_BASE_URL": "http://127.0.0.1:19111/v1",
             "LLM_MODEL": "deepseek-custom",
             "LLM_GEMINI_BASE_URL": "http://127.0.0.1:19222/v1beta/openai",
-            "LLM_GEMINI_MODEL": "gemini-4-hydrogen",
-            "LLM_GEMINI_REASONING_EFFORT": "minimal",
+            "LLM_GEMINI_MODEL": "gemini-helium",
+            "LLM_GEMINI_REASONING_EFFORT": "none",
         }
         cfg_g = llm_client.load_runtime_config(
-            env_file=self.env_file, environ=env_both, model_profile="gemini_hydrogen"
+            env_file=self.env_file, environ=env_both, model_profile="gemini_helium"
         )
         self.assertEqual(cfg_g.base_url, "http://127.0.0.1:19222/v1beta/openai")
         self.assertEqual(cfg_g.endpoint, "http://127.0.0.1:19222/v1beta/openai/chat/completions")
-        self.assertEqual(cfg_g.model, "gemini-4-hydrogen")
-        # Gemini 4 clamps "minimal" -> "low"
-        self.assertEqual(cfg_g.reasoning_effort, "low")
+        self.assertEqual(cfg_g.model, "gemini-helium")
+        # Gemini Helium clamps "none" -> "minimal"
+        self.assertEqual(cfg_g.reasoning_effort, "minimal")
 
         cfg_d = llm_client.load_runtime_config(
             env_file=self.env_file, environ=env_both, model_profile="deepseek"
@@ -527,21 +527,21 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         self.assertEqual(cfg_d.model, "deepseek-custom")
         self.assertIsNone(cfg_d.reasoning_effort)
 
-        # Invalid/none reasoning_effort on Gemini 4 falls back safely to "low"
+        # Invalid/none reasoning_effort on Gemini Helium falls back safely to "minimal"
         for bad_effort in ("none", "invalid_tier"):
             cfg_bad = llm_client.load_runtime_config(
                 env_file=self.env_file,
                 environ={"LLM_GEMINI_REASONING_EFFORT": bad_effort},
-                model_profile="gemini_hydrogen",
+                model_profile="gemini_helium",
             )
-            self.assertEqual(cfg_bad.reasoning_effort, "low")
+            self.assertEqual(cfg_bad.reasoning_effort, "minimal")
 
-        # Valid Gemini 4 tiers ("medium", "high", "xhigh") accepted
-        for valid_effort in ("low", "medium", "high", "xhigh"):
+        # Valid Gemini Helium tiers ("minimal", "low", "medium", "high", "xhigh") accepted
+        for valid_effort in ("minimal", "low", "medium", "high", "xhigh"):
             cfg_ok = llm_client.load_runtime_config(
                 env_file=self.env_file,
                 environ={"LLM_GEMINI_REASONING_EFFORT": valid_effort},
-                model_profile="gemini_hydrogen",
+                model_profile="gemini_helium",
             )
             self.assertEqual(cfg_ok.reasoning_effort, valid_effort)
 
@@ -553,7 +553,7 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
                 "LLM_MAX_TOKENS": "3072",
                 "LLM_TEMPERATURE": "0.6",
             },
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         self.assertEqual(cfg_ov.rag_inject_mode, "merge_system")
         self.assertEqual(cfg_ov.max_tokens, 3072)
@@ -586,8 +586,8 @@ class TestGeminiConfigAndKeyIsolation(unittest.TestCase):
         self.assertAlmostEqual(cfg.temperature, 0.45)
         self.assertEqual(cfg.max_tokens, 1024)
         self.assertEqual(cfg.rag_inject_mode, "merge_system")
-        # Built-in gemini_hydrogen profile remains available
-        self.assertIn("gemini_hydrogen", [m["id"] for m in cfg.available_models])
+        # Built-in gemini_helium profile remains available
+        self.assertIn("gemini_helium", [m["id"] for m in cfg.available_models])
 
     def test_secret_redaction_and_worker_stripped_env_keys(self) -> None:
         raw = (
@@ -653,15 +653,15 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
         cfg_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"GEMINI_API_KEY": FAKE_GEMINI_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         msgs = [
             {"role": "system", "content": "persona json"},
             {"role": "user", "content": "hello"},
         ]
         payload = self.client._build_openai_request_payload(msgs, cfg_gem, stream=False)
-        self.assertEqual(payload["model"], "gemini-4-hydrogen")
-        self.assertEqual(payload["reasoning_effort"], "low")
+        self.assertEqual(payload["model"], "gemini-helium")
+        self.assertEqual(payload["reasoning_effort"], "minimal")
         self.assertEqual(payload["max_tokens"], 4096)
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertNotIn("temperature", payload)
@@ -671,12 +671,12 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
         stream_payload = self.client._build_openai_request_payload(msgs, cfg_gem, stream=True)
         self.assertIs(stream_payload["stream"], True)
         self.assertNotIn("temperature", stream_payload)
-        self.assertEqual(stream_payload["reasoning_effort"], "low")
+        self.assertEqual(stream_payload["reasoning_effort"], "minimal")
 
-        # Direct LLMRuntimeConfig with None/empty/minimal/none/invalid on gemini-4-* (with or without models/ prefix)
-        # MUST always clamp/fallback to "low" and never omit reasoning_effort (which defaults to expensive "high")
-        for model_name in ("gemini-4-hydrogen", "models/gemini-4-hydrogen"):
-            for bad_effort in (None, "", "minimal", "none", "invalid_tier"):
+        # Direct LLMRuntimeConfig with None/empty/none/invalid on gemini-helium (with or without models/ prefix)
+        # MUST always clamp/fallback to "minimal" and never omit reasoning_effort (which defaults to expensive "high")
+        for model_name in ("gemini-helium", "models/gemini-helium"):
+            for bad_effort in (None, "", "none", "invalid_tier"):
                 cfg_bad = llm_client.LLMRuntimeConfig(
                     **{
                         **cfg_gem.__dict__,
@@ -689,18 +689,18 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
                 )
                 self.assertEqual(
                     payload_bad["reasoning_effort"],
-                    "low",
-                    f"Expected 'low' for model={model_name!r}, reasoning_effort={bad_effort!r}",
+                    "minimal",
+                    f"Expected 'minimal' for model={model_name!r}, reasoning_effort={bad_effort!r}",
                 )
 
-        # Custom llm_config.json with reasoning_effort=null for a gemini-4* profile also resolves to "low"
-        custom_gem_cfg_path = os.path.join(self._td.name, "custom_gem4_null.json")
+        # Custom llm_config.json with reasoning_effort=null for gemini_helium also resolves to "minimal"
+        custom_gem_cfg_path = os.path.join(self._td.name, "custom_helium_null.json")
         pathlib.Path(custom_gem_cfg_path).write_text(
             json.dumps(
                 {
                     "model_profiles": {
-                        "gemini_hydrogen": {
-                            "model": "models/gemini-4-hydrogen",
+                        "gemini_helium": {
+                            "model": "models/gemini-helium",
                             "reasoning_effort": None,
                         }
                     }
@@ -712,9 +712,9 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
             config_path=custom_gem_cfg_path,
             env_file=self.env_file,
             environ={"GEMINI_API_KEY": FAKE_GEMINI_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
-        self.assertEqual(cfg_null_gem.reasoning_effort, "low")
+        self.assertEqual(cfg_null_gem.reasoning_effort, "minimal")
 
         # DeepSeek V4.1 Flash payload keeps temperature and explicitly sends reasoning_effort="none"
         cfg_ds = llm_client.load_runtime_config(
@@ -755,18 +755,18 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
         self.assertEqual(legacy_payload["model"], "deepseek-chat")
         self.assertNotIn("reasoning_effort", legacy_payload)
 
-        # Gemini 4 still clamps "none" to "low"
+        # Gemini Helium clamps "none" to "minimal"
         cfg_gem_none = llm_client.LLMRuntimeConfig(
-            **{**cfg_gem.__dict__, "model": "gemini-4-hydrogen", "reasoning_effort": "none"}
+            **{**cfg_gem.__dict__, "model": "gemini-helium", "reasoning_effort": "none"}
         )
         gem_none_payload = self.client._build_openai_request_payload(msgs, cfg_gem_none, stream=False)
-        self.assertEqual(gem_none_payload["reasoning_effort"], "low")
+        self.assertEqual(gem_none_payload["reasoning_effort"], "minimal")
 
     def test_user_prefix_layout_preserves_immutable_prefix(self) -> None:
         cfg_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"GEMINI_API_KEY": FAKE_GEMINI_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         history = [
             {"role": "user", "content": "第一轮问题"},
@@ -838,7 +838,7 @@ class TestGeminiPayloadAndUserPrefix(unittest.TestCase):
         )
 
         cfg_gem = llm_client.load_runtime_config(
-            env_file=self.env_file, environ={}, model_profile="gemini_hydrogen"
+            env_file=self.env_file, environ={}, model_profile="gemini_helium"
         )
         with self.assertRaises(llm_client.LLMClientError) as ctx_gem:
             self.client._validate_openai_preflight(cfg_gem)
@@ -893,19 +893,19 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
         cfg_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"GEMINI_API_KEY": FAKE_GEMINI_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         res = client.chat("试试看", config=cfg_gem, dynamic_context="[记忆] 测试上下文")
         self.assertTrue(res.ok)
         self.assertFalse(res.fallback)
         self.assertTrue(res.retried)
-        self.assertEqual(res.model, "gemini-4-hydrogen")
-        self.assertEqual(res.model_profile, "gemini_hydrogen")
-        self.assertEqual(res.reasoning_effort, "low")
+        self.assertEqual(res.model, "gemini-helium")
+        self.assertEqual(res.model_profile, "gemini_helium")
+        self.assertEqual(res.reasoning_effort, "minimal")
 
         resp_dict = res.to_response_dict(turn_count=1)
-        self.assertEqual(resp_dict["model_profile"], "gemini_hydrogen")
-        self.assertEqual(resp_dict["reasoning_effort"], "low")
+        self.assertEqual(resp_dict["model_profile"], "gemini_helium")
+        self.assertEqual(resp_dict["reasoning_effort"], "minimal")
 
         self.assertEqual(len(pool.sync_calls), 2)
         for call in pool.sync_calls:
@@ -915,8 +915,8 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
             )
             self.assertEqual(call["headers"].get("Authorization"), f"Bearer {FAKE_GEMINI_KEY}")
             payload = call["payload"]
-            self.assertEqual(payload["model"], "gemini-4-hydrogen")
-            self.assertEqual(payload["reasoning_effort"], "low")
+            self.assertEqual(payload["model"], "gemini-helium")
+            self.assertEqual(payload["reasoning_effort"], "minimal")
             self.assertEqual(payload["max_tokens"], 4096)
             self.assertEqual(payload["response_format"], {"type": "json_object"})
             self.assertNotIn("temperature", payload)
@@ -930,7 +930,7 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
         cfg_gem = llm_client.load_runtime_config(
             env_file=self.env_file,
             environ={"GEMINI_API_KEY": FAKE_GEMINI_KEY},
-            model_profile="gemini_hydrogen",
+            model_profile="gemini_helium",
         )
         events = list(
             client.chat_stream("打个招呼", config=cfg_gem, dynamic_context="[记忆] 好友")
@@ -939,9 +939,9 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
         done_evs = [e for e in events if e["type"] == "done"]
         self.assertEqual(len(seg_evs), 1)
         self.assertEqual(len(done_evs), 1)
-        self.assertEqual(done_evs[0]["model"], "gemini-4-hydrogen")
-        self.assertEqual(done_evs[0]["model_profile"], "gemini_hydrogen")
-        self.assertEqual(done_evs[0]["reasoning_effort"], "low")
+        self.assertEqual(done_evs[0]["model"], "gemini-helium")
+        self.assertEqual(done_evs[0]["model_profile"], "gemini_helium")
+        self.assertEqual(done_evs[0]["reasoning_effort"], "minimal")
 
         self.assertEqual(len(pool.stream_calls), 1)
         sent = pool.stream_calls[0]
@@ -951,7 +951,7 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
         )
         self.assertEqual(sent["headers"].get("Authorization"), f"Bearer {FAKE_GEMINI_KEY}")
         self.assertIs(sent["payload"]["stream"], True)
-        self.assertEqual(sent["payload"]["reasoning_effort"], "low")
+        self.assertEqual(sent["payload"]["reasoning_effort"], "minimal")
         self.assertNotIn("temperature", sent["payload"])
 
         # Upstream HTTP 401 echoing AIza key must be redacted
@@ -972,7 +972,7 @@ class TestGeminiClientChatAndStreamWithFakePool(unittest.TestCase):
 
     def test_mock_provider_for_both_profiles(self) -> None:
         client = llm_client.StatelessLLMClient()
-        for profile, expected_effort in (("deepseek", "none"), ("gemini_hydrogen", "low")):
+        for profile, expected_effort in (("deepseek", "none"), ("gemini_helium", "minimal")):
             cfg = llm_client.load_runtime_config(
                 env_file=self.env_file,
                 environ={"LLM_PROVIDER": "mock"},
@@ -1012,6 +1012,7 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
             "LLM_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
+            "OPENAI_API_KEY",
             "LLM_MODEL_PROFILE",
             "LLM_BASE_URL",
             "LLM_MODEL",
@@ -1039,8 +1040,9 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(cfg["model_profile"], "deepseek")
         self.assertEqual(cfg["model"], "deepseek-flash")
         self.assertEqual(cfg["reasoning_effort"], "none")
-        self.assertEqual(len(cfg["available_models"]), 3)
-        self.assertTrue(all(m["api_key_configured"] for m in cfg["available_models"]))
+        self.assertEqual(len(cfg["available_models"]), 6)
+        self.assertEqual({m["id"] for m in cfg["available_models"] if m["api_key_configured"]},
+                         {"deepseek", "gemini_flash", "gemini_helium"})
         self.assertNotIn(FAKE_DS_KEY, raw.decode("utf-8"))
         self.assertNotIn(FAKE_GEMINI_KEY, raw.decode("utf-8"))
 
@@ -1050,19 +1052,19 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(st_f, 200)
         cfg_f = json.loads(raw_f.decode("utf-8"))
         self.assertEqual(cfg_f["model_profile"], "gemini_flash")
-        self.assertEqual(cfg_f["model"], "gemini-3.6-flash")
-        self.assertEqual(cfg_f["reasoning_effort"], "minimal")
+        self.assertEqual(cfg_f["model"], "gemini-3.8-flash")
+        self.assertEqual(cfg_f["reasoning_effort"], "low")
         self.assertEqual(cfg_f["rag_inject_mode"], "user_prefix")
         self.assertEqual(cfg_f["max_tokens"], 4096)
 
         st_g, _, raw_g = _invoke_studio_handler(
-            srv, "GET", "/api/llm/config?model_profile=gemini_hydrogen"
+            srv, "GET", "/api/llm/config?model_profile=gemini_helium"
         )
         self.assertEqual(st_g, 200)
         cfg_g = json.loads(raw_g.decode("utf-8"))
-        self.assertEqual(cfg_g["model_profile"], "gemini_hydrogen")
-        self.assertEqual(cfg_g["model"], "gemini-4-hydrogen")
-        self.assertEqual(cfg_g["reasoning_effort"], "low")
+        self.assertEqual(cfg_g["model_profile"], "gemini_helium")
+        self.assertEqual(cfg_g["model"], "gemini-helium")
+        self.assertEqual(cfg_g["reasoning_effort"], "minimal")
         self.assertEqual(cfg_g["rag_inject_mode"], "user_prefix")
         self.assertEqual(cfg_g["max_tokens"], 4096)
 
@@ -1075,7 +1077,7 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(err_bad["error_code"], "INVALID_REQUEST")
 
         st_dup, _, raw_dup = _invoke_studio_handler(
-            srv, "GET", "/api/llm/config?model_profile=deepseek&model_profile=gemini_hydrogen"
+            srv, "GET", "/api/llm/config?model_profile=deepseek&model_profile=gemini_helium"
         )
         self.assertEqual(st_dup, 400)
         self.assertEqual(json.loads(raw_dup.decode("utf-8"))["error_code"], "INVALID_REQUEST")
@@ -1087,19 +1089,19 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         rag_block = "[原著参考] 不可写入历史记录的动态知识块"
         srv = _InProcessServer(client, store=store, rag_retriever=_StaticRagRetriever(rag_block))
 
-        # 1) POST /api/chat -> gemini_hydrogen
+        # 1) POST /api/chat -> gemini_helium
         st1, _, raw1 = _invoke_studio_handler(
             srv,
             "POST",
             "/api/chat",
-            json_body={"message": "你好惠惠！", "model_profile": "gemini_hydrogen"},
+            json_body={"message": "你好惠惠！", "model_profile": "gemini_helium"},
         )
         self.assertEqual(st1, 200)
         body1 = json.loads(raw1.decode("utf-8"))
         self.assertTrue(body1["ok"])
-        self.assertEqual(body1["model_profile"], "gemini_hydrogen")
-        self.assertEqual(body1["model"], "gemini-4-hydrogen")
-        self.assertEqual(body1["reasoning_effort"], "low")
+        self.assertEqual(body1["model_profile"], "gemini_helium")
+        self.assertEqual(body1["model"], "gemini-helium")
+        self.assertEqual(body1["reasoning_effort"], "minimal")
 
         self.assertEqual(len(pool.sync_calls), 1)
         gem_call = pool.sync_calls[0]
@@ -1109,7 +1111,7 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         )
         self.assertEqual(gem_call["headers"].get("Authorization"), f"Bearer {FAKE_GEMINI_KEY}")
         self.assertNotIn("temperature", gem_call["payload"])
-        self.assertEqual(gem_call["payload"]["reasoning_effort"], "low")
+        self.assertEqual(gem_call["payload"]["reasoning_effort"], "minimal")
         self.assertEqual(
             sum(1 for m in gem_call["payload"]["messages"] if m["role"] == "system"), 1
         )
@@ -1140,12 +1142,12 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertIn("temperature", ds_call["payload"])
         self.assertEqual(ds_call["payload"]["reasoning_effort"], "none")
 
-        # 3) POST /api/chat/stream -> gemini_hydrogen
+        # 3) POST /api/chat/stream -> gemini_helium
         st3, hdrs3, raw3 = _invoke_studio_handler(
             srv,
             "POST",
             "/api/chat/stream",
-            json_body={"message": "来一发爆裂魔法！", "model_profile": "gemini_hydrogen"},
+            json_body={"message": "来一发爆裂魔法！", "model_profile": "gemini_helium"},
         )
         self.assertEqual(st3, 200)
         self.assertIn("application/x-ndjson", hdrs3.get("content-type", ""))
@@ -1156,9 +1158,9 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         ]
         done_evs = [ev for ev in ndjson_lines if ev.get("type") == "done"]
         self.assertEqual(len(done_evs), 1)
-        self.assertEqual(done_evs[0]["model_profile"], "gemini_hydrogen")
-        self.assertEqual(done_evs[0]["model"], "gemini-4-hydrogen")
-        self.assertEqual(done_evs[0]["reasoning_effort"], "low")
+        self.assertEqual(done_evs[0]["model_profile"], "gemini_helium")
+        self.assertEqual(done_evs[0]["model"], "gemini-helium")
+        self.assertEqual(done_evs[0]["reasoning_effort"], "minimal")
         self.assertEqual(len(pool.stream_calls), 1)
         self.assertEqual(
             pool.stream_calls[0]["url"],
@@ -1199,7 +1201,7 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(srv.chat_epoch, 0)
 
         # Non-string model_profile -> 400 INVALID_REQUEST
-        for bad_val in (123, True, ["gemini_hydrogen"], {"id": "deepseek"}):
+        for bad_val in (123, True, ["gemini_helium"], {"id": "deepseek"}):
             st_ns, _, raw_ns = _invoke_studio_handler(
                 srv,
                 "POST",
@@ -1267,13 +1269,13 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
 
         class _BrokenTypeErrorClient(llm_client.StatelessLLMClient):
             def get_runtime_config(self, model_profile: str | None = None) -> llm_client.LLMRuntimeConfig:
-                if model_profile == "gemini_hydrogen":
+                if model_profile == "gemini_helium":
                     raise TypeError("internal bug: cannot add int and str")
                 return super().get_runtime_config(model_profile=model_profile)
 
         srv = _InProcessServer(_BrokenTypeErrorClient())
         st_cfg, _, raw_cfg = _invoke_studio_handler(
-            srv, "GET", "/api/llm/config?model_profile=gemini_hydrogen"
+            srv, "GET", "/api/llm/config?model_profile=gemini_helium"
         )
         self.assertEqual(st_cfg, 500)
         self.assertFalse(json.loads(raw_cfg.decode("utf-8"))["ok"])
@@ -1283,13 +1285,42 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
                 srv,
                 "POST",
                 "/api/chat",
-                json_body={"message": "hi", "model_profile": "gemini_hydrogen"},
+                json_body={"message": "hi", "model_profile": "gemini_helium"},
             )
 
     def test_gemini_flash_profile_routing_clamping_and_stream(self) -> None:
-        # Clamping checks: xhigh/None/invalid clamp to minimal on gemini-3.6-flash
-        for model_name in ("gemini-3.6-flash", "models/gemini-3.6-flash"):
-            for bad_effort in (None, "", "none", "xhigh", "invalid_tier"):
+        # Clamping checks: none/minimal/xhigh/None/invalid clamp to low on gemini-3.8-flash
+        for model_name in ("gemini-3.8-flash", "models/gemini-3.8-flash"):
+            for valid_effort in ("low", "medium", "high"):
+                cfg_valid = llm_client.LLMRuntimeConfig(
+                    provider="openai_compatible",
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                    endpoint="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    model=model_name,
+                    temperature=1.0,
+                    max_tokens=4096,
+                    timeout_s=30.0,
+                    max_history_turns=10,
+                    max_segments=6,
+                    ja_max_chars_hint=100,
+                    subtitle_fade_delay_ms=3500,
+                    tts_error_hold_ms=1800,
+                    api_key=FAKE_GEMINI_KEY,
+                    api_key_configured=True,
+                    persona_file="prompts/persona.txt",
+                    error_messages=dict(llm_client.DEFAULT_ERROR_MESSAGES),
+                    model_profile="gemini_flash",
+                    reasoning_effort=valid_effort,
+                    send_temperature=False,
+                    missing_api_key_hint="GEMINI_API_KEY",
+                )
+                payload_v = llm_client.StatelessLLMClient._build_openai_request_payload(
+                    [{"role": "user", "content": "hi"}], cfg_valid
+                )
+                self.assertEqual(payload_v["reasoning_effort"], valid_effort)
+                self.assertNotIn("temperature", payload_v)
+                self.assertEqual(payload_v["response_format"], {"type": "json_object"})
+            for bad_effort in (None, "", "none", "minimal", "xhigh", "invalid_tier"):
                 cfg_direct = llm_client.LLMRuntimeConfig(
                     provider="openai_compatible",
                     base_url="https://generativelanguage.googleapis.com/v1beta/openai",
@@ -1315,9 +1346,16 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
                 payload = llm_client.StatelessLLMClient._build_openai_request_payload(
                     [{"role": "user", "content": "hi"}], cfg_direct
                 )
-                self.assertEqual(payload["reasoning_effort"], "minimal")
+                self.assertEqual(payload["reasoning_effort"], "low")
                 self.assertNotIn("temperature", payload)
                 self.assertEqual(payload["response_format"], {"type": "json_object"})
+
+        # Legacy gemini-3.6-flash clamping stays intact when overridden manually
+        for bad_36 in (None, "", "none", "xhigh", "invalid_tier"):
+            self.assertEqual(
+                llm_client._normalize_reasoning_effort(bad_36, model="gemini-3.6-flash", fallback="minimal"),
+                "minimal",
+            )
 
         # End-to-end /api/chat & /api/chat/stream routing for gemini_flash
         pool = _FakeKeepAlivePool()
@@ -1333,11 +1371,11 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(st1, 200)
         d1 = json.loads(raw1.decode("utf-8"))
         self.assertTrue(d1["ok"])
-        self.assertEqual(d1["model"], "gemini-3.6-flash")
+        self.assertEqual(d1["model"], "gemini-3.8-flash")
         self.assertEqual(d1["model_profile"], "gemini_flash")
-        self.assertEqual(d1["reasoning_effort"], "minimal")
-        self.assertEqual(pool.sync_calls[0]["payload"]["model"], "gemini-3.6-flash")
-        self.assertEqual(pool.sync_calls[0]["payload"]["reasoning_effort"], "minimal")
+        self.assertEqual(d1["reasoning_effort"], "low")
+        self.assertEqual(pool.sync_calls[0]["payload"]["model"], "gemini-3.8-flash")
+        self.assertEqual(pool.sync_calls[0]["payload"]["reasoning_effort"], "low")
         self.assertNotIn("temperature", pool.sync_calls[0]["payload"])
         self.assertEqual(
             pool.sync_calls[0]["headers"]["Authorization"],
@@ -1353,9 +1391,179 @@ class TestStudioHandlerMultiModelRoutes(unittest.TestCase):
         self.assertEqual(st2, 200)
         evs = [json.loads(ln) for ln in raw2.decode("utf-8").splitlines() if ln.strip()]
         done = [e for e in evs if e.get("type") == "done"][-1]
-        self.assertEqual(done["model"], "gemini-3.6-flash")
+        self.assertEqual(done["model"], "gemini-3.8-flash")
         self.assertEqual(done["model_profile"], "gemini_flash")
+        self.assertEqual(done["reasoning_effort"], "low")
+        self.assertEqual(pool.stream_calls[0]["payload"]["reasoning_effort"], "low")
+
+        # Anti-fufun runtime sanitizer checks
+        seg_a, err_a = llm_client.validate_and_normalize_segment(
+            {
+                "ja": "ふふん、総費用がゼロ表示ではありませんか！",
+                "zh": "哼哼，总费用居然显示是零！",
+                "emotion": "proud",
+                "lang": "ja",
+            }
+        )
+        self.assertEqual(err_a, "")
+        assert seg_a is not None
+        self.assertEqual(seg_a["ja"], "総費用がゼロ表示ではありませんか！")
+        self.assertEqual(seg_a["zh"], "总费用居然显示是零！")
+
+        for raw_ja_tic in (
+            "ふっふーん、当然ですよ！",
+            "ふふっ、お任せください！",
+            "フフン、朝飯前です！",
+            "ふ、ふふん、見ていてください！",
+            "……ふふ、なかなかですね。",
+        ):
+            seg_t, err_t = llm_client.validate_and_normalize_segment(
+                {"ja": raw_ja_tic, "zh": "哼哼，交给我吧！", "emotion": "proud", "lang": "ja"}
+            )
+            self.assertEqual(err_t, "")
+            assert seg_t is not None
+            self.assertNotIn("ふふん", seg_t["ja"])
+            self.assertNotIn("フフン", seg_t["ja"])
+            self.assertFalse(seg_t["ja"].startswith("ふふ"))
+            self.assertEqual(seg_t["zh"], "交给我吧！")
+
+        seg_only, err_only = llm_client.validate_and_normalize_segment(
+            {"ja": "ふふん！", "zh": "看好了！", "emotion": "proud", "lang": "ja"}
+        )
+        self.assertEqual(err_only, "")
+        assert seg_only is not None
+        self.assertEqual(seg_only["ja"], "ほう！")
+
+        seg_safe, err_safe = llm_client.validate_and_normalize_segment(
+            {"ja": "ふふくですが仕方ありません。", "zh": "虽然不服但也没办法。", "emotion": "angry", "lang": "ja"}
+        )
+        self.assertEqual(err_safe, "")
+        assert seg_safe is not None
+        self.assertEqual(seg_safe["ja"], "ふふくですが仕方ありません。")
+
+    def test_gemini_helium_profile_routing_effort_clamping_and_stream(self) -> None:
+        # Gemini Helium supports minimal/low/medium/high/xhigh and clamps none/empty/invalid to minimal
+        for model_name in ("gemini-helium", "models/gemini-helium"):
+            for valid_effort in ("minimal", "low", "medium", "high", "xhigh"):
+                cfg_valid = llm_client.LLMRuntimeConfig(
+                    provider="openai_compatible",
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                    endpoint="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    model=model_name,
+                    temperature=1.0,
+                    max_tokens=4096,
+                    timeout_s=30.0,
+                    max_history_turns=10,
+                    max_segments=6,
+                    ja_max_chars_hint=100,
+                    subtitle_fade_delay_ms=3500,
+                    tts_error_hold_ms=1800,
+                    api_key=FAKE_GEMINI_KEY,
+                    api_key_configured=True,
+                    persona_file="prompts/persona.txt",
+                    error_messages=dict(llm_client.DEFAULT_ERROR_MESSAGES),
+                    model_profile="gemini_helium",
+                    reasoning_effort=valid_effort,
+                    send_temperature=False,
+                    missing_api_key_hint="GEMINI_API_KEY",
+                )
+                payload = llm_client.StatelessLLMClient._build_openai_request_payload(
+                    [{"role": "user", "content": "hi"}], cfg_valid
+                )
+                self.assertEqual(payload["reasoning_effort"], valid_effort)
+                self.assertNotIn("temperature", payload)
+                self.assertEqual(payload["response_format"], {"type": "json_object"})
+
+            for clamped_effort in (None, "", "none", "invalid_tier"):
+                cfg_clamped = llm_client.LLMRuntimeConfig(
+                    provider="openai_compatible",
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                    endpoint="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    model=model_name,
+                    temperature=1.0,
+                    max_tokens=4096,
+                    timeout_s=30.0,
+                    max_history_turns=10,
+                    max_segments=6,
+                    ja_max_chars_hint=100,
+                    subtitle_fade_delay_ms=3500,
+                    tts_error_hold_ms=1800,
+                    api_key=FAKE_GEMINI_KEY,
+                    api_key_configured=True,
+                    persona_file="prompts/persona.txt",
+                    error_messages=dict(llm_client.DEFAULT_ERROR_MESSAGES),
+                    model_profile="gemini_helium",
+                    reasoning_effort=clamped_effort,
+                    send_temperature=False,
+                    missing_api_key_hint="GEMINI_API_KEY",
+                )
+                payload = llm_client.StatelessLLMClient._build_openai_request_payload(
+                    [{"role": "user", "content": "hi"}], cfg_clamped
+                )
+                self.assertEqual(payload["reasoning_effort"], "minimal")
+
+        # Env overrides: LLM_GEMINI_HELIUM_MODEL & LLM_GEMINI_HELIUM_REASONING_EFFORT
+        cfg_env = llm_client.load_runtime_config(
+            env_file=self.env_file,
+            environ={
+                "GEMINI_API_KEY": FAKE_GEMINI_KEY,
+                "LLM_GEMINI_HELIUM_MODEL": "gemini-helium",
+                "LLM_GEMINI_HELIUM_REASONING_EFFORT": "low",
+            },
+            model_profile="gemini_helium",
+        )
+        self.assertEqual(cfg_env.model, "gemini-helium")
+        self.assertEqual(cfg_env.reasoning_effort, "low")
+
+        # End-to-end /api/llm/config, /api/chat & /api/chat/stream routing for gemini_helium
+        pool = _FakeKeepAlivePool()
+        client = llm_client.StatelessLLMClient(pool=pool)  # type: ignore[arg-type]
+        srv = _InProcessServer(client)
+
+        st_cfg, _, raw_cfg = _invoke_studio_handler(
+            srv, "GET", "/api/llm/config?model_profile=gemini_helium"
+        )
+        self.assertEqual(st_cfg, 200)
+        cfg_h = json.loads(raw_cfg.decode("utf-8"))
+        self.assertEqual(cfg_h["model_profile"], "gemini_helium")
+        self.assertEqual(cfg_h["model"], "gemini-helium")
+        self.assertEqual(cfg_h["reasoning_effort"], "minimal")
+        self.assertEqual(cfg_h["rag_inject_mode"], "user_prefix")
+        self.assertEqual(cfg_h["max_tokens"], 4096)
+
+        st1, _, raw1 = _invoke_studio_handler(
+            srv,
+            "POST",
+            "/api/chat",
+            json_body={"message": "你好惠惠！", "model_profile": "gemini_helium"},
+        )
+        self.assertEqual(st1, 200)
+        d1 = json.loads(raw1.decode("utf-8"))
+        self.assertTrue(d1["ok"])
+        self.assertEqual(d1["model"], "gemini-helium")
+        self.assertEqual(d1["model_profile"], "gemini_helium")
+        self.assertEqual(d1["reasoning_effort"], "minimal")
+        self.assertEqual(pool.sync_calls[0]["payload"]["model"], "gemini-helium")
+        self.assertEqual(pool.sync_calls[0]["payload"]["reasoning_effort"], "minimal")
+        self.assertNotIn("temperature", pool.sync_calls[0]["payload"])
+        self.assertEqual(
+            pool.sync_calls[0]["headers"]["Authorization"],
+            f"Bearer {FAKE_GEMINI_KEY}",
+        )
+
+        st2, _, raw2 = _invoke_studio_handler(
+            srv,
+            "POST",
+            "/api/chat/stream",
+            json_body={"message": "再来一句！", "model_profile": "gemini_helium"},
+        )
+        self.assertEqual(st2, 200)
+        evs = [json.loads(ln) for ln in raw2.decode("utf-8").splitlines() if ln.strip()]
+        done = [e for e in evs if e.get("type") == "done"][-1]
+        self.assertEqual(done["model"], "gemini-helium")
+        self.assertEqual(done["model_profile"], "gemini_helium")
         self.assertEqual(done["reasoning_effort"], "minimal")
+        self.assertEqual(pool.stream_calls[0]["payload"]["model"], "gemini-helium")
         self.assertEqual(pool.stream_calls[0]["payload"]["reasoning_effort"], "minimal")
 
 

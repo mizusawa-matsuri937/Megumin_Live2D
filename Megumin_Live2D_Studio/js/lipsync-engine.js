@@ -18,6 +18,13 @@
  */
 
 import {
+  EQ_BYPASS_EPS_DB,
+  EQ_HIGH_SHELF_HZ,
+  EQ_LOW_SHELF_HZ,
+  EQ_MAX_GAIN_DB,
+  EQ_MID_PEAK_HZ,
+  EQ_MID_PEAK_Q,
+  EQ_MIN_GAIN_DB,
   PRE_SHAPER_SCALE_GAIN,
   SOFT_KNEE_CURVE_SAMPLES,
   SOFT_KNEE_SHAPER_HEADROOM,
@@ -167,6 +174,9 @@ export class MeguminLipSyncEngine {
     this._silentSink = null;
     this.emotionGainNode = null;
     this.masterVolumeGainNode = null;
+    this.eqLowShelfNode = null;
+    this.eqMidPeakNode = null;
+    this.eqHighShelfNode = null;
     this.preShaperScaleNode = null;
     this.softKneeWaveShaperNode = null;
 
@@ -182,6 +192,7 @@ export class MeguminLipSyncEngine {
     this._outputGain = 1.0;
     this._emotionOffsetDb = 0.0;
     this._masterVolume = 1.0;
+    this._eqProfile = { lowShelfDb: 0, midPeakDb: 0, highShelfDb: 0, bypassed: true };
     this._gain = 1.15;
     this._vowelIntensity = 1.0;
     this._rapidMode = false;
@@ -232,6 +243,9 @@ export class MeguminLipSyncEngine {
       this.preAnalysisGainNode,
       this.softKneeWaveShaperNode,
       this.preShaperScaleNode,
+      this.eqHighShelfNode,
+      this.eqMidPeakNode,
+      this.eqLowShelfNode,
       this.masterVolumeGainNode,
       this.emotionGainNode,
       this.voiceSourceBus,
@@ -254,6 +268,9 @@ export class MeguminLipSyncEngine {
     this._silentSink = null;
     this.emotionGainNode = null;
     this.masterVolumeGainNode = null;
+    this.eqLowShelfNode = null;
+    this.eqMidPeakNode = null;
+    this.eqHighShelfNode = null;
     this.preShaperScaleNode = null;
     this.softKneeWaveShaperNode = null;
     this.wlipsyncReady = false;
@@ -319,10 +336,10 @@ export class MeguminLipSyncEngine {
   }
 
   /**
-   * Update Branch B hardware speaker gain stages (`emotionGainNode` + `masterVolumeGainNode`)
-   * without affecting Branch A pre-gain lip-sync amplitude.
+   * Update Branch B hardware speaker gain & 3-band RBJ EQ stages without affecting
+   * Branch A pre-gain lip-sync amplitude or spectral balance.
    */
-  setSpeakerDynamics({ emotionOffsetDb, masterVolume, immediate = false } = {}) {
+  setSpeakerDynamics({ emotionOffsetDb, masterVolume, eqProfile, immediate = false } = {}) {
     if (emotionOffsetDb !== undefined && emotionOffsetDb !== null && Number.isFinite(Number(emotionOffsetDb))) {
       this._emotionOffsetDb = clamp(Number(emotionOffsetDb), -18.0, 18.0);
       if (this.emotionGainNode) {
@@ -342,6 +359,28 @@ export class MeguminLipSyncEngine {
           );
         }
       }
+    }
+    if (eqProfile && typeof eqProfile === 'object') {
+      const lowDb = eqProfile.bypassed
+        ? 0
+        : clamp(finiteOr(Number(eqProfile.lowShelfDb), 0), EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+      const midDb = eqProfile.bypassed
+        ? 0
+        : clamp(finiteOr(Number(eqProfile.midPeakDb), 0), EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+      const highDb = eqProfile.bypassed
+        ? 0
+        : clamp(finiteOr(Number(eqProfile.highShelfDb), 0), EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
+      const isBypassed =
+        Math.abs(lowDb) < EQ_BYPASS_EPS_DB &&
+        Math.abs(midDb) < EQ_BYPASS_EPS_DB &&
+        Math.abs(highDb) < EQ_BYPASS_EPS_DB;
+      this._eqProfile = isBypassed
+        ? { lowShelfDb: 0, midPeakDb: 0, highShelfDb: 0, bypassed: true }
+        : { lowShelfDb: lowDb, midPeakDb: midDb, highShelfDb: highDb, bypassed: false };
+      const tc = immediate ? 0 : 0.012;
+      if (this.eqLowShelfNode) this._applyGainParam(this.eqLowShelfNode, this._eqProfile.lowShelfDb, tc);
+      if (this.eqMidPeakNode) this._applyGainParam(this.eqMidPeakNode, this._eqProfile.midPeakDb, tc);
+      if (this.eqHighShelfNode) this._applyGainParam(this.eqHighShelfNode, this._eqProfile.highShelfDb, tc);
     }
   }
 
@@ -371,6 +410,7 @@ export class MeguminLipSyncEngine {
     return {
       initialized: Boolean(this.voiceSourceBus),
       hasWaveShaper: Boolean(this.softKneeWaveShaperNode),
+      hasEmotionEq: Boolean(this.eqLowShelfNode && this.eqMidPeakNode && this.eqHighShelfNode),
       voiceSourceBus: this.voiceSourceBus,
       preAnalysisGainNode: this.preAnalysisGainNode,
       netSyncDelayNode: this.netSyncDelayNode,
@@ -380,10 +420,14 @@ export class MeguminLipSyncEngine {
       zeroDelayAnalysisNode: this._zeroDelayAnalysisNode,
       emotionGainNode: this.emotionGainNode,
       masterVolumeGainNode: this.masterVolumeGainNode,
+      eqLowShelfNode: this.eqLowShelfNode,
+      eqMidPeakNode: this.eqMidPeakNode,
+      eqHighShelfNode: this.eqHighShelfNode,
       preShaperScaleNode: this.preShaperScaleNode,
       softKneeWaveShaperNode: this.softKneeWaveShaperNode,
       emotionOffsetDb: this._emotionOffsetDb,
       masterVolume: this._masterVolume,
+      eqProfile: { ...this._eqProfile },
       blockSizeLocked: WLIPSYNC_FIXED_BLOCK_SIZE,
       pipelineGroupDelaySec: LIPSYNC_PIPELINE_GROUP_DELAY_SEC,
     };
@@ -457,13 +501,41 @@ export class MeguminLipSyncEngine {
       this._silentSink.connect(audioContext.destination);
     }
 
-    // Branch B: speaker loudness + hardware soft-knee limiter
+    // Branch B: speaker loudness + 3-band RBJ emotion EQ (before limiter) + hardware soft-knee limiter
     this.emotionGainNode = audioContext.createGain();
     this.emotionGainNode.gain.value = Math.pow(10, this._emotionOffsetDb / 20);
     this.masterVolumeGainNode = audioContext.createGain();
     this.masterVolumeGainNode.gain.value = this._masterVolume * this._outputGain;
     this.voiceSourceBus.connect(this.emotionGainNode);
     this.emotionGainNode.connect(this.masterVolumeGainNode);
+
+    let branchBTail = this.masterVolumeGainNode;
+    if (typeof audioContext.createBiquadFilter === 'function') {
+      this.eqLowShelfNode = audioContext.createBiquadFilter();
+      this.eqLowShelfNode.type = 'lowshelf';
+      this.eqLowShelfNode.frequency.value = EQ_LOW_SHELF_HZ;
+      this.eqLowShelfNode.gain.value = this._eqProfile.lowShelfDb;
+
+      this.eqMidPeakNode = audioContext.createBiquadFilter();
+      this.eqMidPeakNode.type = 'peaking';
+      this.eqMidPeakNode.frequency.value = EQ_MID_PEAK_HZ;
+      this.eqMidPeakNode.Q.value = EQ_MID_PEAK_Q;
+      this.eqMidPeakNode.gain.value = this._eqProfile.midPeakDb;
+
+      this.eqHighShelfNode = audioContext.createBiquadFilter();
+      this.eqHighShelfNode.type = 'highshelf';
+      this.eqHighShelfNode.frequency.value = EQ_HIGH_SHELF_HZ;
+      this.eqHighShelfNode.gain.value = this._eqProfile.highShelfDb;
+
+      this.masterVolumeGainNode.connect(this.eqLowShelfNode);
+      this.eqLowShelfNode.connect(this.eqMidPeakNode);
+      this.eqMidPeakNode.connect(this.eqHighShelfNode);
+      branchBTail = this.eqHighShelfNode;
+    } else {
+      this.eqLowShelfNode = null;
+      this.eqMidPeakNode = null;
+      this.eqHighShelfNode = null;
+    }
 
     if (typeof audioContext.createWaveShaper === 'function') {
       this.preShaperScaleNode = audioContext.createGain();
@@ -474,13 +546,13 @@ export class MeguminLipSyncEngine {
         SOFT_KNEE_SHAPER_HEADROOM,
       );
       this.softKneeWaveShaperNode.oversample = '2x';
-      this.masterVolumeGainNode.connect(this.preShaperScaleNode);
+      branchBTail.connect(this.preShaperScaleNode);
       this.preShaperScaleNode.connect(this.softKneeWaveShaperNode);
       this.softKneeWaveShaperNode.connect(audioContext.destination);
     } else {
       this.preShaperScaleNode = null;
       this.softKneeWaveShaperNode = null;
-      this.masterVolumeGainNode.connect(audioContext.destination);
+      branchBTail.connect(audioContext.destination);
     }
 
     this._timeData = new Float32Array(this.analyser.fftSize);

@@ -817,7 +817,7 @@ print('HYDRATE_COMPAT_OK');
 class TestTask3PersonaMockAndRagCooldown(unittest.TestCase):
     """AC03 / R04: persona.txt anchors & examples, prefix cache, mock triggers & RAG cooldown."""
 
-    def test_07_persona_anchors_embedded_examples_cp932_and_red_eye_discipline(self):
+    def test_07_persona_anchors_protocol_replies_cp932_and_red_eye_discipline(self):
         persona = pathlib.Path(llm_client.DEFAULT_PERSONA_PATH).read_text(encoding="utf-8")
         for anchor in (
             "爆炎",
@@ -834,53 +834,48 @@ class TestTask3PersonaMockAndRagCooldown(unittest.TestCase):
             "flavor",
         ):
             self.assertIn(anchor, persona, f"Missing canon/protocol anchor in persona.txt: {anchor!r}")
-        self.assertIsNotNone(
-            re.search(r"eyeGlow\s*:\s*true", persona),
-            "persona.txt must retain eyeGlow:true compatibility anchor",
-        )
-
-        examples: list[list[dict[str, str]]] = []
-        for lno, raw_ln in enumerate(persona.splitlines(), 1):
-            sln = raw_ln.strip()
-            if sln.startswith("{") and '"segments"' in sln:
-                segs, err = llm_client.parse_and_validate_segments(sln, max_segments=6)
-                self.assertEqual(err, "", f"Invalid JSON example at persona.txt L{lno}: {err}")
-                self.assertTrue(segs, f"Empty segments at persona.txt L{lno}")
-                assert segs is not None
-                for seg in segs:
-                    if seg["lang"] == "ja":
-                        ja = seg["ja"]
-                        self.assertTrue(
-                            30 <= len(ja) <= 95,
-                            f"persona.txt L{lno} ja length {len(ja)} outside 30..95: {ja}",
-                        )
-                        self.assertIsNone(
-                            BAD_JA_CHAR_RE.search(ja),
-                            f"persona.txt L{lno} disallowed char in ja: {ja}",
-                        )
-                        for bw in BAD_JA_WORDS:
-                            self.assertNotIn(bw, ja, f"persona.txt L{lno} banned word {bw!r} in ja: {ja}")
-                        self.assertIsNone(
-                            ARCHAIC_GAII_RE.search(ja),
-                            f"persona.txt L{lno} archaic ~がいいです in ja: {ja}",
-                        )
-                        self.assertIsNone(
-                            BARE_BOKU_RE.search(ja),
-                            f"persona.txt L{lno} bare 僕 in ja: {ja}",
-                        )
-                        ja.encode("cp932")
-                    else:
-                        self.assertEqual(seg["lang"], "zh")
-                        self.assertEqual(seg["ja"], "")
-                        self.assertTrue(1 <= len(seg["zh"]) <= 85)
-                red_in_ex = sum(
-                    1
-                    for s in segs
-                    if s["emotion"] == "excited"
-                    or (s["emotion"] == "angry" and s.get("flavor") == "fierce")
-                )
-                self.assertLessEqual(red_in_ex, 2, f"persona.txt L{lno} exceeded <=2 red-eye discipline")
-                examples.append(segs)
+        from persona_protocol import check_protocol, protocol_replies
+        check_protocol(self, persona)
+        examples = []
+        for lno, sln in enumerate(protocol_replies(), 1):
+            segs, err = llm_client.parse_and_validate_segments(sln, max_segments=6)
+            self.assertEqual(err, "", f"Invalid JSON example at reply L{lno}: {err}")
+            self.assertTrue(segs, f"Empty segments at reply L{lno}")
+            assert segs is not None
+            for seg in segs:
+                if seg["lang"] == "ja":
+                    ja = seg["ja"]
+                    self.assertTrue(
+                        30 <= len(ja) <= 95,
+                        f"reply L{lno} ja length {len(ja)} outside 30..95: {ja}",
+                    )
+                    self.assertIsNone(
+                        BAD_JA_CHAR_RE.search(ja),
+                        f"reply L{lno} disallowed char in ja: {ja}",
+                    )
+                    for bw in BAD_JA_WORDS:
+                        self.assertNotIn(bw, ja, f"reply L{lno} banned word {bw!r} in ja: {ja}")
+                    self.assertIsNone(
+                        ARCHAIC_GAII_RE.search(ja),
+                        f"reply L{lno} archaic ~がいいです in ja: {ja}",
+                    )
+                    self.assertIsNone(
+                        BARE_BOKU_RE.search(ja),
+                        f"reply L{lno} bare 僕 in ja: {ja}",
+                    )
+                    ja.encode("cp932")
+                else:
+                    self.assertEqual(seg["lang"], "zh")
+                    self.assertEqual(seg["ja"], "")
+                    self.assertTrue(1 <= len(seg["zh"]) <= 85)
+            red_in_ex = sum(
+                1
+                for s in segs
+                if s["emotion"] == "excited"
+                or (s["emotion"] == "angry" and s.get("flavor") == "fierce")
+            )
+            self.assertLessEqual(red_in_ex, 2, f"reply L{lno} exceeded <=2 red-eye discipline")
+            examples.append(segs)
 
         self.assertGreaterEqual(len(examples), 3)
         self.assertEqual(

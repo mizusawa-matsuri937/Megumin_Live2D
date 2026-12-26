@@ -82,9 +82,6 @@ def build_local_megumin_timer_segments(title: str, *, kind: str = "reminder", po
     return [{"ja": "" if prefer_zh else "時間ですよ！", "zh": f"时间到啦！「{clean}」到点了！", "emotion": "proud", "lang": "zh" if prefer_zh else "ja", "intensity": "mid", "flavor": "smug"}]
 def event_ctx_or_default(event_type: str, event_context: str) -> str:
     return event_context or str(_call(_ab(), "event_ctx_or_default", event_type, event_context, default="桌面日常陪伴"))
-def _default_proactive_fallback_segments(event_type: str, *, event_context: str = "", prefer_zh: bool = False) -> list[dict[str, str]]:
-    res = _call(_ab(), "build_default_proactive_fallback_segments", event_type, event_context=event_context, prefer_zh=prefer_zh)
-    return list(res) if (isinstance(res, list) and res) else [{"ja": "" if prefer_zh else "ふふん！", "zh": "哼哼，本大魔法师在旁边陪着你哦！", "emotion": "proud", "lang": "zh" if prefer_zh else "ja", "intensity": "mid", "flavor": "smug"}]
 
 # -- Normalization & Single-Encode Zero-Copy SSE Frame ----------------------
 def normalize_client_id(raw_client_id: Any, client_kind: str = "studio") -> str:
@@ -124,6 +121,7 @@ class SSESubscriber:
     """Per-client bounded SSE queue (maxsize=64) with zero-copy non-blocking fanout."""
     def __init__(self, *, sub_id: str, client_id: str, client_kind: str, maxsize: int = SSE_QUEUE_MAXSIZE,
                  connected_at: float, is_alive_fn: Callable[[], bool] | None = None) -> None:
+        self.l3_prefetch = False
         self.sub_id, self.client_id, self.client_kind, self.maxsize = sub_id, client_id, client_kind, max(1, int(maxsize))
         self.queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=self.maxsize)
         self.connected_at = self.last_seen_at = float(connected_at)
@@ -215,7 +213,10 @@ class RealtimeHub:
         self._deferred_timer_idle_s = float(overrides["deferred_timer_idle_s"]) if overrides.get("deferred_timer_idle_s") is not None else DEFERRED_TIMER_REPLAY_IDLE_S
         self._timer_llm_timeout_s = float(overrides["timer_llm_timeout_s"]) if overrides.get("timer_llm_timeout_s") is not None else TIMER_ANNOUNCE_LLM_TIMEOUT_S
         self._reload_config_params()
-        self.state, self._event_seq = SharedSyncState(), 0
+        self._l3_inflight = threading.Lock()
+        self._l3 = importlib.import_module("proactive_dispatch").L3Scopes()
+        self._l3_speaker = None
+        self.state, self._event_seq, self._proactive_epoch = SharedSyncState(), 0, 0
         self._subscribers: collections.OrderedDict[str, SSESubscriber] = collections.OrderedDict()
         self._replay_ring: collections.deque[_PreencodedSSEFrame] = collections.deque(maxlen=SSE_REPLAY_BUFFER_SIZE)
         self._owner_client_id, self._owner_kind, self._lease_epoch, self._lease_expires_at, self._owner_disconnected_at = "", "", 0, 0.0, None
@@ -280,6 +281,8 @@ class RealtimeHub:
         cur.close(reason=reason)
         if self._owner_client_id == client_id and self._owner_disconnected_at is None: self._owner_disconnected_at = self._now()
     def _set_lease_owner_locked(self, cid: str, kind: str, now: float, *, bump_epoch: bool = True) -> None:
+        if cid != self._owner_client_id: self._l3_speaker = None
+        if bump_epoch: self._l3.cancel(self, voiced_only=True)
         self._owner_client_id, self._owner_kind = cid, kind
         if bump_epoch: self._lease_epoch += 1
         self._lease_expires_at, self._owner_disconnected_at = ((now + self._audio_lease_ttl_s) if cid else 0.0), None
@@ -302,7 +305,9 @@ class RealtimeHub:
                 with contextlib.suppress(TypeError, ValueError):
                     if (last_seq := int(str(last_event_id).strip())) >= 0:
                         replay_gap = bool(self._replay_ring and last_seq < int(self._replay_ring[0]["seq"]) - 1)
-                        replayed = [ev for ev in self._replay_ring if int(ev["seq"]) > last_seq]
+                        replayed = [ev for ev in self._replay_ring if int(ev["seq"]) > last_seq
+                                    and not (ev["type"] == "proactive_utterance" and ev["payload"].get("screen_mode") == "L3"
+                                             and ev["payload"].get("phase") != "cancel")]
             snap_payload = self._build_sync_state_locked(now)
             if replay_gap: snap_payload["resync_required"] = True
             snap_data: dict[str, Any] = {"seq": self._event_seq, "type": "snapshot", "ts": round(now, 3), "origin_client_id": "server", "payload": snap_payload}
@@ -326,7 +331,7 @@ class RealtimeHub:
             self._event_seq += 1
             data = {"seq": self._event_seq, "type": ev_name, "ts": round(now, 3), "origin_client_id": origin, "payload": safe if isinstance(safe, dict) else {}}
             frame = _PreencodedSSEFrame(data, _encode_sse_bytes(data))
-            if ev_name != "snapshot": self._replay_ring.append(frame)
+            if ev_name != "snapshot": self._replay_ring.append(self._l3.replay_copy(frame))
             subs = list(self._subscribers.values())
         for sub in subs:
             if not sub.closed: sub.enqueue_nonblocking(frame)
@@ -392,7 +397,7 @@ class RealtimeHub:
             if not isinstance(raw_cs := patch["costume_state"], Mapping): return _err("costume_state must be an object")
             if "outfit" in raw_cs and str(raw_cs.get("outfit") or "").strip().lower() not in llm_client.VALID_11_OUTFITS: return _err(f"unknown costume outfit: {raw_cs.get('outfit')!r}")
             new_costume = normalize_sync_costume_state(raw_cs, fallback_vfx=self.state.costume_state.get("vfx_preset", "crimson_magic_circle"))
-        valid_profiles = {"deepseek", "gemini_flash", "gemini_hydrogen"} | {str(m["id"]) for m in getattr(_call(self._llm_client, "get_runtime_config"), "available_models", ()) if isinstance(m, Mapping) and m.get("id")}
+        valid_profiles = {"deepseek", "gemini_flash", "gemini_helium"} | {str(m["id"]) for m in getattr(_call(self._llm_client, "get_runtime_config"), "available_models", ()) if isinstance(m, Mapping) and m.get("id")}
         for field, allowed, norm in (("model_profile", valid_profiles, lambda s: s), ("voice_lang_mode", VALID_VOICE_LANG_MODES, str.lower), ("screen_mode", VALID_SCREEN_MODES, str.upper), ("pet_focus_mode", VALID_PET_FOCUS_MODES, str.lower)):
             if patch.get(field) is not None:
                 if (val := norm(str(patch[field]).strip())) not in allowed: return _err(f"invalid {field}: {val!r}")
@@ -415,14 +420,15 @@ class RealtimeHub:
                 self.state.costume_state = copy.deepcopy(new_costume)
                 costume_payload = {"costume_state": copy.deepcopy(new_costume), "origin_client_id": origin}
             prev_sm, diff = self.state.screen_mode, {}
-            eff_sm_patch = parsed.get("screen_mode")
-            if eff_sm_patch == "L4": parsed["pet_focus_mode"], parsed["global_muted"] = "normal", False
-            elif prev_sm == "L4" and eff_sm_patch is None and (parsed.get("pet_focus_mode") == "silent_bubble" or parsed.get("global_muted") is True): parsed["screen_mode"] = "L2"
             for k, v in parsed.items():
                 if getattr(self.state, k) != v:
                     vc = dict(v) if isinstance(v, dict) else v
                     setattr(self.state, k, vc)
                     diff[k] = dict(vc) if isinstance(vc, dict) else vc
+            if "screen_mode" in diff or "model_profile" in diff:
+                self._l3_speaker = None
+                self._proactive_epoch += 1
+                self._l3.settings_changed(self)
             if diff.get("global_muted") is True or diff.get("pet_focus_mode") == "silent_bubble": self._deferred_timer_announcements.clear()
             if diff:
                 settings_payload = {"updated": diff, "model_profile": self.state.model_profile, "voice_lang_mode": self.state.voice_lang_mode,
@@ -431,9 +437,12 @@ class RealtimeHub:
             snap = self._build_sync_state_locked(now)
         if costume_payload is not None: self.publish("costume_changed", costume_payload, origin_client_id=origin)
         if settings_payload is not None:
+            if "model_profile" in settings_payload["updated"]:
+                _call(getattr(self._agent_brain, "staging_pool", None), "discard_automatic")
             self.publish("settings_changed", settings_payload, origin_client_id=origin)
             if "screen_mode" in settings_payload["updated"]:
                 new_sm = str(settings_payload["screen_mode"])
+                if new_sm in ("L0", "L1"): _call(self._agent_brain, "invalidate_screen")
                 if callable(self._on_screen_mode_changed): _call(self, "_on_screen_mode_changed", prev_sm, new_sm)
                 elif new_sm == "L0": _call(self._agent_brain, "flush_pending_proactive_episodes", force=True, reason="screen_mode_l0")
                 if prev_sm == "L4" and new_sm != "L4": _call(self._agent_brain, "trigger_deferred_l4_consolidation", reason=f"leave_l4_to_{new_sm.lower()}")
@@ -526,7 +535,9 @@ class RealtimeHub:
         now = self._now()
         h = ActiveTurnHandle(turn_id=turn_id or f"turn_{secrets.token_hex(6)}", client_id=str(client_id or "").strip(), started_at=now)
         with self._lock:
+            self._l3_speaker = None
             self._fallback_chat_epoch += 1
+            self._l3.cancel(self, keep_context=True)
             self._active_turns[h.turn_id] = h
             if h.client_id:
                 self._typing_until_by_client.pop(h.client_id, None)
@@ -542,7 +553,9 @@ class RealtimeHub:
         if (norm_reason := str(reason or "manual_stop").strip().lower()) not in VALID_INTERRUPT_REASONS: return _err(f"unsupported interrupt reason: {norm_reason!r}")
         origin, now, aborted_ids = str(client_id or "server").strip()[:64] or "server", self._now(), []
         with self._lock:
+            self._l3_speaker = None
             self._fallback_chat_epoch += 1
+            self._l3.cancel(self)
             for tid, h in list(self._active_turns.items()):
                 h.interrupt_reason = norm_reason
                 h.abort_event.set()
@@ -574,8 +587,13 @@ class RealtimeHub:
             if self._owner_client_id == cid: self._lease_expires_at, self._owner_disconnected_at = max(self._lease_expires_at, now + self._audio_lease_ttl_s), None
             if user_typing is True: self._typing_until_by_client[cid] = now + CLIENT_TYPING_WINDOW_S
             elif user_typing is False: self._typing_until_by_client.pop(cid, None)
-            if audio_playing is True: self._audio_playing_until_by_client[cid], self._last_p0_turn_end_ts = now + CLIENT_AUDIO_PLAYING_WINDOW_S, now
-            elif audio_playing is False and self._audio_playing_until_by_client.pop(cid, None) is not None: self._last_p0_turn_end_ts = now
+            # Classify before updating the heartbeat so a late stop retains its original source.
+            if self._l3.user_audio(self, cid, audio_playing, now):
+                self._last_p0_turn_end_ts = now
+            if audio_playing:
+                self._audio_playing_until_by_client[cid] = now + CLIENT_AUDIO_PLAYING_WINDOW_S
+            elif audio_playing is False:
+                self._audio_playing_until_by_client.pop(cid, None)
             typing_active = self._prune_map(self._typing_until_by_client, now)
         tracker = getattr(self._agent_brain, "temporal_tracker", None) if self._agent_brain is not None else None
         if tracker is not None and callable(getattr(tracker, "record_activity", None)): _call(tracker, "record_activity", client_id=cid, user_typing=user_typing, host_idle_seconds=host_idle, now_ts=now)
@@ -596,22 +614,18 @@ class RealtimeHub:
             if self._active_p1_count > 0 or self._prune_map(self._typing_until_by_client, eff_now) or self._prune_map(self._audio_playing_until_by_client, eff_now) or quiet_busy: return "busy"
         return None
     def _discard_screen_auto(self, att_id: str | None) -> bool:
-        if not (aid := str(att_id or "").strip()) or self._agent_brain is None: return False
-        for target, attr in ((self._agent_brain, "discard_staged_attachment"), (getattr(self._agent_brain, "staging_pool", None), "discard")):
-            if callable(getattr(target, attr, None)): return bool(_call(target, attr, aid, source_filter="screen_auto", default=False))
-        return False
+        return bool(att_id and _call(self._agent_brain, "discard_staged_attachment", att_id, source_filter="screen_auto"))
     def _prune_proactive_contexts_locked(self, now: float) -> None:
-        if not self._active_proactive_contexts: return
         for uid in [u for u, it in self._active_proactive_contexts.items() if float(it.get("expires_at", 0.0)) <= now]: self._active_proactive_contexts.pop(uid, None)
         while len(self._active_proactive_contexts) > MAX_PROACTIVE_CONTEXT_ITEMS: self._active_proactive_contexts.popitem(last=False)
-    def store_proactive_context(self, *, utterance_id: str, source: str, event_type: str | None, event_context: str, segments: Sequence[Mapping[str, Any]], timer_id: str | None = None, now_ts: float | None = None) -> dict[str, Any]:
+    def store_proactive_context(self, *, caption_guard=None, utterance_id: str, source: str, event_type: str | None, event_context: str, segments: Sequence[Mapping[str, Any]], timer_id: str | None = None, now_ts: float | None = None) -> dict[str, Any]:
         now, extra = (self._now() if now_ts is None else float(now_ts)), self._extra_secret()
         clean_segs = [scrub_hub_payload(dict(s), extra_secret=extra) for s in segments if isinstance(s, Mapping)]
         entry = {"utterance_id": utterance_id, "source": source, "event_type": event_type, "timer_id": timer_id, "event_context": redact_hub_text(event_context, extra_secret=extra)[:240],
                  "segments": clean_segs, "zh_text": " ".join(str(s.get("zh") or "").strip() for s in clean_segs if str(s.get("zh") or "").strip()), "created_at": now, "expires_at": now + self._proactive_context_ttl_s}
         with self._lock:
             self._prune_proactive_contexts_locked(now)
-            self._active_proactive_contexts[utterance_id] = entry
+            self._active_proactive_contexts[utterance_id] = caption_guard.context(entry) if caption_guard else entry
             self._active_proactive_contexts.move_to_end(utterance_id)
         return copy.deepcopy(entry)
     def _get_proactive_context(self, uid_raw: str | None, *, consume: bool, now_ts: float | None = None) -> dict[str, Any] | None:
@@ -624,59 +638,40 @@ class RealtimeHub:
     def consume_proactive_context(self, proactive_reply_to_id: str | None, *, now_ts: float | None = None) -> dict[str, Any] | None: return self._get_proactive_context(proactive_reply_to_id, consume=True, now_ts=now_ts)
     def peek_proactive_context(self, proactive_reply_to_id: str | None, *, now_ts: float | None = None) -> dict[str, Any] | None: return self._get_proactive_context(proactive_reply_to_id, consume=False, now_ts=now_ts)
     def _prefer_zh_voice(self) -> bool: return (self.state.voice_lang_mode == "zh") if self.state.voice_lang_mode in ("zh", "ja") else (_call(self._memory_store, "get_default_voice_lang", default="ja") == "zh")
-    def _emit_proactive(self, *, source: str, event_type: str | None, event_context: str, segments: Sequence[Mapping[str, Any]], should_speak: bool, audio_target_client_id: str | None, lease_epoch: int, origin_client_id: str, now: float, timer_id: str | None = None, screen_mode: str = "", memory_candidate: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-        uid = f"pro_{secrets.token_hex(8)}"
+    def _emit_proactive(self, *, source: str, event_type: str | None, event_context: str, segments: Sequence[Mapping[str, Any]], should_speak: bool, audio_target_client_id: str | None, lease_epoch: int, origin_client_id: str, now: float, timer_id: str | None = None, screen_mode: str = "", memory_candidate: Mapping[str, Any] | None = None, uid: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        uid = uid or f"pro_{secrets.token_hex(8)}"
         stored = self.store_proactive_context(utterance_id=uid, source=source, event_type=event_type, event_context=event_context, segments=segments, timer_id=timer_id, now_ts=now)
         payload = {"utterance_id": uid, "source": source, "event_type": event_type, "timer_id": timer_id, "segments": stored["segments"], "should_speak": bool(should_speak), "audio_target_client_id": audio_target_client_id, "lease_epoch": int(lease_epoch), "expires_at": round(float(stored["expires_at"]), 3)}
+        self._l3_speaker = audio_target_client_id if screen_mode == "L3" and source == "screen_proactive" else None
         ev = self.publish("proactive_utterance", payload, origin_client_id=origin_client_id)
         if source == "screen_proactive":
             rec = {"utterance_id": uid, "source": source, "event_type": event_type, "event_context": stored["event_context"], "segments": stored["segments"], "zh_text": stored["zh_text"], "created_at": now, "screen_mode": screen_mode or self.state.screen_mode, "model_profile": self.state.model_profile, "memory_candidate": dict(memory_candidate) if isinstance(memory_candidate, Mapping) else None}
-            if callable(self._on_proactive_emitted): _call(self, "_on_proactive_emitted", rec)
-            else: _call(self._agent_brain, "commit_proactive_utterance", rec)
+            _call(self, "_on_proactive_emitted", rec) if callable(self._on_proactive_emitted) else _call(self._agent_brain, "commit_proactive_utterance", rec)
         return payload, ev
+
+    def invalidate_l3_scope(self, scope, *, window_changed=False):
+        return self._l3.revoke(self, scope, window_changed=window_changed)
 
     def handle_proactive_trigger(self, payload: Mapping[str, Any], *, generate_fn: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None) -> tuple[int, dict[str, Any]]:
         if not isinstance(payload, Mapping): return _err("proactive trigger payload must be a JSON object")
-        if (ev_type := str(payload.get("event_type") or "").strip().lower()) not in VALID_PROACTIVE_EVENT_TYPES: return _err(f"invalid event_type: {ev_type!r}")
-        raw_att, raw_sm = payload.get("attachment_id"), payload.get("screen_mode")
-        att_id = str(raw_att).strip() if isinstance(raw_att, str) and raw_att.strip() else None
-        eff_sm = str(raw_sm).strip().upper() if (raw_sm is not None and str(raw_sm).strip()) else self.state.screen_mode
-        if eff_sm not in VALID_SCREEN_MODES:
-            self._discard_screen_auto(att_id)
-            return _err(f"invalid screen_mode: {raw_sm!r}")
-        if self.state.screen_mode == "L0" or eff_sm == "L0":
-            return 200, {"ok": True, "accepted": False, "skip_reason": "screen_mode_l0", "discarded_attachment": self._discard_screen_auto(att_id)}
-        is_fs = bool(payload.get("is_fullscreen", payload.get("is_fullscreen_app", False)))
-        voice_ov = v if (v := str(payload.get("voice_override") or "auto").strip().lower()) in ("auto", "silent_bubble", "allow_voice") else "auto"
-        origin, event_ctx, front_cat = normalize_client_id(payload.get("client_id") or "pet-main", "pet"), redact_hub_text(str(payload.get("event_context") or "").strip()[:500]), str(payload.get("frontmost_category") or payload.get("frontmostCategory") or "").strip().lower()
-        app_nm, bnd_id, win_ttl = payload.get("app_name") or payload.get("appName"), payload.get("bundle_id") or payload.get("bundleId"), payload.get("window_title") or payload.get("windowTitle")
-        reuse_vis = payload.get("reuse_last_vision") if "reuse_last_vision" in payload else payload.get("reuseLastVision")
-        diff_sc = payload.get("frame_diff_score") if "frame_diff_score" in payload else payload.get("frameDiffScore")
-        if self.check_p2_busy_reason(self._now(), screen_mode=eff_sm) is not None:
-            return 200, {"ok": True, "accepted": False, "skip_reason": "busy", "discarded_attachment": self._discard_screen_auto(att_id)}
-        entry_epoch, prefer_zh, mem_cand, err_code = self.get_chat_epoch(), self._prefer_zh_voice(), None, ""
+        dispatch_module = importlib.import_module("proactive_dispatch")
+        checked = dispatch_module.validate_trigger(
+            self, payload, VALID_SCREEN_MODES, VALID_PROACTIVE_EVENT_TYPES, _err)
+        if len(checked) == 2:
+            return checked
+        att_id, eff_sm, ev_type = checked
+        origin = normalize_client_id(payload.get("client_id") or "pet-main", "pet")
+        event_ctx = redact_hub_text(str(payload.get("event_context") or "").strip()[:500])
+        if eff_sm == "L3" and not self._l3_inflight.acquire(blocking=False):
+            return 200, {"ok": True, "accepted": False, "skip_reason": "busy", "outcome": "busy", "caption_count": 0,
+                         "discarded_attachment": self._discard_screen_auto(att_id)}
         try:
-            segs = generate_fn({"event_type": ev_type, "screen_mode": eff_sm, "event_context": event_ctx, "attachment_id": att_id, "is_fullscreen": is_fs, "model_profile": self.state.model_profile, "prefer_zh": prefer_zh, "frontmost_category": front_cat, "app_name": app_nm, "bundle_id": bnd_id, "window_title": win_ttl, "reuse_last_vision": reuse_vis, "frame_diff_score": diff_sc}) if callable(generate_fn) else None
-            if not segs:
-                res = _call(self._agent_brain, "generate_proactive_utterance", event_type=ev_type, event_context=event_ctx_or_default(ev_type, event_ctx), attachment_id=att_id, screen_mode=eff_sm, is_fullscreen=is_fs, model_profile=self.state.model_profile, prefer_zh=prefer_zh, llm_client_inst=self._llm_client, frontmost_category=front_cat, frontmost_app=payload.get("frontmost_app"), app_name=app_nm, bundle_id=bnd_id, window_title=win_ttl, reuse_last_vision=reuse_vis, frame_diff_score=diff_sc)
-                if isinstance(res, dict):
-                    if isinstance(res.get("proactive_memory_candidate"), Mapping): mem_cand = res["proactive_memory_candidate"]
-                    err_code = str(res.get("error_code") or (res["meta"].get("error_code") if isinstance(res.get("meta"), Mapping) else "") or "").strip()
-                segs = list(res["segments"]) if isinstance(res, dict) and res.get("segments") else (list(res) if isinstance(res, list) and res else None)
-            segs = segs or _default_proactive_fallback_segments(ev_type, event_context=event_ctx, prefer_zh=prefer_zh)
-        finally: self._discard_screen_auto(att_id)
-        if mem_cand is None and (front_cat or app_nm or bnd_id or win_ttl or isinstance(payload.get("frontmost_app"), Mapping)):
-            fa = payload.get("frontmost_app") if isinstance(payload.get("frontmost_app"), Mapping) else {}; mem_cand = {"category": front_cat or str(fa.get("category") or ""), "app_name": str(app_nm or fa.get("app_name") or ""), "bundle_id": str(bnd_id or fa.get("bundle_id") or ""), "window_title": str(win_ttl or fa.get("window_title") or ""), "visual_gist": "" if err_code else event_ctx}
-        now2 = self._now()
-        if self.get_chat_epoch() != entry_epoch or self.check_p2_busy_reason(now2, screen_mode=eff_sm) is not None:
-            return 200, {"ok": True, "accepted": False, "skip_reason": "busy", "discarded_attachment": bool(att_id)}
-        with self._lock:
-            pol_key = "video" if front_cat == "video" else ("game_l3" if eff_sm == "L3" else "game_l2")
-            voice_ok = True if eff_sm == "L4" else (not self.state.global_muted and self.state.pet_focus_mode != "silent_bubble" and voice_ov != "silent_bubble" and (voice_ov == "allow_voice" or not is_fs or self.state.fullscreen_voice_policy.get(pol_key, "allow_voice" if pol_key == "game_l3" else "silent_bubble") == "allow_voice"))
-            target_id, epoch = self._assign_utterance_audio_target_locked(now2, prefer_pet=True) if voice_ok else (None, self._lease_epoch)
-        pro_payload, ev = self._emit_proactive(source="screen_proactive", event_type=ev_type, event_context=event_ctx, segments=segs,
-                                               should_speak=voice_ok, audio_target_client_id=target_id, lease_epoch=epoch, origin_client_id=origin, now=now2, screen_mode=eff_sm, memory_candidate=mem_cand)
-        return 200, {"ok": True, "accepted": True, **pro_payload, "event_seq": ev["seq"], **({"error_code": err_code} if err_code else {})}
+            return dispatch_module.dispatch(
+                self, payload, generate_fn, eff_sm, ev_type, att_id, origin, event_ctx,
+                event_ctx_or_default(ev_type, event_ctx), _call, scrub_hub_payload)
+        finally:
+            if eff_sm == "L3":
+                self._l3_inflight.release()
 
     # -- Background `1s` Timer Daemon & Deferred P1 Replay ------------------
 
@@ -696,6 +691,8 @@ class RealtimeHub:
             self._prune_proactive_contexts_locked(now)
         if lease_changed is not None: self.publish("audio_lease_changed", {"audio_lease": lease_changed, "reason": "disconnect_failover"})
         brain = self._agent_brain
+        # Purge orphaned memory-only uploads even if the client never sends another request.
+        _call(getattr(brain, "staging_pool", None), "count", now_ts=now)
         exp_attr = "expire_due_confirmations" if callable(getattr(brain, "expire_due_confirmations", None)) else "expire_overdue_confirmations"
         expired_l2 = _call(brain, exp_attr, now_ts=now, default=[])
         for item in (expired_l2 if isinstance(expired_l2, list) else ()):

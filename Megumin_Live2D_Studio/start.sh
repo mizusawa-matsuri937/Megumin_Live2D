@@ -16,6 +16,10 @@ fi
 
 HOST="127.0.0.1"
 PORT="${STUDIO_PORT:-8790}"
+# server.py owns the child handles for both workers. Keep exec so the desktop
+# supervisor's SIGTERM reaches that same process, including when ports are reused.
+export SBV2_PORT="${SBV2_PORT:-18762}"
+export SBV2_MODEL_VARIANT="${SBV2_MODEL_VARIANT:-e100}"
 PREV=""
 for arg in "$@"; do
   if [[ "$PREV" == "--host" ]]; then
@@ -27,7 +31,8 @@ for arg in "$@"; do
 done
 
 echo "============================================================"
-echo "  Megumin Live2D + Qwen3-TTS Lip-Sync Studio"
+echo "  Megumin Live2D + SBV2 JP / Qwen3-TTS Lip-Sync Studio"
+echo "  Japanese: SBV2 ${SBV2_MODEL_VARIANT} on 127.0.0.1:${SBV2_PORT} (fallback: Qwen)"
 echo "  URL: http://${HOST}:${PORT}/"
 echo "  Python: ${PY}"
 echo "============================================================"

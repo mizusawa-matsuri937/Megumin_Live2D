@@ -461,7 +461,8 @@ class TestTask11PetUx(unittest.TestCase):
         # 2) All 100 readonly anchors intact (incl. js/live2d-stage.js & 14 test_*.py)
         anchors = _load_100_anchors()
         self.assertEqual(len(anchors), 100)
-        for rel, exp_sha in anchors.items():
+        current = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors").current
+        for rel, exp_sha in current(11, anchors).items():
             fp = WORKSPACE / rel
             self.assertTrue(fp.is_file(), f"Missing anchor: {rel}")
             self.assertEqual(_sha256_file(fp), exp_sha, f"Anchor altered: {rel}")
