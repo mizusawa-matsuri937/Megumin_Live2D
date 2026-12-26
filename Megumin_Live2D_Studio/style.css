@@ -1718,7 +1718,8 @@ textarea#chatInput:focus {
 }
 
 .llm-model-seg {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   background: #12101a;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1729,16 +1730,15 @@ textarea#chatInput:focus {
 }
 
 .llm-model-seg button {
-  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 4px 6px;
+  padding: 4px 5px;
   border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
@@ -1753,7 +1753,12 @@ textarea#chatInput:focus {
   text-overflow: ellipsis;
 }
 
-.llm-model-seg button:hover {
+.llm-model-seg button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.llm-model-seg button:hover:not(:disabled) {
   color: var(--text);
 }
 
@@ -1897,6 +1902,64 @@ textarea#chatInput:focus {
   flex-direction: column;
   gap: 7px;
 }
+
+.activity-library {
+  background: var(--panel-2);
+  font-size: 11px;
+  border: 1px solid var(--border-hi);
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+
+.activity-library summary {
+  color: var(--gold);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.activity-library summary span {
+  margin-left: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.activity-toolbar, .activity-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.activity-toolbar { flex-wrap: wrap; }
+.activity-toolbar label { margin-right: auto; color: var(--text); }
+.activity-library button { min-height: 23px; flex: none; }
+.activity-library button:disabled { opacity: 0.45; cursor: default; }
+.activity-policy { line-height: 1.5; color: #c7bed6; margin: 5px 0 0; }
+.activity-status:not(:empty) { margin-top: 6px; color: #ffc2c6; }
+
+.activity-toolbar select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  border: 1px solid var(--border-hi);
+  border-radius: 6px;
+  padding: 5px;
+}
+
+.activity-note-list { max-height: 255px; overflow-y: auto; }
+.activity-note {
+  padding: 7px;
+  background: var(--panel);
+  border-radius: 6px;
+  line-height: 1.45;
+}
+.activity-note img { width: 56px; height: 56px; object-fit: contain; flex: none; }
+.activity-note div { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #d6cee8; }
+.activity-note strong { display: block; color: var(--text); margin-bottom: 2px; font-size: 12px; }
 
 .memory-meta-row {
   font-family: var(--mono);
