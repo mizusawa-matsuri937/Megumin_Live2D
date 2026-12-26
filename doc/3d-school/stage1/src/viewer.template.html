@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>惠惠 · 红魔校服 | 静态模型审阅</title>
+<style>
+:root{--fg:#312932;--quiet:#756b6c;--accent:#973547;--rule:#d9d2ce;--gold:#b68447}
+*{box-sizing:border-box}
+body{margin:0;background:#faf8f4;color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1580px;margin:auto;padding:0 3vw}
+header,footer,.bar,.row,nav,.controls{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{padding:20px 0 16px;border-bottom:1px solid var(--fg)}
+h1{font-size:26px;letter-spacing:.06em;font-weight:650;margin:0}
+h1 i{display:inline-block;vertical-align:4px;transform:rotate(45deg);margin:0 16px 0 5px;width:13px;height:13px;background:var(--accent);box-shadow:0 0 0 2px #faf8f4,0 0 0 3px var(--gold)}
+small,footer,.hint{font-size:13px;color:var(--quiet)}
+code,.eng{font:12px ui-monospace,Menlo,monospace;letter-spacing:.07em}
+.eng{color:var(--accent);margin-bottom:5px;letter-spacing:.12em}
+code{font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:1.25fr 1fr;gap:24px;margin-top:18px;min-height:550px;height:calc(100svh - 178px)}
+section,aside{display:flex;flex-direction:column;min-height:0}
+.bar{margin-bottom:10px;min-height:34px}
+strong{font-weight:570;letter-spacing:.04em}
+nav,.controls{gap:4px;flex-wrap:wrap;justify-content:flex-start}
+button{color:var(--fg);background:transparent;border:1px solid transparent;cursor:pointer;font:inherit;font-size:14px;border-radius:5px;padding:5px 11px}
+button:hover{background:#eae4e1}
+button[aria-pressed=true]{background:#40353f;color:#fffaf4}
+button:focus-visible,canvas:focus-visible{outline:2px solid var(--gold)}
+.dock{flex:1;min-height:0;position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 41%,#fffcf6,#eee9e3 94%);border-radius:6px}
+aside .dock{background:radial-gradient(ellipse at 54% 39%,#fffdf9,#ebe8ed)}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.stamp,.corner{position:absolute;top:14px;left:16px;color:#807479;pointer-events:none;font-size:12px}
+.corner{top:auto;bottom:15px}
+.controls{margin-top:11px;gap:8px}
+.controls button,button#reset{border-color:var(--rule)}
+.controls button[aria-pressed=true]{border-color:transparent}
+.row{margin-top:15px;flex-wrap:wrap;gap:10px}
+label{cursor:pointer;font-size:14px;margin-left:14px}
+input{accent-color:var(--accent);vertical-align:-1px;width:15px;height:15px;margin-right:7px}
+aside .row:last-child{margin-bottom:5px}
+footer{padding:13px 0;margin-top:17px;border-top:1px solid var(--rule)}
+#fail{display:none;padding:20px;color:var(--accent)}
+@media(max-width:850px){.grid{grid-template-columns:1fr;gap:28px;height:auto}.dock{min-height:65svh}aside .dock{min-height:54svh}header,footer{flex-wrap:wrap}h1{font-size:22px}header small{display:none}.bar{flex-wrap:wrap;gap:4px}.bar button{padding:4px 7px}main{padding:0 4vw}label{margin:0 10px 0 0}}
+</style>
+<main>
+<header><div><div class="eng">MEGUMIN &nbsp; / &nbsp; SCHOOL UNIFORM</div><h1><i></i>惠惠 · 红魔校服</h1></div><div style="text-align:right"><div class="eng">STAGE 01 &nbsp; / &nbsp; A–D</div><small>静态母版 &nbsp; · &nbsp; 正交视图 &nbsp; · &nbsp; %%TRIS%% 三角面</small></div></header>
+<div id="fail" role="alert">正在读取三维网格…</div>
+<div class="grid">
+<section>
+<div class="bar"><strong>整体造型</strong>
+<nav id="angles"><button data-angle="0">正面</button><button data-angle="-45">−45°</button><button data-angle="45">+45°</button><button data-angle="90">侧面</button><button data-angle="180">背面</button><button data-angle="top">顶视</button></nav></div>
+<div class="dock"><canvas id="whole" tabindex="0" aria-label="全身模型，拖动或使用方向键调整视角"></canvas><code class="stamp" id="degrees"></code><code class="corner">01 &nbsp; / &nbsp; ORTHO</code></div>
+<div class="row"><span class="hint">拖动旋转 · 滚轮缩放 · 按住 Shift 拖动平移</span><button id="reset">全部复位</button></div>
+</section>
+<aside>
+<div class="bar"><strong>局部观察</strong><nav id="focus"><button data-idx="0">发型</button><button data-idx="1">眉眼</button><button data-idx="2">胸扣</button><button data-idx="3">腰裙</button><button data-idx="4">腿靴</button></nav></div>
+<div class="dock"><canvas id="detail" tabindex="0" aria-label="同角度细节模型"></canvas><code class="stamp" id="detailname"></code></div>
+<div class="row"><strong>独立分件</strong><div><label><input id="hat" type="checkbox" checked>魔导帽</label><label><input id="coat" type="checkbox" checked>大衣</label><label><input id="shawl" type="checkbox" checked>披肩</label></div></div>
+<div class="row"><strong>检查方式</strong><nav class="controls" id="mode" style="margin-top:0"><button data-mode="0">分色</button><button data-mode="1">平涂</button><button data-mode="2">灰模</button><button data-mode="3">剪影</button></nav></div>
+</aside>
+</div>
+<footer><span>同一套网格 · 局部与全身同步转角 · 双击画面复位该视图缩放</span><span>离线审阅 &nbsp; / &nbsp; 基础色与简化光照，线条效果请参照 Blender 原图</span></footer>
+</main>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s))
+const sizes=%%RANGES%%, payload='%%BYTES%%'
+const vertex='#version 300 es\n'+
+'layout(location=0) in vec3 P;layout(location=1) in vec3 N;layout(location=2) in vec3 C;layout(location=3) in vec2 M;'+
+'uniform vec3 R,U,F,O;uniform vec4 S;out vec3 n,c;out vec2 m;'+
+'void main(){vec3 p=P/32.0+vec3(0.,0.,820.)-O;gl_Position=vec4(vec2(dot(p,R),dot(p,U))*S.xy+S.zw,-dot(F,p)/2400.,1.);n=N;c=C;m=M/127.;}'
+const fragment='#version 300 es\n'+
+'precision highp float;uniform vec3 F;uniform int style;in vec3 n,c;in vec2 m;out vec4 pix;'+
+'void main(){vec3 u=normalize(n);float v=dot(u,F);if(v<0.)u=-u;v=abs(v);float l=dot(normalize(vec3(-.39,-.74,.56)),u);'+
+'float edge=(1.-smoothstep(.02,.17,v));float q=1.-m.x*(.107*(1.-smoothstep(.12,.26,l))+.086*(1.-clamp(l*.76+.22,0.,1.))+.03*(1.-v));'+
+'vec3 col=c*q*(1.-.26*m.y*edge);if(style==1)col=c;else if(style==2) col=vec3(.91,.86,.818)*(.55+.45*clamp(l*.74+.32,0.,1.))*(1.-.17*edge);else if(style==3) col=vec3(.14,.119,.156);pix=vec4(col,1.);}'
+let yaw=0,el=0,detail=0,mode=0,pending=false
+const close=[[1280,545,390,'HAIR'],[1326,252,245,'FACE'],[1100,362,460,'CLASP'],[810,493,460,'PLEATS'],[337,728,450,'BOOTS']]
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), deg=x=>x*Math.PI/180
+const wrap=x=>((x%360)+540)%360-180
+const views=[]
+function redraw(){if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;paint()})}}
+function select(nav,attr,val){for(let b of all(nav+' button'))b.setAttribute('aria-pressed',String(b.dataset[attr]===String(val)))}
+function paint(){
+  yaw=wrap(yaw);el=clamp(el,-85,90)
+  const a=deg(yaw),t=deg(el),s=Math.sin(a),c=Math.cos(a),u=Math.sin(t),w=Math.cos(t)
+  const axes=[[c,s,0],[-s*u,c*u,w],[s*w,-c*w,u]]
+  const layers=[true,true,$('#hat').checked,true,true,true,$('#coat').checked,$('#shawl').checked]
+  views.forEach(v=>v.draw(axes,layers))
+  $('#degrees').textContent='水平 '+Math.round(yaw)+'°  /  俯仰 '+Math.round(el)+'°'
+  $('#detailname').textContent='02  /  '+close[detail][3]
+  select('#angles','angle',el===90?'top':el===0?(yaw===-180?180:yaw):null)
+  select('#focus','idx',detail);select('#mode','mode',mode)
+}
+function panel(id,bytes,zoomed){
+ const cv=$(id),g=cv.getContext('webgl2',{antialias:true,alpha:true})
+ if(!g)throw Error('浏览器缺少 WebGL 2 支持')
+ const p=g.createProgram()
+ for(const [k,code] of [[g.VERTEX_SHADER,vertex],[g.FRAGMENT_SHADER,fragment]]){
+  const sh=g.createShader(k);g.shaderSource(sh,code);g.compileShader(sh)
+  if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(sh))
+  g.attachShader(p,sh)
+ }
+ g.linkProgram(p);if(!g.getProgramParameter(p,g.LINK_STATUS))throw Error(g.getProgramInfoLog(p))
+ const loc=k=>g.getUniformLocation(p,k)
+ const b=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,b);g.bufferData(g.ARRAY_BUFFER,bytes,g.STATIC_DRAW)
+ for(const [i,n,t,z,o] of [[0,3,g.SHORT,false,0],[1,3,g.BYTE,true,6],[2,3,g.UNSIGNED_BYTE,true,9],[3,2,g.UNSIGNED_BYTE,false,12]]){
+    g.enableVertexAttribArray(i);g.vertexAttribPointer(i,n,t,z,16,o)
+ }
+ g.enable(g.DEPTH_TEST);g.clearColor(0,0,0,0)
+ let zoom=1,dx=0,dy=0,drag
+ function reset(){zoom=1;dx=dy=0;redraw()}
+ function draw(axes,layers){
+   const dpi=Math.min(2,window.devicePixelRatio||1),width=Math.max(1,Math.round(cv.clientWidth*dpi)),h=Math.max(1,Math.round(cv.clientHeight*dpi))
+   if(cv.width!==width||cv.height!==h){cv.width=width;cv.height=h}
+   const ar=width/h,[z,span,minW]=zoomed?close[detail]:[820,el===90?860:1800,864]
+   const units=Math.max(span,minW/ar)/zoom
+   g.viewport(0,0,width,h);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.useProgram(p)
+   for(let i=0;i<3;i++)g.uniform3fv(loc('RUF'[i]),axes[i])
+   g.uniform3f(loc('O'),0,0,z)
+   g.uniform4f(loc('S'),2/(units*ar),2/units,dx,dy);g.uniform1i(loc('style'),mode)
+   let start=0
+   sizes.forEach((n,i)=>{if(layers[i])g.drawArrays(g.TRIANGLES,start,n);start+=n})
+ }
+ cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,e.pointerId];cv.style.cursor='grabbing'})
+ cv.addEventListener('pointermove',e=>{
+   if(!drag||e.pointerId!==drag[2])return
+   let x=e.clientX-drag[0],y=e.clientY-drag[1]
+   if(e.shiftKey){dx+=2*x/cv.clientWidth;dy-=2*y/cv.clientHeight}else{yaw-=x*.43;el+=y*.32}
+   drag=[e.clientX,e.clientY,e.pointerId];redraw()
+ })
+ cv.addEventListener('lostpointercapture',()=>{drag=null;cv.style.cursor='grab'})
+ cv.addEventListener('dblclick',reset)
+ cv.addEventListener('wheel',e=>{
+   e.preventDefault()
+   const rect=cv.getBoundingClientRect(),x=(e.clientX-rect.left)*2/rect.width-1,y=1-(e.clientY-rect.top)*2/rect.height
+   const next=clamp(zoom*Math.exp(-e.deltaY*(e.deltaMode?.04:.0015)),.6,6)
+   dx=x+(dx-x)*next/zoom;dy=y+(dy-y)*next/zoom;zoom=next;redraw()
+ },{passive:false})
+ cv.addEventListener('keydown',e=>{
+   const delta={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowDown:[0,-5],ArrowUp:[0,5]}[e.key]
+   if(delta){e.preventDefault();yaw+=delta[0];el+=delta[1];redraw()}
+ })
+ new ResizeObserver(redraw).observe(cv)
+ return {draw,reset}
+}
+async function boot(){
+ const fail=$('#fail');fail.style.display='block'
+ try{
+   const raw=Uint8Array.from(atob(payload),c=>c.charCodeAt(0))
+   const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'))
+   const bytes=await new Response(stream).arrayBuffer()
+   if(sizes.reduce((a,b)=>a+b,0)*16!==bytes.byteLength)throw Error('网格数据不完整')
+   views.push(panel('#whole',bytes,false),panel('#detail',bytes,true))
+   for(let b of all('#angles button'))b.onclick=()=>{const a=b.dataset.angle;yaw=a==='top'?0:+a;el=a==='top'?90:0;views.forEach(v=>v.reset())}
+   for(let b of all('#mode button'))b.onclick=()=>{mode=+b.dataset.mode;redraw()}
+   for(let b of all('#focus button'))b.onclick=()=>{detail=+b.dataset.idx;views[1].reset()}
+   for(let b of all('input'))b.onchange=redraw
+   $('#reset').onclick=()=>{yaw=el=detail=mode=0;for(let b of all('input'))b.checked=true;views.forEach(v=>v.reset())}
+   fail.style.display='none';paint()
+ }catch(e){fail.textContent=e.message+'。可直接查看同目录下的 Blender 母版或 proof 静帧。'}
+}
+boot()
+</script>
+</html>

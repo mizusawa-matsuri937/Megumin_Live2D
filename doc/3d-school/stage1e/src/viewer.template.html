@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>惠惠 · 红魔校服 1E | 头部对照审阅</title>
+<style>
+:root {
+  color-scheme:light;
+  --paper:#faf9f7; --ink:#302934; --muted:#6d646b; --line:#ded9d6;
+  --panel:#efebe9; --wine:#913447; --gold:#b3884e;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--paper);
+}
+* {box-sizing:border-box}
+body,h1,figure {margin:0}
+button,input {font:inherit; color:inherit; accent-color:var(--wine)}
+button,label {cursor:pointer; white-space:nowrap; -webkit-tap-highlight-color:transparent}
+button {
+  border:1px solid transparent; border-radius:6px; padding:5px 10px; min-height:31px;
+  background:transparent; font-size:13px; line-height:1.3;
+}
+button:hover {background:#e6dfdc}
+button[aria-pressed=true] {color:white; background:#413742; border-color:transparent}
+button:disabled {opacity:.45; cursor:default}
+button:focus-visible,input:focus-visible,canvas:focus-visible {outline:2px solid var(--gold); outline-offset:1px}
+button:active:not(:disabled) {transform:translateY(1px)}
+[hidden] {display:none!important}
+main {
+  width:min(100% - 4vw,2000px); height:100vh; height:100dvh; margin:auto;
+  display:flex; flex-direction:column; gap:10px; padding:0 0 12px;
+}
+header,.row,nav,.control,.switches,.scale,.brand,.actions,figcaption,.angles,.readout,footer {
+  display:flex; align-items:center;
+}
+header,.row,figcaption,.angles,footer {justify-content:space-between}
+header {min-height:64px; border-bottom:1px solid var(--line); gap:16px}
+.brand {gap:12px}
+.mark {width:29px; height:36px; color:var(--wine)}
+h1 {font-size:21px; font-weight:650; letter-spacing:.035em}
+.brand small {
+  padding-left:16px; border-left:1px solid var(--line); color:var(--muted);
+  font-weight:500; font-size:14px; white-space:nowrap;
+}
+.actions,.control {gap:9px}
+.actions button {font-size:14px}
+.actions .outlined {background:white}
+.actions .outlined:hover {background:#f4eeeb}
+.actions svg {vertical-align:-3px; margin-right:5px}
+#layout button[aria-pressed=true] {background:var(--wine)}
+nav,.scale {background:var(--panel); padding:3px; border-radius:8px; gap:2px}
+.outlined {border-color:var(--line)}
+.row {gap:6px 14px; flex-wrap:wrap}
+.tag,.hint,footer {font-size:12px; color:var(--muted)}
+.tag {white-space:nowrap; letter-spacing:.04em}
+.switches {gap:12px; font-size:13px}
+.switches label {display:flex; align-items:center; gap:5px; min-height:32px}
+.switches input {width:15px; height:15px; margin:0}
+.switches label:has(input:disabled) {color:var(--muted); cursor:default}
+#socket {color:var(--wine); border-color:#dec6ca; background:#fff}
+#socket[aria-pressed=true] {color:white; background:var(--wine); border-color:var(--wine)}
+#boards {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  flex:1 0 310px; gap:14px; min-height:0; position:relative;
+}
+#boards.single {grid-template-columns:minmax(0,1fr)}
+#boards.reverse #cardA {order:1}
+figure {
+  display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden;
+  border:1px solid #dcd5d3; border-radius:11px; background:white;
+}
+figcaption {gap:7px; padding:7px 13px; border-bottom:1px solid #e3ddda; font-size:13px}
+figcaption strong {font-weight:590; letter-spacing:.02em}
+.badge {
+  display:inline-grid; place-items:center; margin-right:8px; border-radius:5px; font:600 12px/1 var(--mono);
+  color:white; background:#564b56; height:22px; width:22px;
+}
+#cardB .badge {background:var(--wine)}
+.count {font:12px var(--mono); color:var(--muted); letter-spacing:.03em}
+.dock {
+  flex:1; min-height:0; position:relative;
+  background:radial-gradient(ellipse 82% 94% at 50% 43%,#fffdfa,#ece7e4);
+}
+#boards.black .dock {background:white}
+canvas {
+  position:absolute; inset:0; width:100%; height:100%; touch-action:none;
+  cursor:grab; user-select:none; -webkit-user-select:none; outline-offset:-3px;
+}
+canvas:focus-visible {outline-offset:-2px}
+canvas:active {cursor:grabbing}
+#notice {
+  position:absolute; inset:0; z-index:1; display:grid; place-items:center; padding:20px;
+  background:var(--paper); color:var(--wine); text-align:center;
+}
+.angles {gap:6px 18px; font-size:13px; flex-wrap:wrap}
+.angle {display:flex; gap:9px; align-items:center}
+.readout {gap:7px; position:relative; white-space:nowrap; color:var(--muted)}
+.readout input {
+  width:74px; height:33px; padding:4px 18px 4px 4px; text-align:right;
+  font:14px var(--mono); color:var(--ink); border-radius:6px; border:1px solid var(--line);
+  background:white; font-variant-numeric:tabular-nums; appearance:textfield; -moz-appearance:textfield;
+}
+.readout input::-webkit-inner-spin-button,.readout input::-webkit-outer-spin-button {-webkit-appearance:none; margin:0}
+.readout::after {position:absolute; content:"°"; right:7px; font:14px var(--mono); pointer-events:none}
+.angle nav {gap:1px; background:transparent; padding:0}
+.angle button {
+  font-variant-numeric:tabular-nums; padding:5px 7px;
+  min-width:38px; font-size:13px; border-radius:5px;
+}
+.angle button[aria-pressed=true] {color:var(--wine); background:#f4e5e6; border-color:#debabf; font-weight:600}
+#yawSteps button[data-value="0"],#pitchSteps button[data-value="0"] {font-weight:600}
+footer {gap:8px; border-top:1px solid var(--line); padding-top:8px}
+.scale {padding:2px; gap:1px; flex-shrink:0}
+.scale button {min-height:27px; padding:3px 9px; font-size:13px; font-variant-numeric:tabular-nums}
+#zoomValue {min-width:60px; font:13px var(--mono)}
+#resetFrame {border-left:1px solid var(--line)}
+.mobile {display:none}
+@media(max-width:1220px) {
+  header {min-height:56px}
+  main {gap:8px}
+  .angles {flex-wrap:wrap; gap:4px 10px}
+  .angle {flex:1 1 auto}
+  .angle nav {flex:1; justify-content:space-between}
+  .angle button {padding-inline:5px}
+  .row {gap:6px 8px}
+  .row .control {gap:6px}
+  .row button {padding-inline:8px}
+  .tag {display:none}
+  .switches {gap:9px}
+}
+@media(max-width:970px) {
+  .brand small,.legend {display:none}
+  .row {justify-content:flex-start}
+  .switches {flex:1; justify-content:space-between; max-width:450px}
+  #boards {gap:8px}
+  .count {font-size:11px}
+  .actions,.brand {gap:7px}
+}
+@media(max-width:740px) {
+  main {width:calc(100% - 24px); gap:9px; height:auto; min-height:100vh; min-height:100svh}
+  h1 {font-size:18px}
+  .mark {height:28px; width:23px}
+  header {flex-wrap:wrap; justify-content:center; gap:6px; padding:8px 0}
+  .brand {flex:1 0 100%; justify-content:center}
+  .brand small {display:block; font-size:12px; padding-left:9px}
+  .actions {flex:1; justify-content:space-between}
+  button,.actions button {font-size:13px; padding-inline:7px}
+  .actions svg {margin-right:3px}
+  .row {justify-content:space-between; gap:5px}
+  .row button {padding-inline:7px}
+  #boards {flex-basis:clamp(235px,64vw,430px)}
+  #boards.single {flex-basis:clamp(330px,92vw,550px)}
+  .count {display:none}
+  figcaption {padding:5px 8px; font-size:12px}
+  .badge {margin-right:6px; height:20px; width:20px}
+  .angles {display:grid; grid-template-columns:minmax(0,1fr); gap:8px}
+  .angle {flex-wrap:wrap; gap:4px 8px}
+  .angle nav {display:grid; flex:1 0 72%; gap:2px; grid-template-columns:repeat(7,minmax(0,1fr))}
+  #pitchSteps {grid-template-columns:repeat(6,minmax(0,1fr))}
+  .angle button {min-width:0; padding:4px 2px; font-size:12px}
+  .readout {gap:5px; font-size:12px}
+  .readout input {width:68px; font-size:13px}
+  .desktop {display:none}
+  .mobile {display:inline}
+  footer {flex-wrap:wrap}
+}
+@media(max-width:490px) {
+  .row .control:first-child {width:100%}
+  #focus {width:100%}
+  #focus button {flex:1}
+  .row button {padding-inline:5px}
+  .switches {min-width:100%; gap:5px; font-size:12px}
+  .switches label {gap:4px}
+  #boards {gap:5px}
+  .angle nav {flex-basis:100%; background:#f3f0ee; padding:2px}
+  .angle {justify-content:space-between}
+  .angle::before {content:""; order:1; flex:1; border-top:1px solid var(--line)}
+  .angle nav {order:2}
+  footer {justify-content:center}
+}
+@media(max-width:385px) {
+  .actions button,.row button {padding-inline:5px; font-size:12px}
+  .actions svg {display:none}
+  .row .control {flex-grow:1}
+  .row nav,.row nav button {flex:1}
+  .switches input {height:13px; width:13px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 40" aria-hidden="true">
+        <path d="M16 2 30 20 16 38 2 20Z" fill="none" stroke="#b3884e" stroke-width="1.4"/>
+        <path d="M16 6 27 20 16 34 5 20Z" fill="currentColor"/>
+        <path d="m16 10 1.7 7.8L23 20l-5.3 2.2L16 30l-1.7-7.8L9 20l5.3-2.2Z" fill="#fff3d7"/>
+      </svg>
+      <h1>惠惠 · 红魔校服</h1><small>1E 头部对照</small>
+    </div>
+    <div class="actions">
+      <nav id="layout" aria-label="显示版本">
+        <button data-value="pair">双屏</button>
+        <button data-value="A">仅 A</button>
+        <button data-value="B">仅 B</button>
+      </nav>
+      <button class="outlined" id="swap" title="双屏时交换左右，单屏时切换版本">
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 5h13l-3.5-3.5M16 13H3l3.5 3.5"/></svg>交换</button>
+      <button class="outlined" id="reset" title="恢复默认镜头、分件和双屏顺序">
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a6.4 6.4 0 1 1 .8 6M3 2v5h5"/></svg>全部复位</button>
+    </div>
+  </header>
+  <div class="row">
+    <div class="control"><span class="tag">取景</span>
+      <nav id="focus" aria-label="取景范围">
+        <button data-value="head">头部</button><button data-value="eyes">眉眼</button>
+        <button data-value="shell" title="仅看头部与耳朵的基础几何，切回头部可恢复分件">裸头</button>
+        <button data-value="bust" title="包含完整帽檐和胸前发束的取景范围">胸像</button><button data-value="full">全身</button>
+      </nav>
+    </div>
+    <div class="control"><span class="tag">镜头</span>
+      <nav id="lens" aria-label="投影方式">
+        <button data-value="ortho">正交</button><button data-value="85" title="85 mm 透视，基于全画幅 24 mm 竖向视角">85 mm 透视</button>
+      </nav>
+    </div>
+    <div class="control"><span class="tag">表面</span>
+      <nav id="mode" aria-label="表面显示">
+        <button data-value="toon" title="原始分色与简化光照">分色</button><button data-value="flat" title="仅显示基础色">平涂</button>
+        <button data-value="clay">灰模</button><button data-value="black" title="纯黑轮廓与纯白背景">剪影</button>
+      </nav>
+    </div>
+    <div class="switches" role="group" aria-label="可见分件">
+      <label title="在胸像取景下可以看到完整魔导帽"><input type="checkbox" id="hat">魔导帽</label>
+      <label><input type="checkbox" id="hair" checked>头发</label>
+      <label><input type="checkbox" id="eyes" checked>眼片</label>
+      <label><input type="checkbox" id="brows" checked>眉睫</label>
+      <button id="socket" title="隐藏眼片、反光与眉睫，再按一次恢复">看眼眶</button>
+    </div>
+  </div>
+  <div id="boards">
+    <figure id="cardA">
+      <figcaption><strong><span class="badge">A</span>原版 · 1A–1D</strong><span class="count">%%TRISA%% tris</span></figcaption>
+      <div class="dock"><canvas id="base" tabindex="0" aria-label="A 原版模型，拖动或按方向键调整同步视角"></canvas></div>
+    </figure>
+    <figure id="cardB">
+      <figcaption><strong><span class="badge">B</span>修订版 · 1E</strong><span class="count">%%TRISB%% tris</span></figcaption>
+      <div class="dock"><canvas id="revision" tabindex="0" aria-label="B 修订模型，拖动或按方向键调整同步视角"></canvas></div>
+    </figure>
+    <div id="notice" role="status">正在读取两版模型…</div>
+    <noscript>请启用 JavaScript 以使用离线审阅器。</noscript>
+  </div>
+  <div class="angles">
+    <div class="angle">
+      <label class="readout">偏航<input id="yaw" type="number" min="-180" max="180" step="0.1" value="45" aria-label="偏航角度"></label>
+      <nav id="yawSteps" aria-label="偏航预设">
+        <button data-value="-90">−90°</button><button data-value="-75">−75°</button><button data-value="-60">−60°</button>
+        <button data-value="-45">−45°</button><button data-value="-30">−30°</button><button data-value="-15">−15°</button>
+        <button data-value="0">正面</button><button data-value="15">+15°</button><button data-value="30">+30°</button>
+        <button data-value="45">+45°</button><button data-value="60">+60°</button><button data-value="75">+75°</button>
+        <button data-value="90">+90°</button><button data-value="180">背面</button>
+      </nav>
+    </div>
+    <div class="angle">
+      <label class="readout">俯仰<input id="pitch" type="number" min="-90" max="90" step="0.1" value="0" aria-label="俯仰角度，正值俯视，负值仰视" title="正值俯视，负值仰视"></label>
+      <nav id="pitchSteps" aria-label="俯仰预设">
+        <button data-value="-15">仰15°</button><button data-value="0">平视</button>
+        <button data-value="10">俯10°</button><button data-value="15">俯15°</button>
+        <button data-value="25">俯25°</button><button data-value="35">俯35°</button>
+      </nav>
+    </div>
+  </div>
+  <footer>
+    <span class="desktop">拖动旋转　·　滚轮缩放　·　Shift 或右键拖动平移　·　双击居中　·　方向键微调</span>
+    <span class="mobile">拖动旋转 · 双指缩放和平移</span>
+    <span class="legend">离线静态网格　/　同机位 · 同光照</span>
+    <div class="scale" role="group" aria-label="同步缩放">
+      <button id="minus" aria-label="缩小">−</button><button id="zoomValue" title="缩放恢复到 100%">100%</button>
+      <button id="plus" aria-label="放大">＋</button><button id="resetFrame" title="缩放复位并居中，不改变角度">居中</button>
+    </div>
+  </footer>
+</main>
+<script>
+'use strict';
+const scenes = %%SCENES%%;
+const stride = %%STRIDE%%;
+const expectedLength = %%LENGTH%%;
+const payload = '%%BYTES%%';
+const $ = selector => document.querySelector(selector);
+const all = selector => Array.from(document.querySelectorAll(selector));
+const notice = $('#notice');
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+const rounded = x => Math.round(x * 10) / 10;
+const rad = x => x * Math.PI / 180;
+const initial = {
+  yaw:45, pitch:0, zoom:1, dx:0, dy:0, focus:'head', lens:'ortho',
+  layout:'pair', reverse:false, mode:'toon', hat:false, hair:true, eyes:true, brows:true
+};
+const state = {...initial};
+const layers = ['hat', 'hair', 'eyes', 'brows'];
+const groups = ['layout', 'focus', 'lens', 'mode'];
+const panels = [];
+const lost = new Set();
+// Shared studio axes. Each entry gives centre Y/Z, vertical span and minimum
+// width in mm. The 85 mm camera stays fixed during screen zoom and pan.
+const framing = {
+  head:[-32, 1350, 370, 352],
+  eyes:[-89, 1337, 176, 210],
+  bust:[-32, 1270, 800, 720],
+  full:[0, 820, 1800, 875]
+};
+framing.shell = framing.head;
+const vertex = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 P;
+layout(location=1) in vec3 N;
+layout(location=2) in vec3 C;
+layout(location=3) in vec2 M;
+uniform vec3 rightAxis, upAxis, towardEye, origin;
+uniform vec4 frame;
+uniform float cameraDistance;
+out vec3 normal, base, view;
+out vec2 strength;
+void main() {
+  vec3 p = P - origin;
+  vec2 screenPos = vec2(dot(p, rightAxis), dot(p, upAxis)) * frame.xy;
+  float depth = dot(p, towardEye);
+  float w = 1.0;
+  float z = -depth / 2400.0;
+  view = towardEye;
+  if (cameraDistance > 0.0) {
+    float nearPlane = 0.15 * cameraDistance;
+    float farPlane = cameraDistance + 2400.0;
+    float q = cameraDistance - depth;
+    w = q / cameraDistance;
+    z = ((farPlane + nearPlane) * w - 2.0 * farPlane * nearPlane / cameraDistance)
+        / (farPlane - nearPlane);
+    view = towardEye * cameraDistance - p;
+  }
+  gl_Position = vec4(screenPos + frame.zw * w, z, w);
+  normal = N;
+  base = C;
+  strength = M / 127.0;
+}`;
+const fragment = `#version 300 es
+precision highp float;
+uniform int mode;
+in vec3 normal, base, view;
+in vec2 strength;
+out vec4 col;
+void main() {
+  if (mode == 3) { col = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  if (mode == 1) { col = vec4(base, 1.0); return; }
+  vec3 n = normalize(normal);
+  float v = dot(n, normalize(view));
+  if (v < 0.0) n = -n;
+  v = abs(v);
+  float light = dot(n, normalize(vec3(-0.39, -0.74, 0.56)));
+  float edge = 1.0 - smoothstep(0.02, 0.17, v);
+  if (mode == 2) {
+    float q = 0.55 + 0.45 * clamp(light * 0.74 + 0.32, 0.0, 1.0);
+    col = vec4(vec3(224.0 / 255.0) * q * (1.0 - 0.16 * edge), 1.0);
+    return;
+  }
+  float q = 1.0 - strength.x * (
+      0.107 * (1.0 - smoothstep(0.12, 0.263, light))
+    + 0.086 * (1.0 - clamp(light * 0.76 + 0.22, 0.0, 1.0))
+    + 0.030 * (1.0 - v));
+  col = vec4(base * q * (1.0 - 0.26 * strength.y * edge), 1.0);
+}`;
+
+function basis() {
+  const yaw = rad(state.yaw), pitch = rad(state.pitch);
+  const c = Math.cos(yaw), s = Math.sin(yaw), a = Math.sin(pitch), b = Math.cos(pitch);
+  return [[c, s, 0], [-s * a, c * a, b], [s * b, -c * b, a]];
+}
+
+function renderer(canvas, ranges, bytes) {
+  const gl = canvas.getContext('webgl2', {antialias:true, alpha:true, preserveDrawingBuffer:true});
+  if (!gl) throw Error('没有可用的 WebGL 2 上下文，请检查浏览器的硬件加速设置');
+  const program = gl.createProgram();
+  for (const [kind, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(kind);
+    gl.shaderSource(shader, code);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  const attr = [
+    [3, gl.FLOAT, false, 0],
+    [3, gl.SHORT, true, 12],
+    [3, gl.UNSIGNED_BYTE, true, 18],
+    [2, gl.UNSIGNED_BYTE, false, 21]
+  ];
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
+  attr.forEach(([count, kind, normalized, offset], i) => {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i, count, kind, normalized, stride, offset);
+  });
+  const loc = {};
+  for (const key of ['rightAxis','upAxis','towardEye','origin','cameraDistance','frame','mode']) {
+    loc[key] = gl.getUniformLocation(program, key);
+  }
+  gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.DITHER);
+  if (gl.getError() !== gl.NO_ERROR) throw Error('无法创建网格缓冲区');
+  return function draw([right, up, front]) {
+    if (!canvas.clientWidth || !canvas.clientHeight) return;
+    const dpi = Math.min(2, window.devicePixelRatio || 1, 4096 / Math.max(canvas.clientWidth, canvas.clientHeight));
+    const width = Math.max(1, Math.round(canvas.clientWidth * dpi));
+    const height = Math.max(1, Math.round(canvas.clientHeight * dpi));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const [cy, cz, span, minWidth] = framing[state.focus];
+    const aspect = width / height;
+    const h = Math.max(span, minWidth / aspect) / state.zoom;
+    const clear = state.mode === 'black' ? 1 : 0;
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(clear, clear, clear, clear);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(program);
+    gl.uniform3fv(loc.rightAxis, right);
+    gl.uniform3fv(loc.upAxis, up);
+    gl.uniform3fv(loc.towardEye, front);
+    gl.uniform3f(loc.origin, 0, cy, cz);
+    gl.uniform1f(loc.cameraDistance, state.lens === '85' ? span * 85 / 24 : 0);
+    gl.uniform4f(loc.frame, 2 / (h * aspect), 2 / h, state.dx, state.dy);
+    gl.uniform1i(loc.mode, {toon:0, flat:1, clay:2, black:3}[state.mode]);
+    for (const [key, [start, count]] of Object.entries(ranges)) {
+      const visible = state.focus === 'shell' ? key === 'shell' : state[key] !== false;
+      if (visible) gl.drawArrays(gl.TRIANGLES, start, count);
+    }
+  };
+}
+
+function pressed(button, value) {
+  const expected = String(value);
+  if (button.getAttribute('aria-pressed') !== expected) button.setAttribute('aria-pressed', expected);
+}
+
+function select(group, value) {
+  for (const b of all('#' + group + ' button')) pressed(b, b.dataset.value === String(value));
+}
+
+function syncControls() {
+  const single = state.layout !== 'pair';
+  $('#cardA').hidden = state.layout === 'B';
+  $('#cardB').hidden = state.layout === 'A';
+  $('#boards').classList.toggle('single', single);
+  $('#boards').classList.toggle('reverse', state.reverse);
+  $('#boards').classList.toggle('black', state.mode === 'black');
+  for (const key of groups) select(key, state[key]);
+  const bare = state.focus === 'shell';
+  for (const key of layers) {
+    const input = $('#' + key);
+    input.disabled = bare;
+    input.checked = !bare && state[key];
+  }
+  $('#socket').disabled = bare;
+  pressed($('#socket'), !bare && !state.eyes && !state.brows);
+  for (const key of ['yaw', 'pitch']) {
+    const input = $('#' + key);
+    if (document.activeElement !== input) input.value = rounded(state[key]);
+    select(key + 'Steps', key === 'yaw' && state.yaw === -180 ? 180 : rounded(state[key]));
+  }
+  $('#zoomValue').textContent = Math.round(state.zoom * 100) + '%';
+  $('#minus').disabled = state.zoom <= 0.4;
+  $('#plus').disabled = state.zoom >= 8;
+}
+
+function report(error) {
+  notice.hidden = false;
+  notice.textContent = error.message + '。也可查看随附的静态对照图。';
+}
+
+let pending = false;
+function redraw() {
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    if (lost.size) return;
+    try {
+      syncControls();
+      const axes = basis();
+      for (const panel of panels) panel.draw(axes);
+    } catch (err) { report(err); }
+  });
+}
+
+function frameReset() {
+  Object.assign(state, {dx:0, dy:0, zoom:1});
+  redraw();
+}
+
+function orbit(yaw, pitch) {
+  state.yaw = yaw >= -180 && yaw <= 180 ? yaw : ((yaw % 360) + 540) % 360 - 180;
+  state.pitch = clamp(pitch, -90, 90);
+  redraw();
+}
+
+function zoomAt(factor, x = 0, y = 0) {
+  const next = clamp(state.zoom * factor, 0.4, 8);
+  state.dx = x + (state.dx - x) * next / state.zoom;
+  state.dy = y + (state.dy - y) * next / state.zoom;
+  state.zoom = next;
+  redraw();
+}
+
+function pan(x, y, canvas) {
+  state.dx += 2 * x / canvas.clientWidth;
+  state.dy -= 2 * y / canvas.clientHeight;
+  redraw();
+}
+
+function interact(canvas) {
+  const pointers = new Map();
+  const unit = (x, y) => {
+    const box = canvas.getBoundingClientRect();
+    return [2 * (x - box.left) / box.width - 1, 1 - 2 * (y - box.top) / box.height];
+  };
+  const pair = () => {
+    const [p, q] = pointers.values();
+    return [(p.x + q.x) / 2, (p.y + q.y) / 2, Math.max(1, Math.hypot(p.x - q.x, p.y - q.y))];
+  };
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  canvas.addEventListener('pointerdown', event => {
+    canvas.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, {x:event.clientX, y:event.clientY, pan:event.button !== 0});
+  });
+  canvas.addEventListener('pointermove', event => {
+    const p = pointers.get(event.pointerId);
+    if (!p || pointers.size > 2) return;
+    const previous = pointers.size === 2 ? pair() : null;
+    const dx = event.clientX - p.x, dy = event.clientY - p.y;
+    p.x = event.clientX;
+    p.y = event.clientY;
+    if (previous) {
+      const [x, y, d] = pair();
+      zoomAt(d / previous[2], ...unit(previous[0], previous[1]));
+      pan(x - previous[0], y - previous[1], canvas);
+    } else if (event.shiftKey || p.pan) {
+      pan(dx, dy, canvas);
+    } else {
+      orbit(state.yaw - dx * 0.4, state.pitch + dy * 0.32);
+    }
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(event, e => pointers.delete(e.pointerId));
+  }
+  canvas.addEventListener('dblclick', frameReset);
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    const speed = [0.00145, 0.04, 0.25][event.deltaMode] || 0.00145;
+    zoomAt(Math.exp(-event.deltaY * speed), ...unit(event.clientX, event.clientY));
+  }, {passive:false});
+  canvas.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 5 : 1;
+    const arrow = {ArrowLeft:[-step,0], ArrowRight:[step,0], ArrowDown:[0,-step], ArrowUp:[0,step]}[event.key];
+    if (arrow) orbit(state.yaw + arrow[0], state.pitch + arrow[1]);
+    else if (event.key === '+' || event.key === '=') zoomAt(1.2);
+    else if (event.key === '-') zoomAt(1 / 1.2);
+    else if (event.key === 'Home') frameReset();
+    else return;
+    event.preventDefault();
+  });
+  new ResizeObserver(redraw).observe(canvas);
+}
+
+function controls() {
+  for (const group of groups) {
+    for (const button of all('#' + group + ' button')) {
+      button.onclick = () => {
+        state[group] = button.dataset.value;
+        if (group === 'focus') frameReset();
+        else redraw();
+      };
+    }
+  }
+  $('#swap').onclick = () => {
+    if (state.layout === 'pair') state.reverse = !state.reverse;
+    else state.layout = state.layout === 'A' ? 'B' : 'A';
+    redraw();
+  };
+  $('#reset').onclick = () => { Object.assign(state, initial); redraw(); };
+  $('#resetFrame').onclick = frameReset;
+  $('#plus').onclick = () => zoomAt(1.2);
+  $('#minus').onclick = () => zoomAt(1 / 1.2);
+  $('#zoomValue').onclick = () => zoomAt(1 / state.zoom);
+  for (const key of layers) {
+    const field = $('#' + key);
+    field.onchange = () => { state[key] = field.checked; redraw(); };
+  }
+  let previousEyes = [true, true];
+  $('#socket').onclick = () => {
+    if (state.eyes || state.brows) {
+      previousEyes = [state.eyes, state.brows];
+      state.eyes = state.brows = false;
+    } else {
+      [state.eyes, state.brows] = previousEyes;
+    }
+    redraw();
+  };
+  for (const key of ['yaw', 'pitch']) {
+    const input = $('#' + key);
+    const set = v => {
+      if (key === 'yaw') orbit(v, state.pitch);
+      else orbit(state.yaw, v);
+    };
+    for (const button of all('#' + key + 'Steps button')) button.onclick = () => set(+button.dataset.value);
+    input.oninput = () => {
+      const value = input.valueAsNumber;
+      if (Number.isFinite(value) && value >= +input.min && value <= +input.max) set(rounded(value));
+    };
+    input.onchange = () => {
+      if (Number.isFinite(input.valueAsNumber)) set(rounded(clamp(input.valueAsNumber, +input.min, +input.max)));
+      input.value = rounded(state[key]);
+    };
+    input.onblur = () => { input.value = rounded(state[key]); };
+    input.onkeydown = event => { if (event.key === 'Enter') input.blur(); };
+  }
+}
+
+async function boot() {
+  try {
+    if (typeof DecompressionStream !== 'function') throw Error('当前浏览器不支持内置解压，请使用新版浏览器');
+    const packed = atob(payload);
+    const raw = new Uint8Array(packed.length);
+    for (let i = 0; i < packed.length; i++) raw[i] = packed.charCodeAt(i);
+    const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'));
+    const bytes = await new Response(stream).arrayBuffer();
+    if (bytes.byteLength !== expectedLength) throw Error('模型数据长度异常');
+    for (const ranges of scenes) {
+      for (const [start, count] of Object.values(ranges)) {
+        if (count % 3 || (start + count) * stride > bytes.byteLength) throw Error('模型网格范围异常');
+      }
+    }
+    for (const [i, canvas] of all('#boards canvas').entries()) {
+      const create = () => renderer(canvas, scenes[i], bytes);
+      const panel = {draw:create()};
+      panels.push(panel);
+      canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        lost.add(canvas);
+        notice.hidden = false;
+        notice.textContent = '图形上下文暂停，正在等待浏览器恢复…';
+      });
+      canvas.addEventListener('webglcontextrestored', () => {
+        try {
+          panel.draw = create();
+          lost.delete(canvas);
+          notice.hidden = lost.size === 0;
+          redraw();
+        } catch (err) { report(err); }
+      });
+      interact(canvas);
+    }
+    controls();
+    window.addEventListener('resize', redraw);
+    notice.hidden = true;
+    redraw();
+  } catch (err) { report(err); }
+}
+boot();
+</script>
+</body>
+</html>

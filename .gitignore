@@ -44,3 +44,46 @@ doc/megumin_persona/
 Megumin_Desktop_Pet/.build/
 Megumin_Desktop_Pet/.swiftpm/
 Megumin_Desktop_Pet/build/
+
+# Local speech weights, auditions, annotation data and generated review pages
+*.safetensors
+/Megumin_Live2D_Studio/data/sbv2_prosody_audition/
+/Megumin_Live2D_Studio/data/tts_phase1_audition/
+/tools/tts_phase3_relabel/**/*
+!/tools/tts_phase3_relabel/**/
+!/tools/tts_phase3_relabel/**/*.py
+!/tools/tts_phase3_relabel/**/*.sh
+!/tools/tts_phase3_relabel/**/*.cjs
+!/tools/tts_phase3_relabel/**/*.js
+!/tools/tts_phase3_relabel/review.html
+/tools/tts_phase3_relabel/review_data.js
+
+# School modeling uses local meshes, media, reports and external service records.
+/doc/3d-school/**/*
+!/doc/3d-school/**/
+!/doc/3d-school/*.md
+!/doc/3d-school/school-inventory.json
+!/doc/3d-school/**/*.py
+!/doc/3d-school/**/*.swift
+!/doc/3d-school/**/*.cpp
+!/doc/3d-school/**/*.hpp
+!/doc/3d-school/**/*.mm
+!/doc/3d-school/**/*.sh
+!/doc/3d-school/**/*.zsh
+!/doc/3d-school/**/*.css
+!/doc/3d-school/**/*.js
+!/doc/3d-school/**/*.mjs
+!/doc/3d-school/**/*.cjs
+!/doc/3d-school/**/viewer.template.html
+/doc/3d-school/**/data.js
+
+# Keep original handoffs local. Share redacted progress notes in doc/progress/.
+/doc/handoffs/companion-2026-12-24/
+/doc/handoffs/*-prompt.txt
+/doc/handoffs/*-measurements.json
+/doc/handoffs/*.tar.gz
+/doc/handoffs/2026-12-26-l3-video-requests.csv
+/doc/handoffs/2026-12-17-sbv2-*.md
+/doc/handoffs/2026-12-24-*.md
+/doc/handoffs/2026-12-25-l3-video-*.md
+/doc/handoffs/2026-12-26-l3-*.md
