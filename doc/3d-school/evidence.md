@@ -9,12 +9,12 @@
 | 证据 | 实际能回答的问题 | 不能据此推断的内容 |
 |---|---|---|
 | [运行入口](../../Megumin_Live2D_Studio/server.py) 中 `MODEL_DIR`、`COSTUME_OUTFITS`、`default_outfit` | 对应 `school_outfit`，唯一载体 `Megumin_School_Outfit`，`supports_slots=False`。启动加载播放 `00_Wait_01`。手动切回校服且启用亮相时才默认播放 `00_Pride_01`，由[舞台模块](../../Megumin_Live2D_Studio/js/live2d-stage.js)处理 | 模型内部可隐藏分件不要求产品开放换装 |
-| [现役模型描述](../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin%20%28Explosive%20Devotion%29.model3.json)及其 `.moc3` | 项目内置 Cubism Core 5.1.0 解码得到画布 3000×4500、103 参数、18 部件、186 个可绘制网格 | 平面顶点、绘制顺序和变形参数不能直接给出身体厚度、遮挡面的拓扑或骨轴 |
-| [主贴图](../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/textures/texture_00.png)和[腿靴贴图](../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/textures/texture_01.png) | 均为 2048×2048。当前第二张仅由 `ArtMesh27`、`ArtMesh63` 引用。根目录 `Megumin_Live2d.zip` 同名校服只列第一张，其字节与现役第一张相同。[补腿记录](../task6/spec.md)与本次检查相符 | 不能从旧压缩包取得现役全腿外观。第二张没有腿围、鞋楦、脚踝轴或后跟深度信息 |
-| [全身](../../Megumin_3D_Reference/00_live2d_originals/live2d_fullbody_front.png)、[半身](../../Megumin_3D_Reference/00_live2d_originals/live2d_halfbody_front.png)、[脸帽](../../Megumin_3D_Reference/00_live2d_originals/live2d_face_hat_closeup.png)、[腿靴](../../Megumin_3D_Reference/00_live2d_originals/live2d_legs_boots_highres.png) | 247×567、345×600、335×295、654×1226。看工作台气质、色块、帽檐线、领带、手势和靴口 | 原型图的手叉腰、帽檐斜率和膝部错位属于姿势因素，不应写死进对称骨架 |
-| [图 01 主四视图](../../Megumin_3D_Reference/01_views_and_details/01_turnaround_4view_apose.jpg)与[图 02 内搭](../../Megumin_3D_Reference/01_views_and_details/02_turnaround_inner_no_hat_coat.jpg) | 图 01 统领正侧背比例与服装关系。图 02 补发冠、后领和袖下 | 均为 AI 生成设定，无法证明后脑深度和服装裁片唯一正确。每个全身只占整张图的一部分 |
-| [图 03 头帽](../../Megumin_3D_Reference/01_views_and_details/03_detail_head_face_hat.jpg)、[图 04 服饰](../../Megumin_3D_Reference/01_views_and_details/04_detail_upper_outfit_accessories.jpg)、[图 05 腿靴](../../Megumin_3D_Reference/01_views_and_details/05_detail_legs_boots_360.jpg) | 和图 01、02 同为 1344×756。用于检查帽底、眉眼、金扣、袖口、鞋底等 | 图 04 手背局部省略方孔，下摆局部只展示一枚橙菱。按图 01 和实模保留方孔及双侧橙菱。图 03 把害羞和虚脱画在一格，驱动必须分开 |
-| [设定包](../../Megumin_3D_Reference/character_spec.md)及[数据表](../../Megumin_3D_Reference/character_spec.json) | 17 个纵向地标、36 色、6 组分件、坐标与不对称约束 | 其中多项米制值来自原型图片换算。表里的 96 和物理链清单不能当作当前二进制模型的完整导出 |
+| 现役模型描述（本地资源 `../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin%20%28Explosive%20Devotion%29.model3.json`）及其 `.moc3` | 项目内置 Cubism Core 5.1.0 解码得到画布 3000×4500、103 参数、18 部件、186 个可绘制网格 | 平面顶点、绘制顺序和变形参数不能直接给出身体厚度、遮挡面的拓扑或骨轴 |
+| 主贴图（本地资源 `../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/textures/texture_00.png`）和腿靴贴图（本地资源 `../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/textures/texture_01.png`） | 均为 2048×2048。当前第二张仅由 `ArtMesh27`、`ArtMesh63` 引用。根目录 `Megumin_Live2d.zip` 同名校服只列第一张，其字节与现役第一张相同。[补腿记录](../task6/spec.md)与本次检查相符 | 不能从旧压缩包取得现役全腿外观。第二张没有腿围、鞋楦、脚踝轴或后跟深度信息 |
+| 全身（本地资源 `../../Megumin_3D_Reference/00_live2d_originals/live2d_fullbody_front.png`）、半身（本地资源 `../../Megumin_3D_Reference/00_live2d_originals/live2d_halfbody_front.png`）、脸帽（本地资源 `../../Megumin_3D_Reference/00_live2d_originals/live2d_face_hat_closeup.png`）、腿靴（本地资源 `../../Megumin_3D_Reference/00_live2d_originals/live2d_legs_boots_highres.png`） | 247×567、345×600、335×295、654×1226。看工作台气质、色块、帽檐线、领带、手势和靴口 | 原型图的手叉腰、帽檐斜率和膝部错位属于姿势因素，不应写死进对称骨架 |
+| 图 01 主四视图（本地资源 `../../Megumin_3D_Reference/01_views_and_details/01_turnaround_4view_apose.jpg`）与图 02 内搭（本地资源 `../../Megumin_3D_Reference/01_views_and_details/02_turnaround_inner_no_hat_coat.jpg`） | 图 01 统领正侧背比例与服装关系。图 02 补发冠、后领和袖下 | 均为 AI 生成设定，无法证明后脑深度和服装裁片唯一正确。每个全身只占整张图的一部分 |
+| 图 03 头帽（本地资源 `../../Megumin_3D_Reference/01_views_and_details/03_detail_head_face_hat.jpg`）、图 04 服饰（本地资源 `../../Megumin_3D_Reference/01_views_and_details/04_detail_upper_outfit_accessories.jpg`）、图 05 腿靴（本地资源 `../../Megumin_3D_Reference/01_views_and_details/05_detail_legs_boots_360.jpg`） | 和图 01、02 同为 1344×756。用于检查帽底、眉眼、金扣、袖口、鞋底等 | 图 04 手背局部省略方孔，下摆局部只展示一枚橙菱。按图 01 和实模保留方孔及双侧橙菱。图 03 把害羞和虚脱画在一格，驱动必须分开 |
+| 设定包（本地资源 `../../Megumin_3D_Reference/character_spec.md`）及数据表（本地资源 `../../Megumin_3D_Reference/character_spec.json`） | 17 个纵向地标、36 色、6 组分件、坐标与不对称约束 | 其中多项米制值来自原型图片换算。表里的 96 和物理链清单不能当作当前二进制模型的完整导出 |
 
 本次按扩展名检查工作区模型材料与根目录 3 份 ZIP 的直接文件清单，未见可直接续作的 `.blend / .vrm / .fbx / .glb / .gltf / .pmx`，也未见 `.cmo3 / .can3 / .psd / .psb`。未对嵌套归档作穷举。当前最可靠的办法是重新构建立体表面、UV 和绑定，复用现有设计与表演的证据。
 
@@ -52,7 +52,7 @@
 <a id="performance"></a>
 ## 3　表演怎样分给骨骼、形态键和材质
 
-[校服动作目录](../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/motions/)有 31 个条目。排除 3 个无曲线的 `bound*`，剩余 19 个身体动作和 9 个表情叠加。`FileReferences.Expressions` 为空，叠加来自 `20_Expression_*`。按 [server.py](../../Megumin_Live2D_Studio/server.py) 的 `extract_expression_snapshot` 取参数曲线末值，唯独 `PARAM_LIGHT` 取绝对值最大的端点。索引保留相对默认值的差量项目清单，完整原曲线仍以文件为准。
+校服动作目录（本地资源 `../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/motions/`）有 31 个条目。排除 3 个无曲线的 `bound*`，剩余 19 个身体动作和 9 个表情叠加。`FileReferences.Expressions` 为空，叠加来自 `20_Expression_*`。按 [server.py](../../Megumin_Live2D_Studio/server.py) 的 `extract_expression_snapshot` 取参数曲线末值，唯独 `PARAM_LIGHT` 取绝对值最大的端点。索引保留相对默认值的差量项目清单，完整原曲线仍以文件为准。
 
 曲线 `Target=Parameter` 的 ID 去重为 96。实模多出的 7 个 ID 为帽前后、披风上下、裙、胸绳和领带摆动。下表覆盖 [全部 103 项](school-inventory.json)。分组为制作建议，数量按源参数计。
 
@@ -90,6 +90,6 @@
 
 ### 摆动来源
 
-[原物理文件](../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin%20%28Explosive%20Devotion%29.physics3.json)有 7 组、8 输出，含上下身 `FLUFFY`，没有直接的头发输出。设定 JSON 写成 6 条，设定文档拆成 7 类目标。[Studio 物理引擎](../../Megumin_Live2D_Studio/js/physics-engine.js) 的校服配置合计 12 路，4 路来自 `STANDARD_HAIR_4`，另 8 路来自校服。三者用途各异。
+原物理文件（本地资源 `../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin%20%28Explosive%20Devotion%29.physics3.json`）有 7 组、8 输出，含上下身 `FLUFFY`，没有直接的头发输出。设定 JSON 写成 6 条，设定文档拆成 7 类目标。[Studio 物理引擎](../../Megumin_Live2D_Studio/js/physics-engine.js) 的校服配置合计 12 路，4 路来自 `STANDARD_HAIR_4`，另 8 路来自校服。三者用途各异。
 
 取校服配置的频率作节奏先验。刘海 / 侧鬓 / 后发为 2.28 / 1.66 / 1.32 Hz，帽前 / 后为 1.88 / 1.24，胸结 / 领带为 2.34 / 1.76，披风上 / 下为 1.18 / 0.92，裙摆 1.48。其余两路见索引。使用同一短促转身的峰值时间、超调和回稳来调 [SpringBone](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_springBone-1.0/README.md)。不将 Hz 填入刚度字段，也不假定加载器支持布料自碰撞。
