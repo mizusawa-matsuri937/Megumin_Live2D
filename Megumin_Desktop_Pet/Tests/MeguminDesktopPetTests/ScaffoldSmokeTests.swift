@@ -73,16 +73,25 @@ final class ScaffoldSmokeTests: XCTestCase {
 
     func testSharedContractsAndSSEEnvelope() throws {
         XCTAssertEqual(SSEEventType.allCases.count, 18)
-        XCTAssertEqual(ModelProfile.allCases.count, 3)
+        XCTAssertEqual(ModelProfile.allCases.map(\.rawValue), [
+            "deepseek", "gemini_flash", "gemini_helium", "openai_luna", "openai_terra", "openai_chat"
+        ])
+        XCTAssertEqual(ModelProfile.geminiHelium.rawValue, "gemini_helium")
+        XCTAssertEqual(ModelProfile.geminiHelium.displayName, "Gemini Helium")
+        XCTAssertEqual(ModelProfile.geminiHelium.shortLabel, "Helium")
         XCTAssertEqual(ScreenAppCategory.allCases.count, 12)
         XCTAssertEqual(ProactiveEventType.allCases.count, 5)
         XCTAssertEqual(ScreenWatchMode.allCases.count, 5)
         XCTAssertNil(ScreenWatchMode.L0.pollIntervalSeconds)
         XCTAssertEqual(ScreenWatchMode.L1.pollIntervalSeconds, 45)
         XCTAssertEqual(ScreenWatchMode.L2.pollIntervalSeconds, 20)
-        XCTAssertEqual(ScreenWatchMode.L3.pollIntervalSeconds, 8)
+        let fastest = try XCTUnwrap(ScreenWatchMode.L3.pollIntervalSeconds)
+        XCTAssertGreaterThan(fastest, 0)
+        XCTAssertLessThan(fastest, 1)
+        XCTAssertEqual(ScreenWatchMode.L3.defaultCooldownSeconds, 0)
+        XCTAssertEqual(ScreenWatchMode.L3.cooldownRangeSeconds, 0...0)
         XCTAssertEqual(ScreenWatchMode.L4.pollIntervalSeconds, 1.5)
-        XCTAssertEqual(ScreenWatchMode.L4.displayName, "L4 · 超级模式（极速连拍 · 全场景出声）")
+        XCTAssertEqual(ScreenWatchMode.L4.displayName, "L4 · 超级模式（极速连拍）")
         XCTAssertEqual(ScreenWatchMode.L4.defaultCooldownSeconds, 0.0)
         XCTAssertEqual(ScreenWatchMode.L4.cooldownRangeSeconds, 0...0)
         XCTAssertTrue(ScreenWatchMode.L0.defaultCooldownSeconds.isInfinite)
@@ -124,11 +133,13 @@ final class ScaffoldSmokeTests: XCTestCase {
             attachmentId: nil,
             isFullscreen: true,
             voiceOverride: VoicePolicy.auto.rawValue,
-            frontmostCategory: ScreenAppCategory.video.rawValue
+            frontmostCategory: ScreenAppCategory.video.rawValue,
+            modelProfile: ModelProfile.openAILuna.rawValue
         )
         let encoded = try JSONEncoder().encode(trigger)
         let dict = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         XCTAssertEqual(dict["frontmost_category"] as? String, "video")
+        XCTAssertEqual(dict["model_profile"] as? String, "openai_luna")
         XCTAssertEqual(dict["is_fullscreen"] as? Bool, true)
         XCTAssertNil(dict["app_name"])
         XCTAssertNil(dict["reuse_last_vision"])
@@ -150,6 +161,7 @@ final class ScaffoldSmokeTests: XCTestCase {
         )
         let encodedFull = try JSONEncoder().encode(selfContained)
         let fullDict = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedFull) as? [String: Any])
+        XCTAssertNil(fullDict["model_profile"])
         XCTAssertEqual(fullDict["app_name"] as? String, "IINA")
         XCTAssertEqual(fullDict["bundle_id"] as? String, "com.colliderli.iina")
         XCTAssertEqual(fullDict["window_title"] as? String, "Match Live")
@@ -157,6 +169,47 @@ final class ScaffoldSmokeTests: XCTestCase {
         XCTAssertEqual(fullDict["frame_diff_score"] as? Double ?? -1, 0.004, accuracy: 1e-6)
         let decodedFull = try JSONDecoder().decode(ProactiveTriggerPayload.self, from: encodedFull)
         XCTAssertEqual(decodedFull, selfContained)
+
+        // Merged L3 inline_frame + inline OCR optional fields roundtrip cleanly while staying nil by default
+        let mergedL3 = ProactiveTriggerPayload(
+            clientId: "pet-main",
+            capturedAt: 1700000001.5,
+            eventType: ProactiveEventType.visualChange.rawValue,
+            screenMode: ScreenWatchMode.L3.rawValue,
+            eventContext: "IINA 的近期画面",
+            attachmentId: nil,
+            isFullscreen: false,
+            voiceOverride: VoicePolicy.auto.rawValue,
+            frontmostCategory: ScreenAppCategory.video.rawValue,
+            appName: "IINA",
+            bundleId: "com.colliderli.iina",
+            windowTitle: "Konosuba EP01",
+            reuseLastVision: false,
+            frameDiffScore: 0.22,
+            modelProfile: ModelProfile.geminiFlash.rawValue,
+            inlineFrame: InlineScreenFramePayload(
+                clientId: "pet-main",
+                source: "screen_auto",
+                mimeType: "image/jpeg",
+                dataB64: "/9j/4AAQ",
+                width: 896,
+                height: 504,
+                precedingFrames: [InlinePriorScreenFrame(secondsAgo: 1.5, dataB64: "/9j/4AAQ")]
+            ),
+            ocrText: "吾名惠惠",
+            ocrCharCount: 4,
+            ocrCharDensity: 0.35
+        )
+        let encodedMerged = try JSONEncoder().encode(mergedL3)
+        let mergedDict = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedMerged) as? [String: Any])
+        XCTAssertEqual(mergedDict["ocr_text"] as? String, "吾名惠惠")
+        XCTAssertEqual(mergedDict["ocr_char_count"] as? Int, 4)
+        XCTAssertEqual(mergedDict["ocr_char_density"] as? Double ?? -1, 0.35, accuracy: 1e-6)
+        let inlineDict = try XCTUnwrap(mergedDict["inline_frame"] as? [String: Any])
+        XCTAssertEqual(inlineDict["width"] as? Int, 896)
+        XCTAssertEqual((inlineDict["preceding_frames"] as? [[String: Any]])?.count, 1)
+        let decodedMerged = try JSONDecoder().decode(ProactiveTriggerPayload.self, from: encodedMerged)
+        XCTAssertEqual(decodedMerged, mergedL3)
 
         // PetBusyState quiet window (including L4 quietSeconds = 0.0 bypass while keeping strict active blocks)
         let t0 = Date(timeIntervalSince1970: 1000)
@@ -277,7 +330,7 @@ final class ScaffoldSmokeTests: XCTestCase {
             "RegionCaptureOverlayController",
             "Megumin_Live2D_Studio_Tests",
             "Sources/MeguminDesktopPet/ScreenPerceptionEngine.swift",
-            "/Users/aqua_night/codex_project/Megumin_Live2D/README.md",
+            "/Users/example/codex_project/Megumin_Live2D/README.md",
             "http://127.0.0.1:8790/api/status",
             "550e8400-e29b-41d4-a716-446655440000",
             "task-123456789012",

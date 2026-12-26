@@ -7,14 +7,14 @@ import XCTest
 
 // MARK: - Shared Test Doubles
 
-private struct RecordedHTTPRequest: Sendable {
+struct RecordedHTTPRequest: Sendable {
     let method: String
     let path: String
     let bodyData: Data
     let timeout: TimeInterval
 }
 
-private final class MockHTTPClient: PetHTTPClientProtocol, @unchecked Sendable {
+final class PerceptionHTTPClient: PetHTTPClientProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [RecordedHTTPRequest] = []
     private var handlers: [String: @Sendable (Data) -> (Int, Data)] = [:]
@@ -56,7 +56,7 @@ private final class MockHTTPClient: PetHTTPClientProtocol, @unchecked Sendable {
     }
 }
 
-private final class MockFrontmostContextProvider: FrontmostContextProviderProtocol, @unchecked Sendable {
+final class MockFrontmostContextProvider: FrontmostContextProviderProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var app: FrontmostAppInfo
     private var idle: TimeInterval
@@ -91,13 +91,18 @@ private final class MockFrontmostContextProvider: FrontmostContextProviderProtoc
     }
 }
 
-private final class MockScreenCaptureProvider: ScreenCaptureProviderProtocol, @unchecked Sendable {
+final class MockScreenCaptureProvider: ScreenCaptureProviderProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var permitted: Bool
     private var requestGrantResult: Bool
     private var nextImage: CGImage
     private var nextError: (any Error)?
     private var _captureCalls = 0
+    private var captureHook: (@Sendable () async -> Void)?
+
+    func onCapture(_ hook: @escaping @Sendable () async -> Void) {
+        lock.withLock { captureHook = hook }
+    }
     private var _requestCalls = 0
     private var _invalidationCalls = 0
     private var _recordedMaxLongEdges: [Int] = []
@@ -135,6 +140,8 @@ private final class MockScreenCaptureProvider: ScreenCaptureProviderProtocol, @u
     }
 
     func captureSingleFrame(maxLongEdge: Int) async throws -> CGImage {
+        let hook = lock.withLock { captureHook }
+        await hook?()
         return try lock.withLock {
             _captureCalls += 1
             _recordedMaxLongEdges.append(maxLongEdge)
@@ -148,7 +155,7 @@ private final class MockScreenCaptureProvider: ScreenCaptureProviderProtocol, @u
     }
 }
 
-private final class MockOCRProvider: OCRProviderProtocol, @unchecked Sendable {
+final class MockOCRProvider: OCRProviderProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var nextResult: OCRResult
     private var _callCount = 0
@@ -179,7 +186,7 @@ private final class MockOCRProvider: OCRProviderProtocol, @unchecked Sendable {
     }
 }
 
-private final class MockClock: ClockProtocol, @unchecked Sendable {
+final class MockClock: ClockProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var currentDate: Date
     private var fixedHourMinute: (Int, Int)?
@@ -226,7 +233,7 @@ private final class CounterBox: @unchecked Sendable {
     func increment() { lock.withLock { _value += 1 } }
 }
 
-private func makeTestConfig() -> PetRuntimeConfig {
+func makeTestConfig() -> PetRuntimeConfig {
     PetRuntimeConfig(
         studioPort: 18790,
         ttsPort: 18761,
@@ -234,7 +241,7 @@ private func makeTestConfig() -> PetRuntimeConfig {
     )
 }
 
-private func makeSolidImage(width: Int, height: Int, gray: UInt8) -> CGImage {
+func makeSolidImage(width: Int, height: Int, gray: UInt8) -> CGImage {
     let colorSpace = CGColorSpaceCreateDeviceGray()
     let ctx = CGContext(
         data: nil,
@@ -281,11 +288,11 @@ private func makeTextImage(text: String, width: Int = 800, height: Int = 220, fo
     return ctx.makeImage()!
 }
 
-private func decodeJSONDict(_ data: Data) throws -> [String: Any] {
+func decodeJSONDict(_ data: Data) throws -> [String: Any] {
     try XCTUnwrap(JSONSerialization.jsonObject(with: data, options: []) as? [String: Any])
 }
 
-private func tempImageFilesSnapshot() -> Set<String> {
+func tempImageFilesSnapshot() -> Set<String> {
     let tmpURL = FileManager.default.temporaryDirectory
     guard let items = try? FileManager.default.contentsOfDirectory(atPath: tmpURL.path) else {
         return []
@@ -339,6 +346,9 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
             selfPID: selfPID
         )
         XCTAssertEqual(excluded.count, 3)
+        let alsoExcluded = ScreenCaptureFilterHelper.excludedApplications(
+            from: apps, selfPID: selfPID, excludedBundleIds: ["com.apple.dt.Xcode"])
+        XCTAssertEqual(alsoExcluded, excluded + [apps[3]])
         XCTAssertTrue(excluded.contains(.init(bundleIdentifier: "com.megumin.desktop-pet", processID: 1001)))
         XCTAssertTrue(excluded.contains(.init(bundleIdentifier: "com.other.helper", processID: selfPID)))
         XCTAssertTrue(excluded.contains(.init(bundleIdentifier: "com.megumin.desktop-pet", processID: selfPID)))
@@ -363,7 +373,7 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
     }
 
     func testStaticFrameSkipsOCRAndReusesCachedResult() async {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let img = makeSolidImage(width: 128, height: 72, gray: 80)
         let capture = MockScreenCaptureProvider(image: img)
         let ocr = MockOCRProvider(result: OCRResult(
@@ -447,7 +457,7 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
         }
 
         // Verify engine redacts outbound /api/perception/screen payload
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
             bundleId: "com.apple.dt.Xcode",
             appName: "Xcode",
@@ -478,7 +488,7 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
     }
 
     func testExcludedBundleIdsAndMissingPermissionDegradation() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
             bundleId: "com.1password.1password",
             appName: "1Password",
@@ -547,7 +557,7 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
         let beforeFiles = tempImageFilesSnapshot()
         let beforePasteboard = NSPasteboard.general.changeCount
 
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_auto_01","expires_in_s":120}"#.utf8))
         }
@@ -664,7 +674,7 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
     func testCachedOCRImmediateRedactionAndClearOnL0SleepAndStop() async throws {
         let skToken = "sk-CacheRedactionTest0123456789AbCd"
         let aizaToken = "AIzaSyCacheRedactionTest0123456789_xyz"
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let ocr = MockOCRProvider(result: OCRResult(
             text: "Config \(skToken) and \(aizaToken)",
             charCount: 80,
@@ -707,7 +717,11 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
         XCTAssertNil(cachedAfterSleep)
         XCTAssertFalse(hasLumaAfterSleep)
 
-        // Re-populate, then verify stop() clears caches.
+        // Wake alone cannot bypass the lock. Re-populate after unlock, then verify stop.
+        await engine.notifyScreenWake()
+        let locked = await engine.runSampleTick()
+        XCTAssertEqual(locked, .disabledL0)
+        await engine.notifyScreenUnlock()
         _ = await engine.runSampleTick()
         let cachedBeforeStop = await engine.cachedOCRText
         XCTAssertNotNil(cachedBeforeStop)
@@ -723,7 +737,7 @@ final class ScreenPerceptionAndRedactionTests: XCTestCase {
 
 final class WatchTierStateMachineTests: XCTestCase {
     func testL0StopsPollingTimerAndBlocksAllCapturesAndHTTP() async {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let capture = MockScreenCaptureProvider()
         let ocr = MockOCRProvider()
         let engine = ScreenPerceptionEngine(
@@ -764,7 +778,7 @@ final class WatchTierStateMachineTests: XCTestCase {
     }
 
     func testCooldownClampingAndL1ZeroAutoImageUploadsWithOnDemandAllowed() async {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/proactive/trigger") { _ in
             (200, Data(#"{"ok":true,"accepted":true}"#.utf8))
         }
@@ -806,7 +820,7 @@ final class WatchTierStateMachineTests: XCTestCase {
         XCTAssertEqual(l2Min, 480)
         await engine.setCooldownOverride(999, for: .L3)
         let l3Max = await engine.effectiveCooldownSeconds(for: .L3)
-        XCTAssertEqual(l3Max, 45)
+        XCTAssertEqual(l3Max, 0) // L3 budgets observations rather than spacing utterances
 
         // L1 proactive trigger (welcome_back on a game) sends NO auto image upload
         await engine.notifyScreenWake()
@@ -827,14 +841,271 @@ final class WatchTierStateMachineTests: XCTestCase {
 
         // On-demand screen_capture_requested still works in L1!
         let onDemandOK = await engine.handleScreenCaptureRequest(
-            ScreenCaptureRequestedPayload(requestId: "scr_l1_ok")
+            ScreenCaptureRequestedPayload(requestId: "scr_l1_ok", reason: "user_query", screenMode: "L1")
         )
         XCTAssertTrue(onDemandOK)
         XCTAssertEqual(http.requests(forPath: "/api/perception/screen_frame").count, 1)
     }
 
+    func testOnDemandChecksModeExclusionsAndRevocationAtUpload() async throws {
+        let http = PerceptionHTTPClient()
+        let capture = MockScreenCaptureProvider()
+        let ctx = MockFrontmostContextProvider()
+        let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http, contextProvider: ctx,
+            captureProvider: capture, ocrProvider: MockOCRProvider(), clock: MockClock(), initialMode: .L1)
+        let autonomous = ScreenCaptureRequestedPayload(requestId: "auto", reason: "assistant_query", screenMode: "L2")
+        let explicit = ScreenCaptureRequestedPayload(requestId: "asked", reason: "user_query", screenMode: "L1")
+        for req in [autonomous,
+                    ScreenCaptureRequestedPayload(requestId: "late", reason: "user_query", screenMode: "L3"),
+                    ScreenCaptureRequestedPayload(requestId: "auto_l1", reason: "assistant_query", screenMode: "L1")] {
+            let ok = await engine.handleScreenCaptureRequest(req)
+            XCTAssertFalse(ok)
+        }
+        await engine.setExcludedBundleIds(["com.apple.dt.Xcode"])
+        let excluded = await engine.handleScreenCaptureRequest(explicit)
+        XCTAssertFalse(excluded)
+        await engine.setExcludedBundleIds([])
+        await engine.notifyScreenSleepOrLock()
+        let locked = await engine.handleScreenCaptureRequest(explicit)
+        XCTAssertFalse(locked)
+        XCTAssertEqual(capture.captureCalls, 0)
+        await engine.notifyScreenUnlock()
+        await engine.setScreenMode(.L2)
+        capture.onCapture { [weak engine] in await engine?.setScreenMode(.L1) }
+        let downgraded = await engine.handleScreenCaptureRequest(autonomous)
+        XCTAssertFalse(downgraded)
+        capture.onCapture { [weak capture] in capture?.setPermitted(false) }
+        let revoked = await engine.handleScreenCaptureRequest(explicit)
+        XCTAssertFalse(revoked)
+        capture.setPermitted(true)
+        capture.onCapture { ctx.set(app: FrontmostAppInfo(bundleId: "com.apple.dt.Xcode", appName: "Xcode",
+            windowTitle: "different", category: "ide", isFullscreen: false)) }
+        let switched = await engine.handleScreenCaptureRequest(explicit)
+        XCTAssertFalse(switched)
+        let failures = http.requests(forPath: "/api/perception/screen_frame")
+        XCTAssertEqual(failures.count, 8)
+        for req in failures {
+            let body = try decodeJSONDict(req.bodyData)
+            XCTAssertEqual(body["ok"] as? Bool, false)
+            XCTAssertNil(body["data_b64"])
+        }
+    }
+
+    func testWindowChangeDuringGenerationDiscardsLateTriggerWithoutWindowData() async throws {
+        let http = PerceptionHTTPClient()
+        let ctx = MockFrontmostContextProvider()
+        let clock = MockClock()
+        let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http, contextProvider: ctx,
+            captureProvider: MockScreenCaptureProvider(), ocrProvider: MockOCRProvider(), clock: clock, initialMode: .L4)
+        http.setHandler(forPath: "/api/proactive/trigger") { _ in
+            clock.advance(by: 1)
+            ctx.set(app: FrontmostAppInfo(bundleId: "com.apple.dt.Xcode", appName: "Xcode",
+                windowTitle: "private", category: "ide", isFullscreen: false))
+            Thread.sleep(forTimeInterval: 0.7)
+            return (200, Data(#"{"ok":true,"accepted":true,"emitted":true}"#.utf8))
+        }
+        let started = clock.now.timeIntervalSince1970
+        let outcome = await engine.runSampleTick()
+        XCTAssertEqual(outcome, .disabledL0)
+        let trigger = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").first).bodyData)
+        XCTAssertEqual(trigger["captured_at"] as? Double, started)
+        let marker = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/perception/screen").last).bodyData)
+        XCTAssertEqual(marker["invalidated"] as? Bool, true)
+        XCTAssertEqual(marker["captured_at"] as? Double, started + 1)
+        XCTAssertEqual(Set(marker.keys), ["screen_mode","client_id","captured_at","invalidated"])
+        let lastTrigger = await engine.lastProactiveTriggerAt
+        XCTAssertNil(lastTrigger)
+    }
+
+    func testL3ImmediateLocalSampleOnStartAndModeEntryThenStaticDeduplication() async throws {
+        for initial in [ScreenWatchMode.L3, .L0] {
+            let http = PerceptionHTTPClient()
+            http.setHandler(forPath: "/api/attachments/stage") { _ in
+                (200, Data(#"{"attachment_id":"att_play"}"#.utf8))
+            }
+            http.setHandler(forPath: "/api/proactive/trigger") { _ in
+                (200, Data(#"{"accepted":true,"emitted":true}"#.utf8))
+            }
+            let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
+                bundleId: "test.game", appName: "Game", windowTitle: "Match", category: "game", isFullscreen: false))
+            let clock = MockClock()
+            let startTime = clock.now.timeIntervalSince1970
+            let capture = MockScreenCaptureProvider()
+            let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http, contextProvider: ctx,
+                captureProvider: capture, ocrProvider: MockOCRProvider(), clock: clock, initialMode: initial)
+            let start = ContinuousClock.now
+            await engine.start()
+            await engine.setScreenMode(.L3)
+            await engine.start() // repeated synchronization cannot create another sample
+            while await engine.sampleTickCount == 0 && start.duration(to: .now) < .seconds(1) {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            let elapsed = start.duration(to: .now)
+            XCTAssertLessThan(elapsed, .seconds(1))
+            XCTAssertEqual(capture.captureCalls, 1)
+            XCTAssertTrue(http.requests.isEmpty)
+            for _ in 1...9 {
+                clock.advance(by: 5)
+                _ = await engine.runSampleTick()
+            }
+            await engine.stop()
+            let offsets = try http.requests(forPath: "/api/proactive/trigger").map {
+                try XCTUnwrap(decodeJSONDict($0.bodyData)["captured_at"] as? Double) - startTime
+            }
+            XCTAssertEqual(offsets, [5]) // first stable observation only, even in games
+            XCTAssertEqual(capture.captureCalls, 10)
+            XCTAssertTrue(http.requests(forPath: "/api/attachments/stage").isEmpty)
+            let triggerReq = try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").first)
+            let triggerBody = try decodeJSONDict(triggerReq.bodyData)
+            let batch = try XCTUnwrap(triggerBody["inline_frame"] as? [String: Any])
+            XCTAssertNil(batch["preceding_frames"])
+            XCTAssertNotNil(batch["data_b64"])
+            print("L3 mock \(initial.rawValue) -> L3 first local sample \(elapsed), trigger offsets \(offsets)")
+        }
+    }
+
+    func testL3ImmediateSampleRespectsBusyLockPermissionAndDowngradeDuringCapture() async throws {
+        let http = PerceptionHTTPClient()
+        let capture = MockScreenCaptureProvider(permitted: false)
+        let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http,
+            contextProvider: MockFrontmostContextProvider(), captureProvider: capture,
+            ocrProvider: MockOCRProvider(), clock: MockClock(), initialMode: .L3)
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(capture.requestCalls, 0)
+        await engine.setScreenMode(.L0)
+        capture.setPermitted(true)
+        await engine.notifyScreenSleepOrLock()
+        await engine.setScreenMode(.L3)
+        try await Task.sleep(for: .milliseconds(30))
+        await engine.setScreenMode(.L0)
+        await engine.notifyScreenUnlock()
+        await engine.updateBusyState(PetBusyState(isUserTyping: true))
+        await engine.setScreenMode(.L3)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(capture.captureCalls, 0)
+        await engine.setScreenMode(.L0)
+        await engine.updateBusyState(PetBusyState())
+        capture.onCapture { [weak engine] in await engine?.setScreenMode(.L0) }
+        await engine.setScreenMode(.L3)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while await engine.screenMode != .L0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        await engine.stop()
+        let sampled = await engine.sampleTickCount
+        XCTAssertEqual(capture.captureCalls, 1)
+        XCTAssertEqual(sampled, 0)
+        XCTAssertTrue(http.requests.isEmpty)
+    }
+
+    func testL3OrderedUploadOnBurstAndOnChangeThatSettles() async throws {
+        let http = PerceptionHTTPClient()
+        http.setHandler(forPath: "/api/attachments/stage") { _ in
+            (200, Data(#"{"attachment_id":"att_play"}"#.utf8))
+        }
+        http.setHandler(forPath: "/api/proactive/trigger") { _ in
+            (200, Data(#"{"accepted":true,"emitted":true}"#.utf8))
+        }
+        let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
+            bundleId: "test.game", appName: "Game", windowTitle: "Match", category: "game", isFullscreen: true))
+        let clock = MockClock()
+        let capture = MockScreenCaptureProvider(image: makeSolidImage(width: 128, height: 72, gray: 0))
+        let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http, contextProvider: ctx,
+            captureProvider: capture, ocrProvider: MockOCRProvider(), clock: clock, initialMode: .L3)
+        for round in 0..<2 {
+            if round == 1 {
+                // Fresh window so round 1 exercises cold-window change-that-settles behavior cleanly.
+                ctx.set(app: FrontmostAppInfo(
+                    bundleId: "test.game", appName: "Game", windowTitle: "Match 2", category: "game", isFullscreen: true))
+            }
+            let levels: [UInt8] = round == 0 ? [10, 155, 80] : [240, 233, 233]
+            var expected: [String] = []
+            for (index, gray) in levels.enumerated() {
+                let image = makeSolidImage(width: 128, height: 72, gray: gray)
+                capture.setImage(image)
+                let encoded = try XCTUnwrap(ScreenPerceptionEngine.encodeFrameJPEG(
+                    image, maxLongEdge: 896, compressionFactor: 0.74, maxBytes: 262_144))
+                expected.append(encoded.data.base64EncodedString())
+                clock.advance(by: 0.5)
+                _ = await engine.runSampleTick()
+                let count = round + (index == 2 ? 1 : 0)
+                XCTAssertTrue(http.requests(forPath: "/api/attachments/stage").isEmpty)
+                XCTAssertEqual(http.requests(forPath: "/api/proactive/trigger").count, count)
+            }
+            let trigger = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
+            let staged = try XCTUnwrap(trigger["inline_frame"] as? [String: Any])
+            let prior = try XCTUnwrap(staged["preceding_frames"] as? [[String: Any]])
+            let ages = round == 0 ? [1.0, 0.5] : [1.0]
+            XCTAssertEqual(prior.compactMap { $0["seconds_ago"] as? Double }, ages)
+            XCTAssertEqual(prior.compactMap { $0["data_b64"] as? String }, Array(expected.prefix(ages.count)))
+            XCTAssertEqual(staged["data_b64"] as? String, expected.last)
+            XCTAssertNil(trigger["attachment_id"])
+            XCTAssertEqual(trigger["reuse_last_vision"] as? Bool, false)
+            XCTAssertEqual(trigger["voice_override"] as? String, "allow_voice")
+        }
+    }
+
+    func testL3ResetsAtPrivacyBoundariesAndToleratesMissedSamples() async throws {
+        let http = PerceptionHTTPClient()
+        http.setHandler(forPath: "/api/attachments/stage") { _ in
+            (200, Data(#"{"attachment_id":"att_new"}"#.utf8))
+        }
+        let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
+            bundleId: "test.game", appName: "Game", windowTitle: "A", category: "game", isFullscreen: false))
+        let clock = MockClock()
+        let capture = MockScreenCaptureProvider(image: makeSolidImage(width: 128, height: 72, gray: 100))
+        let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http, contextProvider: ctx,
+            captureProvider: capture, ocrProvider: MockOCRProvider(), clock: clock, initialMode: .L3)
+        func tick(_ n: Int) async {
+            for _ in 0..<n {
+                clock.advance(by: 5)
+                _ = await engine.runSampleTick()
+            }
+        }
+        // A single image starts a batch; each privacy boundary must discard it.
+        await tick(1)
+        capture.setImage(makeSolidImage(width: 128, height: 72, gray: 120))
+        ctx.set(app: FrontmostAppInfo(bundleId: "test.game", appName: "Game", windowTitle: "B", category: "game", isFullscreen: false))
+        await tick(1)
+        await engine.setScreenMode(.L0)
+        await engine.setScreenMode(.L3)
+        await tick(1)
+        capture.setPermitted(false)
+        await tick(1)
+        capture.setPermitted(true)
+        await tick(1)
+        await engine.setExcludedBundleIds(["test.game"])
+        await tick(1)
+        await engine.setExcludedBundleIds([])
+        // Busy state must not trigger while user is typing.
+        await engine.updateBusyState(PetBusyState(isUserTyping: true))
+        await tick(1)
+        await engine.updateBusyState(PetBusyState())
+        XCTAssertTrue(http.requests(forPath: "/api/attachments/stage").isEmpty)
+        XCTAssertTrue(http.requests(forPath: "/api/proactive/trigger").isEmpty)
+        let newFrame = makeSolidImage(width: 128, height: 72, gray: 175)
+        capture.setImage(newFrame)
+        await tick(1)
+        capture.setError(ScreenCaptureError.noDisplayAvailable)
+        await tick(2)
+        capture.setError(nil)
+        capture.setImage(makeSolidImage(width: 128, height: 72, gray: 250))
+        await tick(2)
+        XCTAssertTrue(http.requests(forPath: "/api/attachments/stage").isEmpty)
+        let triggers = http.requests(forPath: "/api/proactive/trigger")
+        XCTAssertEqual(triggers.count, 1)
+        let triggerBody = try decodeJSONDict(try XCTUnwrap(triggers.last).bodyData)
+        let stage = try XCTUnwrap(triggerBody["inline_frame"] as? [String: Any])
+        let prior = try XCTUnwrap(stage["preceding_frames"] as? [[String: Any]])
+        XCTAssertEqual(prior.compactMap { $0["seconds_ago"] as? Double }, [20])
+        let encoded = try XCTUnwrap(ScreenPerceptionEngine.encodeFrameJPEG(
+            newFrame, maxLongEdge: 896, compressionFactor: 0.74, maxBytes: 262_144))
+        XCTAssertEqual(prior.first?["data_b64"] as? String, encoded.data.base64EncodedString())
+    }
+
     func testFullscreenVoicePoliciesAcrossL2AndL3IncludingFrontmostCategory() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/proactive/trigger") { _ in
             (200, Data(#"{"ok":true,"accepted":true}"#.utf8))
         }
@@ -863,30 +1134,40 @@ final class WatchTierStateMachineTests: XCTestCase {
         let l2Game = await engine.runSampleTick()
         XCTAssertEqual(l2Game, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "silent_bubble"))
 
-        // L3 fullscreen game -> allow_voice (default)
+        http.setHandler(forPath: "/api/attachments/stage") { _ in
+            (200, Data(#"{"ok":true,"attachment_id":"att_sequence"}"#.utf8))
+        }
+        func observeWindow() async -> SampleTickOutcome {
+            _ = await engine.runSampleTick()
+            clock.advance(by: 0.5)
+            return await engine.runSampleTick()
+        }
+
+        // L3 fullscreen game -> allow_voice (default), merged inline_frame (attachmentId == nil)
         await engine.setScreenMode(.L3)
         clock.advance(by: 35)
         capture.setImage(makeSolidImage(width: 128, height: 72, gray: 20))
-        let l3Game = await engine.runSampleTick()
+        let l3Game = await observeWindow()
         XCTAssertEqual(l3Game, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "allow_voice"))
 
         // L3 fullscreen video -> silent_bubble AND frontmost_category == "video" (board #4!)
         clock.advance(by: 35)
         capture.setImage(makeSolidImage(width: 128, height: 72, gray: 250))
         ctx.set(app: FrontmostAppInfo(bundleId: "com.colliderli.iina", appName: "IINA", windowTitle: "EP2", category: "video", isFullscreen: true))
-        let l3Video = await engine.runSampleTick()
+        let l3Video = await observeWindow()
         XCTAssertEqual(l3Video, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "silent_bubble"))
         let lastTriggerReq = try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last)
         let lastBody = try decodeJSONDict(lastTriggerReq.bodyData)
         XCTAssertEqual(lastBody["is_fullscreen"] as? Bool, true)
         XCTAssertEqual(lastBody["frontmost_category"] as? String, "video")
         XCTAssertEqual(lastBody["voice_override"] as? String, "silent_bubble")
+        XCTAssertNotNil(lastBody["inline_frame"] as? [String: Any])
 
         // Configurable policy override
         await engine.updateFullscreenVoicePolicy(FullscreenVoicePolicy(video: "allow_voice", gameL2: "allow_voice", gameL3: "silent_bubble"))
         clock.advance(by: 35)
         capture.setImage(makeSolidImage(width: 128, height: 72, gray: 30))
-        let l3VideoCustom = await engine.runSampleTick()
+        let l3VideoCustom = await observeWindow()
         XCTAssertEqual(l3VideoCustom, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "allow_voice"))
     }
 
@@ -901,7 +1182,7 @@ final class WatchTierStateMachineTests: XCTestCase {
         ]
 
         for (label, busyState) in busyCases {
-            let http = MockHTTPClient()
+            let http = PerceptionHTTPClient()
             let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
                 bundleId: "com.valvesoftware.steam",
                 appName: "Steam",
@@ -941,7 +1222,7 @@ final class WatchTierStateMachineTests: XCTestCase {
     }
 
     func testRejectedBackendTriggerUsesShortGuardWithoutConsumingFullCooldown() async {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let toggle = CounterBox()
         http.setHandler(forPath: "/api/proactive/trigger") { _ in
             let idx = toggle.value
@@ -985,7 +1266,7 @@ final class WatchTierStateMachineTests: XCTestCase {
     }
 
     func testLongSpeechAudioPlayingActivityKeepsDropOnBusyBeyondQuietWindow() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let baseNow = Date(timeIntervalSince1970: 1_765_800_000)
         let clock = MockClock(date: baseNow)
         let supervisor = BackendSupervisor(
@@ -1043,8 +1324,8 @@ final class WatchTierStateMachineTests: XCTestCase {
 // MARK: - 3. AC11: ProactiveEventDetectorsTests
 
 final class ProactiveEventDetectorsTests: XCTestCase {
-    private func makeAcceptingHTTP() -> MockHTTPClient {
-        let http = MockHTTPClient()
+    private func makeAcceptingHTTP() -> PerceptionHTTPClient {
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/proactive/trigger") { _ in
             (200, Data(#"{"ok":true,"accepted":true}"#.utf8))
         }
@@ -1211,6 +1492,48 @@ final class ProactiveEventDetectorsTests: XCTestCase {
         XCTAssertEqual(at3Min, .triggered(event: .longFocusOrStuck, attachmentId: nil, accepted: true, voiceOverride: "auto"))
     }
 
+    func testL3RefreshesTextOnSimilarFramesWithoutPayingForStaticContent() async throws {
+        let http = makeAcceptingHTTP()
+        http.setHandler(forPath: "/api/attachments/stage") { _ in
+            (200, Data(#"{"attachment_id":"att_text"}"#.utf8))
+        }
+        let clock = MockClock()
+        let capture = MockScreenCaptureProvider()
+        let ocr = MockOCRProvider()
+        let engine = ScreenPerceptionEngine(config: makeTestConfig(), httpClient: http,
+            contextProvider: MockFrontmostContextProvider(), captureProvider: capture,
+            ocrProvider: ocr, clock: clock, initialMode: .L3)
+        func sample(_ count: Int, _ text: String) async {
+            ocr.setResult(OCRResult(text: text, charCount: text.count, charDensity: 1))
+            for _ in 0..<count {
+                clock.advance(by: 5)
+                _ = await engine.runSampleTick()
+            }
+        }
+        let first = "Landscape and perspective\nThere are many ways to measure distance from the horizon."
+        let next = "Landscape and perspective\n画面中远处的山峰渐渐融进了天色，近处的树叶和草地却能够清晰地看见每一处细节。"
+        let third = "Three different lenses can each give the scene a distinctive new shape."
+        await sample(5, first)
+        let baseline = http.requests(forPath: "/api/proactive/trigger").count
+        XCTAssertEqual(baseline, 1)
+        XCTAssertTrue(http.requests(forPath: "/api/attachments/stage").isEmpty)
+        capture.setImage(makeSolidImage(width: 128, height: 72, gray: 1))
+        await sample(5, next)
+        XCTAssertEqual(http.requests(forPath: "/api/proactive/trigger").count, baseline + 1)
+        await sample(5, next.replacingOccurrences(of: "山峰", with: "山峯") + " 11:44")
+        await sample(20, next + " 11:45")
+        XCTAssertEqual(http.requests(forPath: "/api/proactive/trigger").count, baseline + 1)
+        XCTAssertLessThan(ocr.callCount, 35)
+        capture.setImage(makeSolidImage(width: 128, height: 72, gray: 18))
+        await sample(2, third)
+        let last = try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last)
+        XCTAssertTrue(http.requests(forPath: "/api/attachments/stage").isEmpty)
+        let lastInline = try XCTUnwrap(try decodeJSONDict(last.bodyData)["inline_frame"] as? [String: Any])
+        XCTAssertNil(lastInline["preceding_frames"],
+                     "A settled page should not retransmit identical history.")
+        XCTAssertEqual(http.requests(forPath: "/api/proactive/trigger").count, baseline + 2)
+    }
+
     func testVisualChangeThresholdsInL2AndL3() async {
         let http = makeAcceptingHTTP()
         let capture = MockScreenCaptureProvider(image: makeSolidImage(width: 128, height: 72, gray: 0))
@@ -1233,15 +1556,23 @@ final class ProactiveEventDetectorsTests: XCTestCase {
         let l2IDE = await engine.runSampleTick()
         if case .sampled = l2IDE {} else { XCTFail("L2 IDE with dense OCR should not fire visual_change: \(l2IDE)") }
 
-        // L3 triggers visual_change when diff >= 0.14 (255 -> 200 is ~0.215), NOT when diff < 0.14 (200 -> 185 is ~0.059)
+        // Dense text stabilizes after one observation and resumes on a fresh change.
+        http.setHandler(forPath: "/api/attachments/stage") { _ in
+            (200, Data(#"{"attachment_id":"att_ide"}"#.utf8))
+        }
         await engine.setScreenMode(.L3)
         clock.advance(by: 40)
         capture.setImage(makeSolidImage(width: 128, height: 72, gray: 230)) // diff ~0.098 < 0.14
+        for _ in 0..<4 {
+            _ = await engine.runSampleTick()
+            clock.advance(by: 5)
+        }
         let l3Small = await engine.runSampleTick()
         if case .sampled = l3Small {} else { XCTFail("L3 small diff should not fire: \(l3Small)") }
 
-        clock.advance(by: 40)
+        clock.advance(by: 5)
         capture.setImage(makeSolidImage(width: 128, height: 72, gray: 170)) // diff ~0.235 >= 0.14
+        // Rolling history retains the prior settled frame (< 30s), so fresh visual change fires with zero wait.
         let l3Big = await engine.runSampleTick()
         XCTAssertEqual(l3Big, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "auto"))
     }
@@ -1251,7 +1582,7 @@ final class ProactiveEventDetectorsTests: XCTestCase {
 
 final class HabitDigestAggregatorTests: XCTestCase {
     func testBriefSingleVisitProducesZeroHintsAndZeroHTTP() async {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let aggregator = HabitDigestAggregator(config: makeTestConfig(), httpClient: http)
         let t0 = Date(timeIntervalSince1970: 1_765_800_000)
 
@@ -1271,7 +1602,7 @@ final class HabitDigestAggregatorTests: XCTestCase {
     }
 
     func testThreeSessionsSeparatedByFourHoursProducesHintAndRespectsSixHourCooldown() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let aggregator = HabitDigestAggregator(config: makeTestConfig(), httpClient: http)
         let t0 = Date(timeIntervalSince1970: 1_765_800_000)
         let app = FrontmostAppInfo(bundleId: "com.apple.dt.Xcode", appName: "Xcode", windowTitle: "main.swift", category: "ide", isFullscreen: false)
@@ -1319,7 +1650,7 @@ final class HabitDigestAggregatorTests: XCTestCase {
     }
 
     func testFortyFiveMinutesDurationWholeWordAllowlistAndZeroLeakage() async {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let aggregator = HabitDigestAggregator(config: makeTestConfig(), httpClient: http)
         let t0 = Date(timeIntervalSince1970: 1_765_800_000)
 
@@ -1412,7 +1743,7 @@ final class HabitDigestAggregatorTests: XCTestCase {
 
 final class PerceptionProactiveAndHabitTests: XCTestCase {
     func testEndToEndPerceptionFeedsHabitAggregatorWithoutLeakingSecrets() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_int_1"}"#.utf8))
         }
@@ -1478,7 +1809,9 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             isFullscreen: true
         ))
         let triggerOut = await engine.runSampleTick()
-        XCTAssertEqual(triggerOut, .triggered(event: .sceneSwitch, attachmentId: "att_int_1", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(triggerOut, .triggered(event: .sceneSwitch, attachmentId: nil, accepted: true, voiceOverride: "allow_voice"))
+        let lastTrigBody = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
+        XCTAssertNotNil(lastTrigBody["inline_frame"] as? [String: Any])
 
         // Ensure zero secrets appeared in ANY outbound HTTP request
         for req in http.requests {
@@ -1494,7 +1827,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertEqual(ScreenPerceptionEngine.superModeSpeechStartGraceSeconds, 1.5, accuracy: 1e-6)
         XCTAssertEqual(ScreenPerceptionEngine.superModeErrorBackoffSeconds, 3.0, accuracy: 1e-6)
 
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_l4_frame"}"#.utf8))
         }
@@ -1527,15 +1860,15 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         }
 
         // 1. Even 0.2s after previous turn ended (quiet window bypassed in L4),
-        // L4 attaches sanitized frame on first tick and unconditionally returns `allow_voice`.
+        // L4 attaches sanitized frame on first tick and returns `auto` when windowed (respecting mute/fullscreen policy).
         await engine.updateBusyState(PetBusyState(lastInteractionEndedAt: baseNow.addingTimeInterval(-0.2)))
         let out1 = await engine.runSampleTick()
-        XCTAssertEqual(out1, .triggered(event: .visualChange, attachmentId: "att_l4_frame", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out1, .triggered(event: .visualChange, attachmentId: "att_l4_frame", accepted: true, voiceOverride: "auto"))
 
         // Second tick immediately with frameDiff == 0.0 on the same window -> still triggers with 0s cooldown,
         // skips redundant upload (`attachmentId == nil`) and sets `reuse_last_vision == true`!
         let out2 = await engine.runSampleTick()
-        XCTAssertEqual(out2, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out2, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "auto"))
         let lastDiff = await engine.lastFrameDiffScore
         XCTAssertEqual(lastDiff, 0.0, accuracy: 1e-6)
         XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 1)
@@ -1545,7 +1878,8 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertEqual(secondTriggerBody["app_name"] as? String, "IINA")
         XCTAssertEqual(secondTriggerBody["bundle_id"] as? String, "com.colliderli.iina")
 
-        // 2. Fullscreen game in L4 unconditionally returns `allow_voice` and uploads on window change.
+        // 2. Fullscreen game in L4 follows `policy.gameL3` (default `allow_voice`, switchable to `silent_bubble`),
+        // and fullscreen video follows `policy.video` (default `silent_bubble`, switchable to `allow_voice`).
         ctx.set(app: FrontmostAppInfo(
             bundleId: "com.valvesoftware.steam",
             appName: "Steam",
@@ -1555,6 +1889,42 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         ))
         let outGame = await engine.runSampleTick()
         XCTAssertEqual(outGame, .triggered(event: .visualChange, attachmentId: "att_l4_frame", accepted: true, voiceOverride: "allow_voice"))
+
+        await engine.updateFullscreenVoicePolicy(FullscreenVoicePolicy(
+            video: VoicePolicy.silentBubble.rawValue,
+            gameL2: VoicePolicy.silentBubble.rawValue,
+            gameL3: VoicePolicy.silentBubble.rawValue
+        ))
+        let outGameSilent = await engine.runSampleTick()
+        XCTAssertEqual(outGameSilent, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "silent_bubble"))
+
+        XCTAssertEqual(
+            ScreenPerceptionEngine.resolveVoiceOverride(
+                isFullscreen: true,
+                category: .video,
+                mode: .L4,
+                policy: FullscreenVoicePolicy(video: "silent_bubble", gameL2: "silent_bubble", gameL3: "allow_voice")
+            ),
+            "silent_bubble"
+        )
+        XCTAssertEqual(
+            ScreenPerceptionEngine.resolveVoiceOverride(
+                isFullscreen: true,
+                category: .video,
+                mode: .L4,
+                policy: FullscreenVoicePolicy(video: "allow_voice", gameL2: "silent_bubble", gameL3: "allow_voice")
+            ),
+            "allow_voice"
+        )
+        XCTAssertEqual(
+            ScreenPerceptionEngine.resolveVoiceOverride(
+                isFullscreen: true,
+                category: .browser,
+                mode: .L4,
+                policy: FullscreenVoicePolicy(video: "allow_voice", gameL2: "allow_voice", gameL3: "allow_voice")
+            ),
+            "silent_bubble"
+        )
 
         // 3. Silent bubble completion-driven chaining fires back-to-back automatically when started,
         // and switching out of L4 immediately cancels pending chain tasks.
@@ -1576,7 +1946,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
 
     func testAC05L4SuperModeSpokenFallingEdgeChainingAndSpeechStartGraceFallback() async {
         // Part A: Spoken mode waits for `isSpeaking: true -> false` falling edge before chaining.
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_l4_voice"}"#.utf8))
         }
@@ -1620,7 +1990,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         await engine.stop()
 
         // Part B: Speech start grace fallback prevents deadlock if TTS never starts (`isSpeaking` stays false).
-        let http2 = MockHTTPClient()
+        let http2 = PerceptionHTTPClient()
         http2.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_l4_grace"}"#.utf8))
         }
@@ -1658,7 +2028,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             ("user_typing", PetBusyState(isUserTyping: true)),
         ]
         for (label, state) in blockingStates {
-            let http = MockHTTPClient()
+            let http = PerceptionHTTPClient()
             let engine = ScreenPerceptionEngine(
                 config: makeTestConfig(),
                 httpClient: http,
@@ -1683,7 +2053,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             ("http_500", (500, Data(#"{"ok":false,"error":"internal"}"#.utf8))),
         ]
         for (label, response) in errorPayloads {
-            let http = MockHTTPClient()
+            let http = PerceptionHTTPClient()
             http.setHandler(forPath: "/api/attachments/stage") { _ in
                 (200, Data(#"{"ok":true,"attachment_id":"att_err"}"#.utf8))
             }
@@ -1708,7 +2078,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             )
 
             let errOut = await engine.runSampleTick()
-            XCTAssertEqual(errOut, .triggered(event: .visualChange, attachmentId: "att_err", accepted: false, voiceOverride: "allow_voice"), "Expected failure for \(label)")
+            XCTAssertEqual(errOut, .triggered(event: .visualChange, attachmentId: "att_err", accepted: false, voiceOverride: "auto"), "Expected failure for \(label)")
             let backoffUntil = await engine.superModeBackoffUntil
             XCTAssertEqual(backoffUntil, baseNow.addingTimeInterval(3.0), "Expected exact 3.0s backoff for \(label)")
 
@@ -1726,7 +2096,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             // At +3.1s: backoff expired -> next trigger succeeds!
             clock.advance(by: 2.1)
             let recovered = await engine.runSampleTick()
-            XCTAssertEqual(recovered, .triggered(event: .visualChange, attachmentId: "att_err", accepted: true, voiceOverride: "allow_voice"), "Expected recovery after 3.0s backoff for \(label)")
+            XCTAssertEqual(recovered, .triggered(event: .visualChange, attachmentId: "att_err", accepted: true, voiceOverride: "auto"), "Expected recovery after 3.0s backoff for \(label)")
             XCTAssertEqual(http.requests(forPath: "/api/proactive/trigger").count, 2)
         }
     }
@@ -1739,30 +2109,52 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             gameL2: VoicePolicy.silentBubble.rawValue,
             gameL3: VoicePolicy.silentBubble.rawValue
         )
+        let allowVideoAndGamePolicy = FullscreenVoicePolicy(
+            video: VoicePolicy.allowVoice.rawValue,
+            gameL2: VoicePolicy.silentBubble.rawValue,
+            gameL3: VoicePolicy.allowVoice.rawValue
+        )
 
         for category in ScreenAppCategory.allCases {
-            for isFullscreen in [false, true] {
-                let resolved = ScreenPerceptionEngine.resolveVoiceOverride(
-                    isFullscreen: isFullscreen,
+            // Windowed L4 returns `auto` so focus-mute/global-mute can silence L4.
+            XCTAssertEqual(
+                ScreenPerceptionEngine.resolveVoiceOverride(
+                    isFullscreen: false,
                     category: category,
                     mode: .L4,
                     policy: strictSilentPolicy
-                )
-                XCTAssertEqual(
-                    resolved,
-                    VoicePolicy.allowVoice.rawValue,
-                    "L4 must unconditionally return allow_voice for \(category.rawValue) fullscreen=\(isFullscreen)"
-                )
-            }
+                ),
+                VoicePolicy.auto.rawValue,
+                "Windowed L4 should return auto for \(category.rawValue)"
+            )
+            // Fullscreen L4 respects fullscreen voice policy (strict silent -> silent_bubble for all categories).
+            XCTAssertEqual(
+                ScreenPerceptionEngine.resolveVoiceOverride(
+                    isFullscreen: true,
+                    category: category,
+                    mode: .L4,
+                    policy: strictSilentPolicy
+                ),
+                VoicePolicy.silentBubble.rawValue,
+                "Fullscreen L4 must respect silent policy for \(category.rawValue)"
+            )
         }
+        XCTAssertEqual(
+            ScreenPerceptionEngine.resolveVoiceOverride(isFullscreen: true, category: .video, mode: .L4, policy: allowVideoAndGamePolicy),
+            VoicePolicy.allowVoice.rawValue
+        )
+        XCTAssertEqual(
+            ScreenPerceptionEngine.resolveVoiceOverride(isFullscreen: true, category: .game, mode: .L4, policy: allowVideoAndGamePolicy),
+            VoicePolicy.allowVoice.rawValue
+        )
 
         // End-to-end sample tick in L4 while playing fullscreen video with silent_bubble video policy.
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_fs_vid"}"#.utf8))
         }
         http.setHandler(forPath: "/api/proactive/trigger") { _ in
-            (200, Data(#"{"ok":true,"accepted":true,"emitted":true,"should_speak":true}"#.utf8))
+            (200, Data(#"{"ok":true,"accepted":true,"emitted":true,"should_speak":false}"#.utf8))
         }
         let ctx = MockFrontmostContextProvider(app: FrontmostAppInfo(
             bundleId: "com.colliderli.iina",
@@ -1782,10 +2174,10 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             fullscreenVoicePolicy: strictSilentPolicy
         )
         let out = await engine.runSampleTick()
-        XCTAssertEqual(out, .triggered(event: .visualChange, attachmentId: "att_fs_vid", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out, .triggered(event: .visualChange, attachmentId: "att_fs_vid", accepted: true, voiceOverride: "silent_bubble"))
         let req = try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").first)
         let body = try decodeJSONDict(req.bodyData)
-        XCTAssertEqual(body["voice_override"] as? String, "allow_voice")
+        XCTAssertEqual(body["voice_override"] as? String, "silent_bubble")
         XCTAssertEqual(body["is_fullscreen"] as? Bool, true)
         XCTAssertEqual(body["frontmost_category"] as? String, "video")
     }
@@ -1830,7 +2222,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertLessThanOrEqual(l2Encoded.data.count, 262_144)
 
         // 2. End-to-end verification of capture maxLongEdge tiering vs on-demand 1440px retention.
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_tiered"}"#.utf8))
         }
@@ -1870,13 +2262,20 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         let l4Bytes = try XCTUnwrap(Data(base64Encoded: l4B64))
         XCTAssertLessThanOrEqual(l4Bytes.count, 225_280)
 
-        // L3 auto tick -> 896x448
+        // L3 auto tick -> 896x448 inline_frame in /api/proactive/trigger (zero extra /api/attachments/stage call)
+        let stageCountBeforeL3 = http.requests(forPath: "/api/attachments/stage").count
         await engine.setScreenMode(.L3)
         clock.advance(by: 60)
         capture.setImage(makeSolidImage(width: 2000, height: 1000, gray: 20))
-        _ = await engine.runSampleTick()
+        for _ in 0..<5 {
+            _ = await engine.runSampleTick()
+            clock.advance(by: 5)
+        }
         XCTAssertEqual(capture.recordedMaxLongEdges.last, 896)
-        let l3Stage = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/attachments/stage").last).bodyData)
+        XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, stageCountBeforeL3)
+        let l3Trig = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
+        let l3Stage = try XCTUnwrap(l3Trig["inline_frame"] as? [String: Any])
+        XCTAssertNil(l3Stage["preceding_frames"]) // all five frames identical
         XCTAssertEqual(l3Stage["width"] as? Int, 896)
         XCTAssertEqual(l3Stage["height"] as? Int, 448)
 
@@ -1892,7 +2291,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
     }
 
     func testTask13StaticFrameZeroUploadVisionReuseAndSelfContainedPayload() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let stageCounter = CounterBox()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             stageCounter.increment()
@@ -1924,7 +2323,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
 
         // Tick 1: first visual trigger uploads frame, embeds redacted app metadata, skips redundant /api/perception/screen.
         let out1 = await engine.runSampleTick()
-        XCTAssertEqual(out1, .triggered(event: .visualChange, attachmentId: "att_vis_1", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out1, .triggered(event: .visualChange, attachmentId: "att_vis_1", accepted: true, voiceOverride: "silent_bubble"))
         XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 1)
         XCTAssertEqual(http.requests(forPath: "/api/perception/screen").count, 0, "L4 self-contained trigger must merge redundant /api/perception/screen")
         let trig1 = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
@@ -1939,7 +2338,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         clock.advance(by: 12.0)
         capture.setImage(makeSolidImage(width: 768, height: 432, gray: 102)) // diff = 2/255 ≈ 0.0078 < 0.018
         let out2 = await engine.runSampleTick()
-        XCTAssertEqual(out2, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out2, .triggered(event: .visualChange, attachmentId: nil, accepted: true, voiceOverride: "silent_bubble"))
         XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 1, "Static frame within 45s must not call /api/attachments/stage")
         XCTAssertEqual(http.requests(forPath: "/api/perception/screen").count, 0)
         let reuseCountAfter2 = await engine.staticVisionReuseCount
@@ -1954,7 +2353,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         // Tick 3 (+34s -> 46s since last visual upload > 45s): forces fresh frame upload!
         clock.advance(by: 34.0)
         let out3 = await engine.runSampleTick()
-        XCTAssertEqual(out3, .triggered(event: .visualChange, attachmentId: "att_vis_2", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out3, .triggered(event: .visualChange, attachmentId: "att_vis_2", accepted: true, voiceOverride: "silent_bubble"))
         XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 2)
         let trig3 = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
         XCTAssertEqual(trig3["reuse_last_vision"] as? Bool, false)
@@ -1969,19 +2368,33 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             isFullscreen: false
         ))
         let out4 = await engine.runSampleTick()
-        XCTAssertEqual(out4, .triggered(event: .visualChange, attachmentId: "att_vis_3", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(out4, .triggered(event: .visualChange, attachmentId: "att_vis_3", accepted: true, voiceOverride: "auto"))
         XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 3)
         let trig4 = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
         XCTAssertEqual(trig4["app_name"] as? String, "Safari")
         XCTAssertEqual(trig4["bundle_id"] as? String, "com.apple.Safari")
         XCTAssertEqual(trig4["window_title"] as? String, "Post-Match Stats")
         XCTAssertEqual(trig4["reuse_last_vision"] as? Bool, false)
+
+        // A failed new capture cannot keep the pre-change reference alive.
+        http.setHandler(forPath: "/api/proactive/trigger") { _ in
+            (200, Data(#"{"ok":true,"accepted":false,"skip_reason":"VISION_UNAVAILABLE"}"#.utf8))
+        }
+        capture.setImage(makeSolidImage(width: 768, height: 432, gray: 220))
+        clock.advance(by: 5)
+        _ = await engine.runSampleTick()
+        XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 4)
+        clock.advance(by: 10)
+        _ = await engine.runSampleTick()
+        XCTAssertEqual(http.requests(forPath: "/api/attachments/stage").count, 5)
+        let retry = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
+        XCTAssertEqual(retry["reuse_last_vision"] as? Bool, false)
     }
 
     func testTask13L4SkipsOCRForVideoRunsFastOCRForIDEStuckAndCachesSCShareableFilter() async throws {
         // 1. L4 skips blocking OCR on video/browser/game frames (`ocrExecutionCount == 0`),
         //    but runs `.fast` OCR on `.ide` frames so 3-minute stuck-error detection still fires.
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_ocr_test"}"#.utf8))
         }
@@ -2033,7 +2446,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         clock.advance(by: 190) // > 180s stuck error threshold
         capture.setImage(makeSolidImage(width: 768, height: 432, gray: 220))
         let stuckOut = await engine.runSampleTick()
-        XCTAssertEqual(stuckOut, .triggered(event: .longFocusOrStuck, attachmentId: "att_ocr_test", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(stuckOut, .triggered(event: .longFocusOrStuck, attachmentId: "att_ocr_test", accepted: true, voiceOverride: "auto"))
         XCTAssertEqual(ocr.recordedSpeeds, [.fast, .fast])
 
         // 2. SystemScreenCaptureProvider 10.0s filter cache TTL, explicit invalidation, and workspace switch invalidation.
@@ -2088,6 +2501,44 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
 
     // MARK: - Task 14 Verification Tests
 
+    func testPermissionSharedByWatchAndRegionAndRecoveredWithoutPrompt() async {
+        let grants = CounterBox()
+        let prompts = CounterBox()
+        let provider = SystemScreenCaptureProvider(
+            permissionChecker: { grants.value > 0 },
+            permissionRequester: { prompts.increment(); return false },
+            targetLoader: {
+                ShareableFilterTarget(displayID: 1, displayWidth: 128, displayHeight: 72, contentFilter: nil)
+            },
+            observeWorkspaceActivation: false
+        )
+        let engine = ScreenPerceptionEngine(
+            config: makeTestConfig(), httpClient: PerceptionHTTPClient(), captureProvider: provider
+        )
+        let denied = await engine.verifyAndRequestCapturePermission()
+        XCTAssertFalse(denied)
+        XCTAssertFalse(provider.requestPermissionOnce())
+        XCTAssertEqual(prompts.value, 1)
+        grants.increment()
+        let recovered = await engine.verifyAndRequestCapturePermission()
+        XCTAssertTrue(recovered)
+        let degraded = await engine.captureDegraded
+        XCTAssertFalse(degraded)
+        XCTAssertTrue(provider.requestPermissionOnce())
+        XCTAssertEqual(prompts.value, 1)
+    }
+
+    func testExistingPermissionNeverPrompts() {
+        let calls = CounterBox()
+        let provider = SystemScreenCaptureProvider(
+            permissionChecker: { true },
+            permissionRequester: { calls.increment(); return false },
+            observeWorkspaceActivation: false
+        )
+        XCTAssertTrue(provider.requestPermissionOnce())
+        XCTAssertEqual(calls.value, 0)
+    }
+
     func testTask14LivePermissionProbeCatches3801AndZeroFakeFlash() async throws {
         // 1. CGPreflight=true false positive with SCShareableContent -3801 -> probeLiveCapturePermission() returns false & invalidates cache.
         let err3801 = NSError(domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain", code: -3801)
@@ -2120,7 +2571,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertEqual(loadCount.value, 1)
 
         // 3. Engine verifyAndRequestCapturePermission & zero fake flash + capture_degraded/permission_denied payload on -3801.
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         let flashCount = CounterBox()
         let degradedEvents = CounterBox()
         let engine = ScreenPerceptionEngine(
@@ -2159,6 +2610,15 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertEqual(bodyDenied["capture_degraded"] as? Bool, true)
         XCTAssertEqual(bodyDenied["permission_denied"] as? Bool, true)
 
+        // A transient capture failure following a denial is not another TCC denial.
+        capture.setError(ScreenCaptureError.noDisplayAvailable)
+        _ = await engine2.runSampleTick()
+        let temporary = try XCTUnwrap(http.requests(forPath: "/api/perception/screen").last)
+        let bodyTemporary = try decodeJSONDict(temporary.bodyData)
+        XCTAssertEqual(bodyTemporary["capture_degraded"] as? Bool, true)
+        XCTAssertEqual(bodyTemporary["permission_denied"] as? Bool, false)
+        XCTAssertEqual(flashCount.value, 0)
+
         // Recovery flash fires once captureSingleFrame succeeds and clears degraded/permission_denied.
         capture.setError(nil)
         _ = await engine2.runSampleTick()
@@ -2170,7 +2630,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
     }
 
     func testTask14OnDemandScreenCaptureFastFail() async throws {
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/perception/screen_frame") { _ in
             (200, Data(#"{"ok":true,"accepted":true}"#.utf8))
         }
@@ -2224,7 +2684,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertEqual(ScreenPerceptionEngine.proactiveTriggerTimeoutSeconds, 30.0)
         XCTAssertEqual(ScreenPerceptionEngine.superModeMaxSpeechDurationSeconds, 45.0)
 
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_t14"}"#.utf8))
         }
@@ -2271,7 +2731,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             isFullscreen: false
         ))
         let extOut = await engine.runSampleTick()
-        XCTAssertEqual(extOut, .triggered(event: .visualChange, attachmentId: "att_t14", accepted: true, voiceOverride: "allow_voice"))
+        XCTAssertEqual(extOut, .triggered(event: .visualChange, attachmentId: "att_t14", accepted: true, voiceOverride: "auto"))
         let triggerReq = try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last)
         XCTAssertEqual(triggerReq.timeout, 30.0, accuracy: 1e-6)
 
@@ -2284,7 +2744,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
             isFullscreen: false
         ))
         let fallbackOut = await engine.runSampleTick()
-        XCTAssertEqual(fallbackOut, .triggered(event: .visualChange, attachmentId: nil, accepted: false, voiceOverride: "allow_voice"))
+        XCTAssertEqual(fallbackOut, .triggered(event: .visualChange, attachmentId: nil, accepted: false, voiceOverride: "auto"))
         let fbBody = try decodeJSONDict(try XCTUnwrap(http.requests(forPath: "/api/proactive/trigger").last).bodyData)
         XCTAssertEqual(fbBody["bundle_id"] as? String, "com.apple.dt.Xcode")
 
@@ -2300,7 +2760,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         XCTAssertNil(backoffAfter)
 
         // 5. Watchdog unlocks stuck isSpeaking + isSuperModeAwaitingSpeechEnd when audioPlaying: false is missed.
-        let httpW = MockHTTPClient()
+        let httpW = PerceptionHTTPClient()
         httpW.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_wd"}"#.utf8))
         }
@@ -2360,7 +2820,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
         )
         let engine = ScreenPerceptionEngine(
             config: makeTestConfig(),
-            httpClient: MockHTTPClient(),
+            httpClient: PerceptionHTTPClient(),
             contextProvider: MockFrontmostContextProvider(),
             captureProvider: provider,
             ocrProvider: MockOCRProvider(),
@@ -2386,7 +2846,7 @@ final class PerceptionProactiveAndHabitTests: XCTestCase {
 
         // 2. Delayed audioPlaying: false arriving after 45.0s (when wasSpeaking is already false via clock)
         //    must still clear isSuperModeAwaitingSpeechEnd and cancel the watchdog.
-        let http = MockHTTPClient()
+        let http = PerceptionHTTPClient()
         http.setHandler(forPath: "/api/attachments/stage") { _ in
             (200, Data(#"{"ok":true,"attachment_id":"att_delay"}"#.utf8))
         }

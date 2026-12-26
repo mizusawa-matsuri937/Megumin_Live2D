@@ -233,6 +233,9 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
     public var externalURLOpener: @MainActor (URL) -> Void = { url in
         _ = NSWorkspace.shared.open(url)
     }
+    public var clipboardImageExtractor: @MainActor () -> ClipboardImagePasteResult = {
+        PetClipboardImageExtractor.extractImages(from: .general)
+    }
 
     private var singleInstanceGuard: SingleInstanceGuard?
     private var bridge: PetWebBridge?
@@ -252,6 +255,9 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
     private var perceptionSyncGeneration: UInt64 = 0
     private var pendingPerceptionMode: ScreenWatchMode?
     private var pendingPerceptionPolicy: FullscreenVoicePolicy?
+    private var pendingL3Budget: L3ObservationBudget?
+    private var pendingL3Profile: String?
+    private var pendingL3VideoAudioCaption: Bool?
     private var lastKnownScreenMode: ScreenWatchMode?
     private var screenModeActionGeneration: UInt64 = 0
     private var isProbingScreenPermission: Bool = false
@@ -301,7 +307,9 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         )
         bridge.webView = panelController.webView
 
-        let regionCapture = RegionCaptureOverlayController()
+        // Region capture and automatic watch share one system consent request.
+        let captureProvider = SystemScreenCaptureProvider()
+        let regionCapture = RegionCaptureOverlayController(permissionProvider: captureProvider)
         let statusBar = StatusBarController(
             config: config,
             isAlwaysOnTop: panelController.isAlwaysOnTop,
@@ -310,7 +318,7 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         let supervisor = BackendSupervisor(config: config, httpClient: httpClient)
         let eventKit = EventKitBridgeService(config: config, httpClient: httpClient)
         let habitAggregator = HabitDigestAggregator(config: config, httpClient: httpClient)
-        let perception = ScreenPerceptionEngine(config: config, httpClient: httpClient)
+        let perception = ScreenPerceptionEngine(config: config, httpClient: httpClient, captureProvider: captureProvider)
 
         self.bridge = bridge
         self.panelController = panelController
@@ -430,6 +438,7 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         perceptionSyncTask = nil
         pendingPerceptionMode = nil
         pendingPerceptionPolicy = nil
+        pendingL3VideoAudioCaption = nil
         screenModeActionGeneration &+= 1
         isProbingScreenPermission = false
         transparencyProbeTask?.cancel()
@@ -489,12 +498,13 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         bridge.onInputFocusChanged = { [weak self] focused in
             self?.panelController?.setInputFocused(focused)
         }
-        bridge.onActivityStateChanged = { [weak supervisor] userTyping, audioPlaying in
+        bridge.onPlaybackActivity = { [weak supervisor] userTyping, audioPlaying, utteranceID, leaseEpoch, observationID in
             guard let supervisor else { return }
             Task {
                 await supervisor.postActivity(
                     userTyping: userTyping,
-                    audioPlaying: audioPlaying
+                    audioPlaying: audioPlaying, utteranceID: utteranceID, leaseEpoch: leaseEpoch,
+                    observationID: observationID
                 )
             }
         }
@@ -507,6 +517,9 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         }
         bridge.onRequestRegionCapture = { [weak self] in
             self?.startRegionCapture()
+        }
+        bridge.onRequestClipboardImagePaste = { [weak self] fallbackText in
+            _ = self?.handleClipboardImagePaste(fallbackText: fallbackText)
         }
         bridge.onOpenFullStudio = { [weak self] inWindow in
             self?.openFullStudio(inWindow: inWindow)
@@ -521,6 +534,13 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
 
         panelController.onBodyClicked = { [weak self] in
             _ = self?.bridge?.sendToggleMiniInput(visible: nil)
+        }
+        panelController.onCharacterMoved = { [weak bridge] delta in
+            _ = bridge?.dispatchNativeEvent([
+                "type": "characterMoved",
+                "dx": Double(delta.width),
+                "dy": Double(delta.height),
+            ])
         }
         panelController.onBodyRightClicked = { [weak self] event, view in
             self?.statusBar?.popUpContextMenu(with: event, for: view)
@@ -537,6 +557,9 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         }
         panelController.onViewportLayoutChanged = { [weak self] layout in
             _ = self?.bridge?.sendViewportLayoutChanged(layout)
+        }
+        panelController.onPasteClipboardImage = { [weak self] in
+            self?.handleClipboardImagePaste(fallbackText: nil) ?? false
         }
 
         statusBar.onAction = { [weak self] action in
@@ -582,6 +605,8 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        await perception.setL3Budget(statusBar?.l3Budget ?? .standard)
+        await perception.setL3VideoAudioCaptionEnabled(statusBar?.l3VideoAudioCaptionEnabled ?? false)
         await perception.setCallbacks(
             onWatchSampleTriggered: { [weak self] in
                 Task { @MainActor in
@@ -638,12 +663,12 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         Task.isCancelled || isTerminating || shutdownState.isStarted
     }
 
-    private func applySyncStateToUIAndPerception(_ state: SharedSyncState) {
+    internal func applySyncStateToUIAndPerception(_ state: SharedSyncState) {
         statusBar?.updateSyncState(state)
         let parsedMode = state.screenMode.flatMap { ScreenWatchMode(rawValue: $0.uppercased()) }
         if let parsedMode { lastKnownScreenMode = parsedMode }
         let policy = state.fullscreenVoicePolicy
-        enqueuePerceptionSync(mode: parsedMode, policy: policy)
+        enqueuePerceptionSync(mode: parsedMode, policy: policy, modelProfile: state.modelProfile)
     }
 
     internal func handleCaptureDegradedChanged(_ degraded: Bool) {
@@ -680,11 +705,20 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Serializes `ScreenPerceptionEngine` mode/policy updates so rapid `settings_changed` events
+    /// Serializes `ScreenPerceptionEngine` settings updates so rapid `settings_changed` events
     /// and local menu toggles cannot land out of order across actor hops, without replaying
     /// already-applied fields on subsequent partial updates.
-    internal func enqueuePerceptionSync(mode: ScreenWatchMode?, policy: FullscreenVoicePolicy?) {
-        guard let perception, mode != nil || policy != nil else { return }
+    internal func enqueuePerceptionSync(
+        mode: ScreenWatchMode?, policy: FullscreenVoicePolicy?,
+        budget: L3ObservationBudget? = nil, modelProfile: String? = nil,
+        videoAudioCaptionEnabled: Bool? = nil
+    ) {
+        guard let perception,
+              mode != nil || policy != nil || budget != nil || modelProfile != nil || videoAudioCaptionEnabled != nil
+        else { return }
+        if let modelProfile { pendingL3Profile = modelProfile }
+        if let budget { pendingL3Budget = budget }
+        if let videoAudioCaptionEnabled { pendingL3VideoAudioCaption = videoAudioCaptionEnabled }
         if let mode {
             pendingPerceptionMode = mode
             lastKnownScreenMode = mode
@@ -706,6 +740,21 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
                   self.perceptionSyncGeneration == generation else {
                 return
             }
+            if let targetProfile = self.pendingL3Profile {
+                self.pendingL3Profile = nil
+                await perception.setL3ModelProfile(targetProfile)
+            }
+            guard !Task.isCancelled, self.perceptionSyncGeneration == generation else { return }
+            if let targetBudget = self.pendingL3Budget {
+                self.pendingL3Budget = nil
+                await perception.setL3Budget(targetBudget)
+            }
+            guard !Task.isCancelled, self.perceptionSyncGeneration == generation else { return }
+            if let targetVideoAudioCaption = self.pendingL3VideoAudioCaption {
+                self.pendingL3VideoAudioCaption = nil
+                await perception.setL3VideoAudioCaptionEnabled(targetVideoAudioCaption)
+            }
+            guard !Task.isCancelled, self.perceptionSyncGeneration == generation else { return }
             if let targetMode = self.pendingPerceptionMode {
                 self.pendingPerceptionMode = nil
                 await perception.setScreenMode(targetMode)
@@ -859,7 +908,7 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "开启 L4 超级看图模式？"
-            alert.informativeText = "开启后，惠惠会在上一句吐槽刚结束时立即连拍并解析下一张画面（零冷却等待、全场景随时允许出声含视频与后台音频），API Token 消耗速度极快。\n\n若当前处于专注静音将自动解除静音；不用时请及时通过右键菜单或顶部状态栏切回 L2 日常档或 L0 闭眼模式。"
+            alert.informativeText = "开启后，惠惠会在上一句吐槽刚结束时立即连拍并解析下一张画面（零冷却等待），API Token 消耗速度极快。\n\nL4 会遵循当前的静音 / 纯气泡与全屏出声设置，可随时切换为不出声；不用时请及时通过右键菜单或顶部状态栏切回 L2 日常档或 L0 闭眼模式。"
             alert.showsSuppressionButton = false
             alert.addButton(withTitle: "开启超级模式")
             alert.addButton(withTitle: "取消")
@@ -900,6 +949,23 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 // Diagnostic-only probe: ignore errors silently so normal pet operation is unaffected.
             }
+        }
+    }
+
+    @discardableResult
+    internal func handleClipboardImagePaste(fallbackText: String?) -> Bool {
+        switch clipboardImageExtractor() {
+        case .images(let images):
+            _ = bridge?.sendClipboardImagePasted(images: images)
+            return true
+        case .failed(let message):
+            _ = bridge?.sendClipboardImagePasteFailed(message: message)
+            return true
+        case .noImage:
+            if let fallbackText, !fallbackText.isEmpty {
+                _ = bridge?.sendClipboardPasteFallbackText(fallbackText)
+            }
+            return false
         }
     }
 
@@ -998,61 +1064,24 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
             let currentlyMuted = statusBar?.isFocusMuted ?? false
             let nextMode: PetFocusMode = currentlyMuted ? .normal : .silentBubble
             let nextMuted = !currentlyMuted
-            let shouldDowngradeFromL4 = nextMuted
-                && ((statusBar?.currentScreenMode ?? lastKnownScreenMode) == .L4)
 
             if let statusBar {
                 var nextSync = statusBar.syncState
                 nextSync.petFocusMode = nextMode.rawValue
                 nextSync.globalMuted = nextMuted
-                if shouldDowngradeFromL4 {
-                    nextSync.screenMode = ScreenWatchMode.L2.rawValue
-                }
                 statusBar.updateSyncState(nextSync)
-            }
-            if shouldDowngradeFromL4 {
-                screenModeActionGeneration &+= 1
-                isProbingScreenPermission = false
-                lastKnownScreenMode = .L2
-                enqueuePerceptionSync(mode: .L2, policy: nil)
             }
 
             if bridge?.isPetReady == true {
                 _ = bridge?.applyFocusMute(focusMode: nextMode, globalMuted: nextMuted)
-                if shouldDowngradeFromL4 {
-                    _ = bridge?.applyScreenMode(.L2)
-                }
-            }
-            if let supervisor {
+            } else if let supervisor {
                 let modeRaw = nextMode.rawValue
-                if bridge?.isPetReady != true {
-                    if shouldDowngradeFromL4 {
-                        Task {
-                            _ = await supervisor.postSyncState([
-                                "client_id": sseClientId,
-                                "pet_focus_mode": modeRaw,
-                                "global_muted": nextMuted,
-                                "screen_mode": ScreenWatchMode.L2.rawValue,
-                            ])
-                        }
-                    } else {
-                        Task {
-                            _ = await supervisor.postSyncState([
-                                "client_id": sseClientId,
-                                "pet_focus_mode": modeRaw,
-                                "global_muted": nextMuted,
-                            ])
-                        }
-                    }
-                } else if shouldDowngradeFromL4 {
-                    Task {
-                        _ = await supervisor.postSyncState([
-                            "client_id": sseClientId,
-                            "pet_focus_mode": modeRaw,
-                            "global_muted": nextMuted,
-                            "screen_mode": ScreenWatchMode.L2.rawValue,
-                        ])
-                    }
+                Task {
+                    _ = await supervisor.postSyncState([
+                        "client_id": sseClientId,
+                        "pet_focus_mode": modeRaw,
+                        "global_muted": nextMuted,
+                    ])
                 }
             }
 
@@ -1101,15 +1130,10 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
 
             screenModeActionGeneration &+= 1
             let actionGen = screenModeActionGeneration
-            let shouldClearMute = (mode == .L4) && (statusBar?.isFocusMuted == true)
             lastKnownScreenMode = mode
             if let statusBar {
                 var nextSync = statusBar.syncState
                 nextSync.screenMode = mode.rawValue
-                if shouldClearMute {
-                    nextSync.petFocusMode = PetFocusMode.normal.rawValue
-                    nextSync.globalMuted = false
-                }
                 statusBar.updateSyncState(nextSync)
             }
 
@@ -1127,9 +1151,6 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
                         forceWarn: !denied,
                         permissionDenied: denied
                     )
-                    if shouldClearMute {
-                        _ = self.bridge?.applyFocusMute(focusMode: .normal, globalMuted: false)
-                    }
                     if denied {
                         self.emitScreenPermissionAlert(mode: mode, force: true)
                     }
@@ -1137,30 +1158,10 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
                 if let supervisor = self.supervisor {
                     let modeRaw = mode.rawValue
                     if self.bridge?.isPetReady != true {
-                        if mode == .L4 {
-                            Task {
-                                _ = await supervisor.postSyncState([
-                                    "client_id": sseClientId,
-                                    "screen_mode": modeRaw,
-                                    "pet_focus_mode": PetFocusMode.normal.rawValue,
-                                    "global_muted": false,
-                                ])
-                            }
-                        } else {
-                            Task {
-                                _ = await supervisor.postSyncState([
-                                    "client_id": sseClientId,
-                                    "screen_mode": modeRaw,
-                                ])
-                            }
-                        }
-                    } else if shouldClearMute {
                         Task {
                             _ = await supervisor.postSyncState([
                                 "client_id": sseClientId,
                                 "screen_mode": modeRaw,
-                                "pet_focus_mode": PetFocusMode.normal.rawValue,
-                                "global_muted": false,
                             ])
                         }
                     }
@@ -1192,6 +1193,23 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
                 isProbingScreenPermission = false
                 finalizeModeDispatch(true)
             }
+
+        case .setL3Budget(let budget):
+            statusBar?.updateL3Budget(budget)
+            enqueuePerceptionSync(mode: nil, policy: nil, budget: budget)
+
+        case .authorizeBrowserAudio:
+            guard let perception, statusBar?.l3VideoAudioCaptionEnabled == true else { return }
+            Task {
+                if !(await perception.authorizeCurrentBrowserAudio()) {
+                    L3Diagnostics.shared.capture("browser")
+                    NSSound.beep()
+                }
+            }
+
+        case .setL3VideoAudioCaption(let enabled):
+            statusBar?.updateL3VideoAudioCaptionEnabled(enabled)
+            enqueuePerceptionSync(mode: nil, policy: nil, videoAudioCaptionEnabled: enabled)
 
         case .setFullscreenPolicy(let video, let gameL2, let gameL3):
             var merged = statusBar?.currentFullscreenPolicy ?? FullscreenVoicePolicy()
@@ -1227,6 +1245,9 @@ public final class PetAppDelegate: NSObject, NSApplicationDelegate {
             }
 
         case .setModelProfile(let profile):
+            if statusBar?.syncState.modelProfile != profile.rawValue {
+                enqueuePerceptionSync(mode: nil, policy: nil, modelProfile: profile.rawValue)
+            }
             if let statusBar {
                 var nextSync = statusBar.syncState
                 nextSync.modelProfile = profile.rawValue
