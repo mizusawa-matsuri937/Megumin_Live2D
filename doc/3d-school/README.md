@@ -10,9 +10,9 @@
 
 **第 0 阶段已获用户确认。第 1 阶段 1A–1D 已提交视觉评审，第 2 阶段尚未开始。**
 
-[打开三维模型](stage1/School_Review.html)　·　[16 页评审册](stage1/review.html)　·　[Blender 母版](stage1/Megumin_School_Outfit_S1.blend)　·　[实测与待确认项](stage1/README.md)
+打开三维模型（本地资源 `stage1/School_Review.html`）　·　16 页评审册（本地资源 `stage1/review.html`）　·　Blender 母版（本地资源 `stage1/Megumin_School_Outfit_S1.blend`）　·　实测与待确认项（本地资源 `stage1/README.md`）
 
-下文保留原计划。第 0 阶段的[评审册](stage0/review.html)、[记录](stage0/README.md)和[相机工程](stage0/rig/School_S0.blend)保留确认前的原始状态。
+下文保留原计划。第 0 阶段的评审册（本地资源 `stage0/review.html`）、记录（本地资源 `stage0/README.md`）和相机工程（本地资源 `stage0/rig/School_S0.blend`）保留确认前的原始状态。
 
 ## 01　先解决最贵的返工
 
@@ -44,11 +44,11 @@
 
 ## 03　开工前的三轮样张
 
-执行顺序沿用[现有设定包的五阶段](../../Megumin_3D_Reference/character_spec.md)。第 0 轮先校准，第 1、2 轮在第一阶段前半完成。第二阶段专攻神态和材质。先在头部、肩臂和袖窿的复制件上临时闭眼、张口、抬臂，验证环线与活动空间。测试件独立存放，正式母版在第三阶段开始绑定。
+执行顺序沿用现有设定包的五阶段（本地资源 `../../Megumin_3D_Reference/character_spec.md`）。第 0 轮先校准，第 1、2 轮在第一阶段前半完成。第二阶段专攻神态和材质。先在头部、肩臂和袖窿的复制件上临时闭眼、张口、抬臂，验证环线与活动空间。测试件独立存放，正式母版在第三阶段开始绑定。
 
 **第 0 轮 · 整理证据与校准镜头**
 
-1. 锁定[实装校服](../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/)、[图 01](../../Megumin_3D_Reference/01_views_and_details/01_turnaround_4view_apose.jpg)、[特写](../../Megumin_3D_Reference/00_live2d_originals/live2d_face_hat_closeup.png)和 [JSON](../../Megumin_3D_Reference/character_spec.json)。画面分三列记录可见事实、AI 补面、待设计处。两张图对同一细节有分歧时，图 01 统领四视结构，原模核对角色辨识度。任何偏离图 01 的决定留前后图和理由。
+1. 锁定实装校服（本地资源 `../../classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/`）、图 01（本地资源 `../../Megumin_3D_Reference/01_views_and_details/01_turnaround_4view_apose.jpg`）、特写（本地资源 `../../Megumin_3D_Reference/00_live2d_originals/live2d_face_hat_closeup.png`）和 JSON（本地资源 `../../Megumin_3D_Reference/character_spec.json`）。画面分三列记录可见事实、AI 补面、待设计处。两张图对同一细节有分歧时，图 01 统领四视结构，原模核对角色辨识度。任何偏离图 01 的决定留前后图和理由。
 2. 分开保存无动作的默认正面、待机首帧、`00_Pride_01` 典型帧。设定包里的全身原图带叉腰和头部倾斜。用默认态定结构，摆出同姿势才与表演图叠合。
 3. 母版用米、Z 向上、正面朝 −Y、角色右侧为 −X、鞋底 Z=0。A 姿以图 01 为准，直接标肩、肘、腕中心。正交镜头固定到正、背、左右、顶视，另设固定的半身与全身预览镜头。记录视轴、正交范围、光照、输出色彩和分辨率，禁逐张调焦修比例。
 4. 用独立简单人形测试件走一次 Blender → VRM → 第二查看器。检查左右、比例、T 姿、单眼、一个元音、透明裁切及一条摆链。若不通，先排查版本、导出姿态和材质。保持角色文件干净。
@@ -69,7 +69,7 @@
 
 ### 1　静态网格和基础材质
 
-前两轮造型检查通过后，按[现有六组分件](../../Megumin_3D_Reference/character_spec.md)完成一个全身母版。拓扑以可变形为先，眼口环线连续，关节弯曲方向留支撑环，手指可独立屈伸。批准顶点顺序后才建立形态键。
+前两轮造型检查通过后，按现有六组分件（本地资源 `../../Megumin_3D_Reference/character_spec.md`）完成一个全身母版。拓扑以可变形为先，眼口环线连续，关节弯曲方向留支撑环，手指可独立屈伸。批准顶点顺序后才建立形态键。
 
 | 部位 | 建法与必须保住的识别点 | 优先检查的失败样例 |
 |---|---|---|

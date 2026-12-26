@@ -1,0 +1,1315 @@
+{
+  "purpose": "红魔校服建模规划用的只读盘点。suggested_group 是建议分工。数值均为 Live2D 源数据，不是三维骨骼角度、材质值或刚度。",
+  "carrier": "Megumin_School_Outfit",
+  "outfit_id": "school_outfit",
+  "date": "2026-12-18",
+  "tool": "tools/task6/cubism_headless.mjs / Cubism Core 5.1.0 / inspect",
+  "files_sha256": {
+    "classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin (Explosive Devotion).model3.json": "0cd4031690992e35d91f8d6078b95eaa21620a5c714f9fd28e04ed15d6f0e4d6",
+    "classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin (Explosive Devotion).moc3": "48c65324b4f3bbb2b178db1efc4d2ac0fd74b6d09724ad2675326f182628f965",
+    "classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/Megumin (Explosive Devotion).physics3.json": "14547de6c71a2e0d93901c3aba747b4b3b8392fe318bae54dc38a4d8c4a2eba8",
+    "classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/textures/texture_00.png": "27c719e5dbae7f6d015cef71c00d18dea2de96071a192ba83a3524a92e6ca52d",
+    "classified/Megumin/02_Casual_Seasonal/Megumin_School_Outfit/textures/texture_01.png": "3789d5d0ecbf03a0d70d5dd2a7aa5304db1a5a485e795570e12b36a2248a6669",
+    "Megumin_3D_Reference/character_spec.json": "f5743c63b183aa7616adbdba6ffa62a519fb81d281e6fe729639acf3408546a2",
+    "Megumin_3D_Reference/character_spec.md": "6bd614f99fc5f956e7f50a296b6f98693a792f99c5a447df227711673878062c",
+    "Megumin_3D_Reference/00_live2d_originals/live2d_face_hat_closeup.png": "579ed7452a9b0329aae1d8ff835d72463c249b607da48461ba551af6c8cacbb8",
+    "Megumin_3D_Reference/00_live2d_originals/live2d_fullbody_front.png": "0107eff82619951feddb4760d640c9ccdd83901bf2e538bbd2afe0664b9a3440",
+    "Megumin_3D_Reference/00_live2d_originals/live2d_halfbody_front.png": "1ede62d19a1b619a9c41fa81ec0d2229b7a04203983131db3188a1f35260e916",
+    "Megumin_3D_Reference/00_live2d_originals/live2d_legs_boots_highres.png": "c014bcce9bdf2dca9af201f8a9f6af3685e4cd89fac455337a7386ced4e383e3",
+    "Megumin_3D_Reference/01_views_and_details/01_turnaround_4view_apose.jpg": "78a98316fa69cbce726996eabb9e9d64652963deee116929aab636810e9b4c7a",
+    "Megumin_3D_Reference/01_views_and_details/02_turnaround_inner_no_hat_coat.jpg": "a2002f0fcfdecbef24b84e750234d1d94a75a067c7b6e06c3a1afbe9757a899d",
+    "Megumin_3D_Reference/01_views_and_details/03_detail_head_face_hat.jpg": "1dbc5dea42aadbbbd6637f9bd1c3db188a92b76a37d5b5a7553912c83c0548b5",
+    "Megumin_3D_Reference/01_views_and_details/04_detail_upper_outfit_accessories.jpg": "e16cb7e9ce0630105cea62f0da6ea9c2f681eb3ba07dae4d97ba9fbeb4707e5c",
+    "Megumin_3D_Reference/01_views_and_details/05_detail_legs_boots_360.jpg": "db065269bd33edcf66f48ae9654ef70983bef44511c03d3ad4d8ab3191fade2e",
+    "Megumin_Live2D_Studio/js/physics-engine.js": "e799d3cc38d4432f7e5b27c91d4aa4b1f0f56639e5cf6b4ceed3a798b3ca4f42",
+    "Megumin_Live2D_Studio/config/emotion_map.json": "45191b1c7be107273049632071a66bcbbf70b93f624f4644ddb8c9ef46a16b8b",
+    "Megumin_Live2D_Studio/js/lipsync-engine.js": "f2ac4ba5674271539d82690e5e83c658aae732cde746f3e9f0e6faa4c88c041e"
+  },
+  "counts": {
+    "parameters": 103,
+    "parts": 18,
+    "drawables": 186
+  },
+  "canvas": {
+    "width": 3000,
+    "height": 4500,
+    "originX": 1500,
+    "originY": 2250,
+    "ppu": 1
+  },
+  "source_motion_ids_skipped": [
+    "bound",
+    "bound_double",
+    "bound_down"
+  ],
+  "motions": [
+    {
+      "id": "00_Anger_01",
+      "source_index": 0,
+      "label": "生气 01",
+      "duration_s": 2.5,
+      "source_sha256": "63e34dee494fa05d74eac1467dd7e62e266c4217543b1c3b2182c32b8131469c",
+      "hand_keys_over_0_5": [
+        "R_01",
+        "R_07",
+        "L_01",
+        "L_07"
+      ]
+    },
+    {
+      "id": "00_Anger_02",
+      "source_index": 1,
+      "label": "气鼓鼓 02",
+      "duration_s": 2.83,
+      "source_sha256": "11dd0cfe83d4cc822026d281d5e9653826137e68be19c441e0d70c91fe2e1c80",
+      "hand_keys_over_0_5": [
+        "R_10",
+        "L_10"
+      ]
+    },
+    {
+      "id": "00_Anger_03",
+      "source_index": 2,
+      "label": "爆发怒气 03",
+      "duration_s": 1.7,
+      "source_sha256": "234e9bcc33ada8256f874eac4a9d02181cbf94a11e6e3ccd5a892cf1e13ce1de",
+      "hand_keys_over_0_5": [
+        "R_07",
+        "L_07"
+      ]
+    },
+    {
+      "id": "00_Appeal_01",
+      "source_index": 3,
+      "label": "展示自我",
+      "duration_s": 3.33,
+      "source_sha256": "a1ba89053c8bb73a37606ac7304718c5289e871977ed809b965dee85433c0a56",
+      "hand_keys_over_0_5": [
+        "R_01",
+        "R_06",
+        "R_12",
+        "L_01",
+        "L_08"
+      ]
+    },
+    {
+      "id": "00_Cry_01",
+      "source_index": 4,
+      "label": "委屈哭泣",
+      "duration_s": 2.33,
+      "source_sha256": "a753aa8f12a9f5dd6ff12fd782a3cbc6ca8a7679207cd5fd1c879c48dab3bd18",
+      "hand_keys_over_0_5": [
+        "R_10",
+        "L_10"
+      ]
+    },
+    {
+      "id": "00_Doubt_01",
+      "source_index": 5,
+      "label": "怀疑审视",
+      "duration_s": 3.27,
+      "source_sha256": "ac9a2218f3aa5ed19d1f0a51935242f20737fdb4b5837a112a5bba71c422371e",
+      "hand_keys_over_0_5": [
+        "R_06",
+        "R_08",
+        "L_06"
+      ]
+    },
+    {
+      "id": "00_Excite_01",
+      "source_index": 6,
+      "label": "兴奋激动",
+      "duration_s": 3.67,
+      "source_sha256": "75965eb5eec0d837a2c706262a0cd5b6447949b1bb4141cd093957c89cd0b5da",
+      "hand_keys_over_0_5": [
+        "R_01",
+        "R_02",
+        "R_07",
+        "L_01",
+        "L_02",
+        "L_07"
+      ]
+    },
+    {
+      "id": "00_Happy_01",
+      "source_index": 7,
+      "label": "开心 01",
+      "duration_s": 2.33,
+      "source_sha256": "781dfae77aa1379366b87932a012e3ad5d1b47e358ce3fcfb0d6e7480033987d",
+      "hand_keys_over_0_5": [
+        "R_09",
+        "L_01"
+      ]
+    },
+    {
+      "id": "00_Happy_02",
+      "source_index": 8,
+      "label": "开心 02",
+      "duration_s": 2.83,
+      "source_sha256": "8796fd8f5a1bd6c55a832c1d984064148979c82eee11bd1c23e304641e60ec41",
+      "hand_keys_over_0_5": [
+        "R_01",
+        "R_09",
+        "L_01",
+        "L_05"
+      ]
+    },
+    {
+      "id": "00_Pride_01",
+      "source_index": 9,
+      "label": "骄傲得意",
+      "duration_s": 3,
+      "source_sha256": "3cf7dcb9f2769eaa30c3445b3dde27164b1b99d620df950dccdff8ad99e58426",
+      "hand_keys_over_0_5": [
+        "R_01",
+        "R_09",
+        "L_01",
+        "L_09"
+      ]
+    },
+    {
+      "id": "00_Puzzle_01",
+      "source_index": 10,
+      "label": "困惑歪头",
+      "duration_s": 2.67,
+      "source_sha256": "fc0e197c863fc8afc028de094d523cb79e3422f4635ad75cc0bb8552bab957b8",
+      "hand_keys_over_0_5": [
+        "R_06",
+        "L_06"
+      ]
+    },
+    {
+      "id": "00_Sad_01",
+      "source_index": 11,
+      "label": "难过失落",
+      "duration_s": 2.5,
+      "source_sha256": "6050fca706b057d592caba48ed6b9a3c08d671e0a5338c0bec285fdd909780fc",
+      "hand_keys_over_0_5": [
+        "R_06",
+        "R_08",
+        "L_06",
+        "L_08"
+      ]
+    },
+    {
+      "id": "00_Serious_01",
+      "source_index": 12,
+      "label": "认真严肃",
+      "duration_s": 2.83,
+      "source_sha256": "bcae7162ead74b39583f67639fe9a826cfd0ae47c78705dc8f2949028881695c",
+      "hand_keys_over_0_5": [
+        "R_06",
+        "R_09",
+        "L_02",
+        "L_06"
+      ]
+    },
+    {
+      "id": "00_Shame_01",
+      "source_index": 13,
+      "label": "害羞脸红",
+      "duration_s": 2.67,
+      "source_sha256": "4ed35d794ccb47b6089eb20cd6d1cfcb47adf452509d52164ea9fed28a7fdd4f",
+      "hand_keys_over_0_5": [
+        "R_01",
+        "L_01"
+      ]
+    },
+    {
+      "id": "00_Skill_01",
+      "source_index": 14,
+      "label": "爆炎咏唱 01",
+      "duration_s": 3.5,
+      "source_sha256": "30b6dffda6bc8230ea77e99be0cb528b67439961e1777e5d04ee4a0d0f6d0e01",
+      "hand_keys_over_0_5": [
+        "R_08",
+        "R_12",
+        "L_08",
+        "L_12"
+      ]
+    },
+    {
+      "id": "00_Skill_02",
+      "source_index": 15,
+      "label": "爆裂虚脱",
+      "duration_s": 3.33,
+      "source_sha256": "69e31225952a2d9be25103503cbb56702ba59debcedbe1feb93099066e19ede6",
+      "hand_keys_over_0_5": [
+        "R_06",
+        "R_09",
+        "L_01",
+        "L_06"
+      ]
+    },
+    {
+      "id": "00_Surprise_01",
+      "source_index": 16,
+      "label": "惊讶吓一跳",
+      "duration_s": 2.83,
+      "source_sha256": "4c3d3eb2e444d7d4686532640461045cb192469937becade24c52f634b45aa58",
+      "hand_keys_over_0_5": [
+        "R_03",
+        "R_06",
+        "L_03",
+        "L_06"
+      ]
+    },
+    {
+      "id": "00_Upset_01",
+      "source_index": 17,
+      "label": "慌张动摇",
+      "duration_s": 3.17,
+      "source_sha256": "84fff3b6d8f0d1afa5e6a8e684234a6d36b930b2dc5db8740d4686e9eea43e28",
+      "hand_keys_over_0_5": [
+        "R_06",
+        "L_07"
+      ]
+    },
+    {
+      "id": "00_Wait_01",
+      "source_index": 18,
+      "label": "待机呼吸",
+      "duration_s": 6.5,
+      "source_sha256": "04118085766f175f509c7db114b002655a20312ef15f4f073edf7fc8061f4d3a",
+      "hand_keys_over_0_5": [
+        "R_09",
+        "L_01"
+      ]
+    }
+  ],
+  "expression_snapshot_rule": "server.py extract_expression_snapshot。省略与 moc 默认数值相同的项目，仅供对照。实际混合需取完整快照。",
+  "expressions": [
+    {
+      "id": "20_Expression_Anger_01",
+      "source_index": 19,
+      "label": "生气",
+      "duration_s": 2,
+      "source_sha256": "c3bc4425a9d2bba6cb493e0b3abb3625480887c0a9797cbb1a2e81afa86c62bb",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_EYE_R_SMILE": -1.0,
+        "PARAM_EYE_L_SMILE": -1.0,
+        "PARAM_EYE_FORM": -1.0,
+        "PARAM_EYE_SCALE": -0.2,
+        "PARAM_BROW_R_FORM": -0.8,
+        "PARAM_BROW_R_Y": -0.8,
+        "PARAM_BROW_R_X": -0.6,
+        "PARAM_BROW_R_ANGLE": -0.4,
+        "PARAM_BROW_L_FORM": -0.8,
+        "PARAM_BROW_L_Y": -0.8,
+        "PARAM_BROW_L_X": -0.6,
+        "PARAM_BROW_L_ANGLE": -0.4,
+        "PARAM_MOUTH_FORM_01": -1.4
+      }
+    },
+    {
+      "id": "20_Expression_Eye_01",
+      "source_index": 20,
+      "label": "红瞳发光",
+      "duration_s": 2,
+      "source_sha256": "dfe56868ce88607a741a2fe704f7b0ebc8d9604a47a99d5f02b2bd33c9b1230b",
+      "source_parameter_count": 1,
+      "different_from_moc_default": {
+        "PARAM_LIGHT": 22.129
+      }
+    },
+    {
+      "id": "20_Expression_Puzzle_01",
+      "source_index": 21,
+      "label": "困惑 A",
+      "duration_s": 2,
+      "source_sha256": "e7ec1b0d43b3d2a7f5fde1ac4ca17786b5410e07bfce5d62afad063dfa6016e0",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_EYE_R_SMILE": -0.3,
+        "PARAM_EYE_L_SMILE": -0.3,
+        "PARAM_BROW_R_FORM": -0.6,
+        "PARAM_BROW_R_Y": -0.3,
+        "PARAM_BROW_R_X": -0.3,
+        "PARAM_BROW_R_ANGLE": 0.2,
+        "PARAM_BROW_L_FORM": -0.6,
+        "PARAM_BROW_L_Y": -0.3,
+        "PARAM_BROW_L_X": -0.3,
+        "PARAM_BROW_L_ANGLE": 0.2,
+        "PARAM_MOUTH_FORM_01": -1.0
+      }
+    },
+    {
+      "id": "20_Expression_Puzzle_02",
+      "source_index": 22,
+      "label": "困惑 B",
+      "duration_s": 2,
+      "source_sha256": "93d2d022a305ac697b4d206cb6a0443be278fb631d82b2bf089d3195bf4741d5",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_EYE_R_SMILE": 1.0,
+        "PARAM_EYE_L_SMILE": 1.0,
+        "PARAM_BROW_R_FORM": -0.6,
+        "PARAM_BROW_R_Y": -0.3,
+        "PARAM_BROW_R_X": -0.3,
+        "PARAM_BROW_R_ANGLE": 0.2,
+        "PARAM_BROW_L_FORM": -0.6,
+        "PARAM_BROW_L_Y": -0.3,
+        "PARAM_BROW_L_X": -0.3,
+        "PARAM_BROW_L_ANGLE": 0.2,
+        "PARAM_MOUTH_FORM_01": 0.5,
+        "PARAM_MOUTH_POS_Y": 0.3,
+        "PARAM_CHEEK_01": 1.5
+      }
+    },
+    {
+      "id": "20_Expression_Sad_01",
+      "source_index": 23,
+      "label": "难过",
+      "duration_s": 2,
+      "source_sha256": "e8aa5fca7ebb009887b06e1deaa30e7df3b71850fd83203dba728fa9167eaf36",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_EYE_R_SMILE": -1.0,
+        "PARAM_EYE_L_SMILE": -1.0,
+        "PARAM_EYE_FORM": -1.0,
+        "PARAM_EYE_SCALE": -0.5,
+        "PARAM_BROW_R_FORM": -0.8,
+        "PARAM_BROW_R_Y": -0.8,
+        "PARAM_BROW_R_ANGLE": 0.3,
+        "PARAM_BROW_L_FORM": -0.8,
+        "PARAM_BROW_L_Y": -0.8,
+        "PARAM_BROW_L_ANGLE": 0.3,
+        "PARAM_MOUTH_FORM_01": -1.0
+      }
+    },
+    {
+      "id": "20_Expression_Serious_01",
+      "source_index": 24,
+      "label": "认真",
+      "duration_s": 2,
+      "source_sha256": "246aa5e5b533a83a27ec229b5c52d9356a7b33e7b85d24749eb5d85ca983caf9",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_BROW_R_FORM": -0.2,
+        "PARAM_BROW_R_Y": -0.7,
+        "PARAM_BROW_R_X": -0.5,
+        "PARAM_BROW_R_ANGLE": -0.5,
+        "PARAM_BROW_L_FORM": -0.2,
+        "PARAM_BROW_L_Y": -0.7,
+        "PARAM_BROW_L_X": -0.5,
+        "PARAM_BROW_L_ANGLE": -0.5,
+        "PARAM_MOUTH_FORM_01": -1.0,
+        "PARAM_MOUTH_SCALE": -0.2
+      }
+    },
+    {
+      "id": "20_Expression_Shame_01",
+      "source_index": 25,
+      "label": "害羞",
+      "duration_s": 2,
+      "source_sha256": "28e78b4d9c6be596fb3658bf0ceb0f9ee8b2a2afe2802d4026f5171971e8756e",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_EYE_SCALE": -0.8,
+        "PARAM_BROW_R_FORM": -0.8,
+        "PARAM_BROW_R_Y": -0.6,
+        "PARAM_BROW_R_X": 0.1,
+        "PARAM_BROW_R_ANGLE": 0.1,
+        "PARAM_BROW_L_FORM": -0.8,
+        "PARAM_BROW_L_Y": -0.6,
+        "PARAM_BROW_L_X": 0.1,
+        "PARAM_BROW_L_ANGLE": 0.1,
+        "PARAM_MOUTH_FORM_01": -1.5,
+        "PARAM_CHEEK_01": 0.0,
+        "PARAM_CHEEK_02": 0.3,
+        "PARAM_CHEEK_03": 0.3,
+        "PARAM_CHEEK_04": 0.7
+      }
+    },
+    {
+      "id": "20_Expression_Smile_01",
+      "source_index": 26,
+      "label": "微笑",
+      "duration_s": 2,
+      "source_sha256": "74135ed36890625f9b418d0047e9cb8e9317f14f44efcc54cd623f34fb676113",
+      "source_parameter_count": 37,
+      "different_from_moc_default": {
+        "PARAM_EYE_R_SMILE": 1.0,
+        "PARAM_EYE_L_SMILE": 1.0,
+        "PARAM_BROW_R_FORM": 1.0,
+        "PARAM_BROW_R_Y": 0.2,
+        "PARAM_BROW_L_FORM": 1.0,
+        "PARAM_BROW_L_Y": 0.2,
+        "PARAM_MOUTH_FORM_01": 0.5,
+        "PARAM_MOUTH_POS_Y": 0.3,
+        "PARAM_CHEEK_01": 1.5
+      }
+    },
+    {
+      "id": "20_Expression_Upset_01",
+      "source_index": 27,
+      "label": "慌张冷汗",
+      "duration_s": 2,
+      "source_sha256": "3a981a033a4e8eed8850f017f812d113c618f295aa6641db9bd56cbf6f463e55",
+      "source_parameter_count": 38,
+      "different_from_moc_default": {
+        "PARAM_EYE_R_SMILE": -1.0,
+        "PARAM_EYE_L_SMILE": -1.0,
+        "PARAM_EYE_FORM": -0.4,
+        "PARAM_EYE_SCALE": -1.0,
+        "PARAM_BROW_R_FORM": -0.5,
+        "PARAM_BROW_R_Y": -0.8,
+        "PARAM_BROW_R_ANGLE": -0.3,
+        "PARAM_BROW_L_FORM": -0.5,
+        "PARAM_BROW_L_Y": -0.8,
+        "PARAM_BROW_L_ANGLE": -0.3,
+        "PARAM_MOUTH_FORM_01": -0.8,
+        "PARAM_MOUTH_SCALE": -1.0,
+        "PARAM_SWEAT": 1.0,
+        "PARAM_SWEAT_MOVE": 0.99
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "id": "PARAM_ANGLE_X",
+      "min": -30,
+      "default": 0,
+      "max": 30,
+      "suggested_group": "head_neck",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ANGLE_Y",
+      "min": -30,
+      "default": 0,
+      "max": 30,
+      "suggested_group": "head_neck",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ANGLE_Z",
+      "min": -30,
+      "default": 0,
+      "max": 30,
+      "suggested_group": "head_neck",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_R_OPEN",
+      "min": 0,
+      "default": 1,
+      "max": 1.5,
+      "suggested_group": "eyes_lids",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_R_SMILE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "eyes_lids",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_L_OPEN",
+      "min": 0,
+      "default": 1,
+      "max": 1.5,
+      "suggested_group": "eyes_lids",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_L_SMILE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "eyes_lids",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_FORM",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "eyes_lids",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_BALL_X",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "gaze",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_BALL_Y",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "gaze",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_SCALE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "eyes_lids",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_TEAR_LEAP_01",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "EYE_TWINKLE_01",
+      "min": 0,
+      "default": 0,
+      "max": 1.5,
+      "suggested_group": "eye_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_LIGHT",
+      "min": 0,
+      "default": 0,
+      "max": 30,
+      "suggested_group": "eye_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_R_FORM",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_R_Y",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_R_X",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_R_ANGLE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_L_FORM",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_L_Y",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_L_X",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_L_ANGLE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "brows",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_OPEN_Y",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "mouth_continuous",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_FORM_01",
+      "min": -2,
+      "default": 0,
+      "max": 2,
+      "suggested_group": "mouth_continuous",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_POS_Y",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "mouth_continuous",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_SCALE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "mouth_continuous",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_SCALE_Y",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "mouth_continuous",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_SHOULDER_R_ROTATE",
+      "min": -35,
+      "default": 0,
+      "max": 20,
+      "suggested_group": "limbs",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ARM_R_ROTATE",
+      "min": -10,
+      "default": 0,
+      "max": 60,
+      "suggested_group": "limbs",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_ROTATE",
+      "min": -30,
+      "default": 0,
+      "max": 30,
+      "suggested_group": "limbs",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ARM_R_ORDER",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "depth_cues_only",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_SHOULDER_L_ROTATE",
+      "min": -35,
+      "default": 0,
+      "max": 20,
+      "suggested_group": "limbs",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ARM_L_ROTATE",
+      "min": -10,
+      "default": 0,
+      "max": 60,
+      "suggested_group": "limbs",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_ROTATE",
+      "min": -30,
+      "default": 0,
+      "max": 30,
+      "suggested_group": "limbs",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ARM_L_ORDER",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "depth_cues_only",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BODY_ANGLE_X",
+      "min": -10,
+      "default": 0,
+      "max": 10,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BODY_ANGLE_Y",
+      "min": -10,
+      "default": 0,
+      "max": 10,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BODY_ANGLE_Z",
+      "min": -10,
+      "default": 0,
+      "max": 10,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BREATH",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_STRETCH",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_SHOLDER_POSITION",
+      "min": -10,
+      "default": 0,
+      "max": 10,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_POSITION_X",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_POSITION_Y",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_ROTATION_Z",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "spine_root",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAIR_FRONT",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hair",
+      "referenced_in_motion_files": true,
+      "studio_freq_hz": 2.28
+    },
+    {
+      "id": "PARAM_HAIR_SIDE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hair",
+      "referenced_in_motion_files": true,
+      "studio_freq_hz": 1.66
+    },
+    {
+      "id": "PARAM_HAIR_BACK_01",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hair",
+      "referenced_in_motion_files": true,
+      "studio_freq_hz": 1.32
+    },
+    {
+      "id": "PARAM_FLUFFY",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hair",
+      "referenced_in_motion_files": true,
+      "studio_freq_hz": 2.42
+    },
+    {
+      "id": "PARAM_FACE_SHADOW",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_FACE_CHANGE",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_CHEEK_01",
+      "min": 0,
+      "default": 1,
+      "max": 1.5,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_CHEEK_02",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_CHEEK_03",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_CHEEK_04",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_CHEEK_05",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_TEAR_01",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_TEAR_02",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_TEAR_02_MOVE",
+      "min": 0,
+      "default": 0,
+      "max": 3,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_TEAR_03",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_TEAR_03_MOVE",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_SWEAT",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_SWEAT_MOVE",
+      "min": 0,
+      "default": 0,
+      "max": 3,
+      "suggested_group": "face_fx",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_WHITE_00",
+      "min": 0,
+      "default": 1,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_WHITE_01",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_01",
+      "min": 0,
+      "default": 1,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_02",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_EYE_05",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_01",
+      "min": 0,
+      "default": 1,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_MOUTH_02",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_BROW_01",
+      "min": 0,
+      "default": 1,
+      "max": 1,
+      "suggested_group": "discrete_face",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_01",
+      "min": 0,
+      "default": 1,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_02",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_03",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_04",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_05",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_06",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_07",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_08",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_09",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_10",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_11",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_R_12",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_01",
+      "min": 0,
+      "default": 1,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_02",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_03",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_04",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_05",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_06",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_07",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_08",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_09",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_10",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_11",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_HAND_L_12",
+      "min": 0,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "hand_poses",
+      "referenced_in_motion_files": true
+    },
+    {
+      "id": "PARAM_UPPER_BODY_FLUFFY",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": true,
+      "physics3_output": "PhysicsSetting2"
+    },
+    {
+      "id": "PARAM_LOWER_BODY_FLUFFY",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": true,
+      "physics3_output": "PhysicsSetting3",
+      "studio_freq_hz": 1.54
+    },
+    {
+      "id": "PARAM_HAT_FRONT_SHAKE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "studio_freq_hz": 1.88
+    },
+    {
+      "id": "PARAM_HAT_BACK_SHAKE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "physics3_output": "PhysicsSetting1",
+      "studio_freq_hz": 1.24
+    },
+    {
+      "id": "PARAM_SKIRT_SHAKE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "physics3_output": "PhysicsSetting6",
+      "studio_freq_hz": 1.48
+    },
+    {
+      "id": "PARAM_BAST_RIBBON_SHAKE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "physics3_output": "PhysicsSetting7",
+      "studio_freq_hz": 2.34
+    },
+    {
+      "id": "PARAM_CLOAK_SHAKE_01",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "physics3_output": "PhysicsSetting4",
+      "studio_freq_hz": 1.18
+    },
+    {
+      "id": "PARAM_CLOAK_SHAKE_02",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "physics3_output": "PhysicsSetting4",
+      "studio_freq_hz": 0.92
+    },
+    {
+      "id": "PARAM_TIE_SHAKE",
+      "min": -1,
+      "default": 0,
+      "max": 1,
+      "suggested_group": "cloth_response",
+      "referenced_in_motion_files": false,
+      "physics3_output": "PhysicsSetting5",
+      "studio_freq_hz": 1.76
+    }
+  ]
+}
