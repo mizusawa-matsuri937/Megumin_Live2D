@@ -5,6 +5,8 @@ public enum PetConstants: Sendable {
     public static let bundleIdentifier = "com.megumin.desktop-pet"
     public static let defaultStudioPort = 8790
     public static let defaultTTSPort = 18761
+    public static let defaultVideoASRPort = 18763
+    public static let l3VideoAudioCaptionDefaultsKey = "megumin.pet.l3VideoAudioCaptionEnabled"
     public static let petWebClientId = "pet-main"
     public static let petNativeSSEClientId = "pet-main-native"
     public static let petNativeSSEClientKind = "studio"
@@ -21,7 +23,7 @@ public enum PetConstants: Sendable {
     public static let dragThresholdPt: CGFloat = 4.0
     public static let watchFlashDurationMs: Int = 380
     public static let screenCaptureSettingsURLString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-    public static let screenPermissionAlertMessage = "⚠️ 录屏权限未生效：请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中将惠惠桌宠开关先关再开（或右键菜单顶部点击直达）"
+    public static let screenPermissionAlertMessage = "⚠️ 录屏权限未生效。请在系统设置中允许「惠惠桌宠」。如果已经允许，请完全退出桌宠后重新打开。"
     public static let strippedTTSEnvKeys: [String] = [
         "DEEPSEEK_API_KEY",
         "GEMINI_API_KEY",
@@ -35,6 +37,7 @@ public enum PetConstants: Sendable {
 public struct PetRuntimeConfig: Sendable, Equatable {
     public let studioPort: Int
     public let ttsPort: Int
+    public let videoASRPort: Int
     public let repoRoot: URL
     public let webClientId: String
     public let sseClientId: String
@@ -50,10 +53,12 @@ public struct PetRuntimeConfig: Sendable, Equatable {
         sseClientId: String = PetConstants.petNativeSSEClientId,
         sseClientKind: String = PetConstants.petNativeSSEClientKind,
         allowMultipleInstances: Bool = false,
-        userDefaultsSuiteName: String? = nil
+        userDefaultsSuiteName: String? = nil,
+        videoASRPort: Int = PetConstants.defaultVideoASRPort
     ) {
         self.studioPort = studioPort
         self.ttsPort = ttsPort
+        self.videoASRPort = videoASRPort
         self.repoRoot = repoRoot
         self.webClientId = webClientId
         self.sseClientId = sseClientId
@@ -81,6 +86,10 @@ public struct PetRuntimeConfig: Sendable, Equatable {
     ) -> PetRuntimeConfig {
         let studioPort = parsePort(env["MEGUMIN_STUDIO_PORT"], fallback: PetConstants.defaultStudioPort)
         let ttsPort = parsePort(env["MEGUMIN_TTS_PORT"], fallback: PetConstants.defaultTTSPort)
+        let videoASRPort = parsePort(
+            env["MEGUMIN_VIDEO_ASR_PORT"],
+            fallback: parsePort(env["VIDEO_ASR_PORT"], fallback: PetConstants.defaultVideoASRPort)
+        )
         let repoRoot = resolveRepoRoot(env: env, bundleURL: bundleURL)
         let allowMultiple = parseBool(env["MEGUMIN_ALLOW_MULTIPLE_INSTANCES"])
 
@@ -97,7 +106,8 @@ public struct PetRuntimeConfig: Sendable, Equatable {
             sseClientId: sseClientId,
             sseClientKind: sseClientKind,
             allowMultipleInstances: allowMultiple,
-            userDefaultsSuiteName: defaultsSuite
+            userDefaultsSuiteName: defaultsSuite,
+            videoASRPort: videoASRPort
         )
     }
 
@@ -122,6 +132,10 @@ public struct PetRuntimeConfig: Sendable, Equatable {
 
     public var ttsBaseURL: URL {
         makeLoopbackURL(port: ttsPort, path: "")
+    }
+
+    public var videoASRBaseURL: URL {
+        makeLoopbackURL(port: videoASRPort, path: "")
     }
 
     public var sseStreamURL: URL {
@@ -209,6 +223,15 @@ public struct PetRuntimeConfig: Sendable, Equatable {
     }
 }
 
+/// Sustained budget for L3 automatic image batches. The model may stay silent.
+public enum L3ObservationBudget: Int, CaseIterable, Sendable {
+    case economy = 2
+    case standard = 3
+    case responsive = 6
+
+    static let defaultsKey = "megumin.pet.l3ObservationBudget"
+}
+
 public enum ScreenWatchMode: String, Codable, CaseIterable, Sendable {
     case L0
     case L1
@@ -221,8 +244,8 @@ public enum ScreenWatchMode: String, Codable, CaseIterable, Sendable {
         case .L0: return "L0 · 闭眼（暂停看屏）"
         case .L1: return "L1 · 轻伴（仅文字感知）"
         case .L2: return "L2 · 日常混合（默认）"
-        case .L3: return "L3 · 陪玩 / 评画高频档"
-        case .L4: return "L4 · 超级模式（极速连拍 · 全场景出声）"
+        case .L3: return "L3 · 陪玩 / 评画（自适应）"
+        case .L4: return "L4 · 超级模式（极速连拍）"
         }
     }
 
@@ -231,7 +254,7 @@ public enum ScreenWatchMode: String, Codable, CaseIterable, Sendable {
         case .L0: return "暂停看屏，仅手动贴图/框选截图"
         case .L1: return "仅本地文字感知，禁止自动传图"
         case .L2: return "条件自动升格看图，日常默认档"
-        case .L3: return "高频视觉直通，适合陪玩与评画"
+        case .L3: return "随画面变化调整采样，惠惠自主决定何时开口"
         case .L4: return "完结驱动极速连拍看图，零冷却，Token 消耗极快"
         }
     }
@@ -241,7 +264,7 @@ public enum ScreenWatchMode: String, Codable, CaseIterable, Sendable {
         case .L0: return nil
         case .L1: return 45
         case .L2: return 20
-        case .L3: return 8
+        case .L3: return 0.5 // Fastest local sample when the screen is changing.
         case .L4: return 1.5
         }
     }
@@ -251,8 +274,7 @@ public enum ScreenWatchMode: String, Codable, CaseIterable, Sendable {
         case .L0: return .infinity
         case .L1: return 1020
         case .L2: return 600
-        case .L3: return 32
-        case .L4: return 0.0
+        case .L3, .L4: return 0.0
         }
     }
 
@@ -261,8 +283,7 @@ public enum ScreenWatchMode: String, Codable, CaseIterable, Sendable {
         case .L0: return nil
         case .L1: return 900...1200
         case .L2: return 480...900
-        case .L3: return 25...45
-        case .L4: return 0...0
+        case .L3, .L4: return 0...0
         }
     }
 
@@ -318,21 +339,30 @@ public struct FullscreenVoicePolicy: Codable, Equatable, Sendable {
 public enum ModelProfile: String, Codable, CaseIterable, Sendable {
     case deepseek
     case geminiFlash = "gemini_flash"
-    case geminiHydrogen = "gemini_hydrogen"
+    case geminiHelium = "gemini_helium"
+    case openAILuna = "openai_luna"
+    case openAITerra = "openai_terra"
+    case openAIChat = "openai_chat"
 
     public var displayName: String {
         switch self {
         case .deepseek: return "DeepSeek V4.1 Flash"
-        case .geminiFlash: return "Gemini 3.6 Flash"
-        case .geminiHydrogen: return "Gemini 4 Hydrogen"
+        case .geminiFlash: return "Gemini 3.8 Flash"
+        case .geminiHelium: return "Gemini Helium"
+        case .openAILuna: return "GPT-6 Luna"
+        case .openAITerra: return "GPT-6.1 Terra"
+        case .openAIChat: return "Chat Latest"
         }
     }
 
     public var shortLabel: String {
         switch self {
         case .deepseek: return "V4.1 Flash"
-        case .geminiFlash: return "3.6 Flash"
-        case .geminiHydrogen: return "4 Hydrogen"
+        case .geminiFlash: return "3.8 Flash"
+        case .geminiHelium: return "Helium"
+        case .openAILuna: return "Luna"
+        case .openAITerra: return "Terra"
+        case .openAIChat: return displayName
         }
     }
 }
@@ -776,6 +806,7 @@ public struct SSEEnvelope: Sendable, Equatable {
 public struct ScreenCaptureRequestedPayload: Codable, Equatable, Sendable {
     public let requestId: String
     public let reason: String?
+    public let screenMode: String?
     public let question: String?
     public let timeoutMs: Int?
     public let maxLongEdge: Int?
@@ -783,6 +814,7 @@ public struct ScreenCaptureRequestedPayload: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case requestId = "request_id"
         case reason
+        case screenMode = "screen_mode"
         case question
         case timeoutMs = "timeout_ms"
         case maxLongEdge = "max_long_edge"
@@ -791,12 +823,14 @@ public struct ScreenCaptureRequestedPayload: Codable, Equatable, Sendable {
     public init(
         requestId: String,
         reason: String? = nil,
+        screenMode: String? = nil,
         question: String? = nil,
         timeoutMs: Int? = nil,
         maxLongEdge: Int? = nil
     ) {
         self.requestId = requestId
         self.reason = reason
+        self.screenMode = screenMode
         self.question = question
         self.timeoutMs = timeoutMs
         self.maxLongEdge = maxLongEdge
@@ -850,6 +884,7 @@ public struct EventKitActionRequestedPayload: Codable, Equatable, Sendable {
 }
 
 public struct ProactiveUtterancePayload: Codable, Equatable, Sendable {
+    public let phase: String?
     public let utteranceId: String?
     public let source: String?
     public let eventType: String?
@@ -858,8 +893,10 @@ public struct ProactiveUtterancePayload: Codable, Equatable, Sendable {
     public let audioTargetClientId: String?
     public let leaseEpoch: Int?
     public let expiresAt: Double?
+    public let observationID: String?
 
     enum CodingKeys: String, CodingKey {
+        case phase
         case utteranceId = "utterance_id"
         case source
         case eventType = "event_type"
@@ -868,9 +905,11 @@ public struct ProactiveUtterancePayload: Codable, Equatable, Sendable {
         case audioTargetClientId = "audio_target_client_id"
         case leaseEpoch = "lease_epoch"
         case expiresAt = "expires_at"
+        case observationID = "observation_id"
     }
 
     public init(
+        phase: String? = nil,
         utteranceId: String? = nil,
         source: String? = nil,
         eventType: String? = nil,
@@ -878,8 +917,10 @@ public struct ProactiveUtterancePayload: Codable, Equatable, Sendable {
         shouldSpeak: Bool? = nil,
         audioTargetClientId: String? = nil,
         leaseEpoch: Int? = nil,
-        expiresAt: Double? = nil
+        expiresAt: Double? = nil,
+        observationID: String? = nil
     ) {
+        self.phase = phase
         self.utteranceId = utteranceId
         self.source = source
         self.eventType = eventType
@@ -888,6 +929,7 @@ public struct ProactiveUtterancePayload: Codable, Equatable, Sendable {
         self.audioTargetClientId = audioTargetClientId
         self.leaseEpoch = leaseEpoch
         self.expiresAt = expiresAt
+        self.observationID = observationID
     }
 }
 
@@ -1182,6 +1224,9 @@ public enum PetMenuAction: Sendable, Equatable {
     case setCostumeSlot(slot: String, target: String)
     case toggleFocusMute
     case setScreenMode(ScreenWatchMode)
+    case setL3Budget(L3ObservationBudget)
+    case setL3VideoAudioCaption(Bool)
+    case authorizeBrowserAudio
     case setFullscreenPolicy(video: String?, gameL2: String?, gameL3: String?)
     case openScreenCaptureSettings
     case setModelProfile(ModelProfile)
@@ -1346,6 +1391,9 @@ public struct FrontmostAppInfo: Codable, Equatable, Sendable {
     public let windowTitle: String
     public let category: String
     public let isFullscreen: Bool
+    public private(set) var localProcessID: Int32? = nil
+    public private(set) var localWindowID: UInt32? = nil
+    public private(set) var localDisplayID: UInt32? = nil
 
     enum CodingKeys: String, CodingKey {
         case bundleId = "bundle_id"
@@ -1360,13 +1408,19 @@ public struct FrontmostAppInfo: Codable, Equatable, Sendable {
         appName: String,
         windowTitle: String,
         category: String,
-        isFullscreen: Bool
+        isFullscreen: Bool,
+        localProcessID: Int32? = nil,
+        localWindowID: UInt32? = nil,
+        localDisplayID: UInt32? = nil
     ) {
         self.bundleId = bundleId
         self.appName = appName
         self.windowTitle = windowTitle
         self.category = category
         self.isFullscreen = isFullscreen
+        self.localProcessID = localProcessID
+        self.localWindowID = localWindowID
+        self.localDisplayID = localDisplayID
     }
 }
 
@@ -1449,8 +1503,77 @@ public struct ScreenPerceptionPayload: Codable, Equatable, Sendable {
     }
 }
 
+public struct InlinePriorScreenFrame: Codable, Equatable, Sendable {
+    public let secondsAgo: Double
+    public let dataB64: String
+
+    enum CodingKeys: String, CodingKey {
+        case secondsAgo = "seconds_ago"
+        case dataB64 = "data_b64"
+    }
+
+    public init(secondsAgo: Double, dataB64: String) {
+        self.secondsAgo = secondsAgo
+        self.dataB64 = dataB64
+    }
+}
+
+public struct InlineScreenFramePayload: Codable, Equatable, Sendable {
+    public let clientId: String
+    public let source: String
+    public let mimeType: String
+    public let dataB64: String
+    public let width: Int
+    public let height: Int
+    public let precedingFrames: [InlinePriorScreenFrame]?
+
+    enum CodingKeys: String, CodingKey {
+        case clientId = "client_id"
+        case source
+        case mimeType = "mime_type"
+        case dataB64 = "data_b64"
+        case width
+        case height
+        case precedingFrames = "preceding_frames"
+    }
+
+    public init(
+        clientId: String,
+        source: String = "screen_auto",
+        mimeType: String = "image/jpeg",
+        dataB64: String,
+        width: Int,
+        height: Int,
+        precedingFrames: [InlinePriorScreenFrame]? = nil
+    ) {
+        self.clientId = clientId
+        self.source = source
+        self.mimeType = mimeType
+        self.dataB64 = dataB64
+        self.width = width
+        self.height = height
+        self.precedingFrames = precedingFrames
+    }
+}
+
+public struct AudioCaptionEntry: Codable, Sendable, Equatable {
+    public let secondsAgo: Double
+    public let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case secondsAgo = "seconds_ago"
+        case text
+    }
+
+    public init(secondsAgo: Double, text: String) {
+        self.secondsAgo = secondsAgo
+        self.text = text
+    }
+}
+
 public struct ProactiveTriggerPayload: Codable, Equatable, Sendable {
     public let clientId: String
+    public let capturedAt: Double?
     public let eventType: String
     public let screenMode: String
     public let eventContext: String
@@ -1463,9 +1586,21 @@ public struct ProactiveTriggerPayload: Codable, Equatable, Sendable {
     public let windowTitle: String?
     public let reuseLastVision: Bool?
     public let frameDiffScore: Double?
+    public let modelProfile: String?
+    public let inlineFrame: InlineScreenFramePayload?
+    public let ocrText: String?
+    public let ocrCharCount: Int?
+    public let ocrCharDensity: Double?
+    public let audioCaptions: [AudioCaptionEntry]?
+    public let observationID: String?
+    public let audioScope: String?
+    public let captionVersion: UInt64?
+    public let permissionDenied: Bool?
+    public let captureDegraded: Bool?
 
     enum CodingKeys: String, CodingKey {
         case clientId = "client_id"
+        case capturedAt = "captured_at"
         case eventType = "event_type"
         case screenMode = "screen_mode"
         case eventContext = "event_context"
@@ -1478,10 +1613,22 @@ public struct ProactiveTriggerPayload: Codable, Equatable, Sendable {
         case windowTitle = "window_title"
         case reuseLastVision = "reuse_last_vision"
         case frameDiffScore = "frame_diff_score"
+        case modelProfile = "model_profile"
+        case inlineFrame = "inline_frame"
+        case ocrText = "ocr_text"
+        case ocrCharCount = "ocr_char_count"
+        case ocrCharDensity = "ocr_char_density"
+        case audioCaptions = "audio_captions"
+        case observationID = "observation_id"
+        case audioScope = "audio_scope"
+        case captionVersion = "caption_version"
+        case permissionDenied = "permission_denied"
+        case captureDegraded = "capture_degraded"
     }
 
     public init(
         clientId: String,
+        capturedAt: Double? = nil,
         eventType: String,
         screenMode: String,
         eventContext: String,
@@ -1493,9 +1640,21 @@ public struct ProactiveTriggerPayload: Codable, Equatable, Sendable {
         bundleId: String? = nil,
         windowTitle: String? = nil,
         reuseLastVision: Bool? = nil,
-        frameDiffScore: Double? = nil
+        frameDiffScore: Double? = nil,
+        modelProfile: String? = nil,
+        inlineFrame: InlineScreenFramePayload? = nil,
+        ocrText: String? = nil,
+        ocrCharCount: Int? = nil,
+        ocrCharDensity: Double? = nil,
+        audioCaptions: [AudioCaptionEntry]? = nil,
+        observationID: String? = nil,
+        audioScope: String? = nil,
+        captionVersion: UInt64? = nil,
+        permissionDenied: Bool? = nil,
+        captureDegraded: Bool? = nil
     ) {
         self.clientId = clientId
+        self.capturedAt = capturedAt
         self.eventType = eventType
         self.screenMode = screenMode
         self.eventContext = eventContext
@@ -1508,6 +1667,17 @@ public struct ProactiveTriggerPayload: Codable, Equatable, Sendable {
         self.windowTitle = windowTitle
         self.reuseLastVision = reuseLastVision
         self.frameDiffScore = frameDiffScore
+        self.modelProfile = modelProfile
+        self.inlineFrame = inlineFrame
+        self.ocrText = ocrText
+        self.ocrCharCount = ocrCharCount
+        self.ocrCharDensity = ocrCharDensity
+        self.audioCaptions = audioCaptions
+        self.observationID = observationID
+        self.audioScope = audioScope
+        self.captionVersion = captionVersion
+        self.permissionDenied = permissionDenied
+        self.captureDegraded = captureDegraded
     }
 }
 

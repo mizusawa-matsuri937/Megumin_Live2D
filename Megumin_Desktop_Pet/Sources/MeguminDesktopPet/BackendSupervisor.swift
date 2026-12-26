@@ -303,8 +303,27 @@ public actor BackendSupervisor {
     public let config: PetRuntimeConfig
 
     public private(set) var healthStatus: BackendHealthStatus = BackendHealthStatus()
-    public private(set) var currentSyncState: SharedSyncState?
-    public private(set) var currentLease: AudioLeaseState?
+    public private(set) var currentSyncState: SharedSyncState? {
+        didSet {
+            if currentSyncState?.screenMode != "L3" || oldValue?.modelProfile != currentSyncState?.modelProfile {
+                localL3Audio = nil
+            }
+        }
+    }
+    // The WebView reports playback for every segment, including multiple
+    // start/stop edges within one turn. The next turn determines the source.
+    private var localL3Audio: ProactiveUtterancePayload?
+    private var playingL3Audio = false
+    private var playingUtteranceID: String?
+    private var playingLease: Int?
+    public private(set) var currentLease: AudioLeaseState? {
+        didSet {
+            if currentLease?.ownerClientId != config.webClientId
+                || (localL3Audio?.leaseEpoch != nil && localL3Audio?.leaseEpoch != currentLease?.leaseEpoch) {
+                localL3Audio = nil
+            }
+        }
+    }
     public private(set) var busyState: PetBusyState = PetBusyState()
     public private(set) var lastEventId: String?
     public private(set) var isSSEConnected: Bool = false
@@ -667,6 +686,8 @@ public actor BackendSupervisor {
 
         var env = environmentProvider()
         env["STUDIO_PORT"] = String(config.studioPort)
+        env["VIDEO_ASR_PORT"] = String(config.videoASRPort)
+        env["MEGUMIN_VIDEO_ASR_PORT"] = String(config.videoASRPort)
         env["QWEN_PORT"] = String(config.ttsPort)
 
         do {
@@ -807,7 +828,30 @@ public actor BackendSupervisor {
     /// Exposed publicly for deterministic offline unit testing.
     public func processSSEEnvelope(_ envelope: SSEEnvelope) async {
         if let seq = envelope.seq {
-            lastEventId = String(seq)
+            // Reconnect sends an authoritative snapshot before history. Replay
+            // must not downgrade settings, ownership or the next resume cursor.
+            let previous = lastEventId.flatMap(Int.init)
+            if envelope.typedEvent == .snapshot {
+                if let previous, seq < previous {
+                    // The server restarted and has a new sequence space.
+                    lastReleasedLeaseEpoch = nil
+                    hasReleasedNilEpoch = false
+                    localL3Audio = nil
+                    currentLease = nil
+                }
+                lastEventId = String(seq)
+            } else if let previous, seq <= previous {
+                switch envelope.typedEvent {
+                case .settingsChanged, .audioLeaseChanged, .costumeChanged, .timerUpdated, .memoryUpdated:
+                    return
+                case .proactiveUtterance:
+                    guard envelope.decodePayload(ProactiveUtterancePayload.self)?.phase == "cancel" else { return }
+                default:
+                    break // Keep discrete turn and action notifications.
+                }
+            } else {
+                lastEventId = String(seq)
+            }
         }
 
         switch envelope.typedEvent {
@@ -859,9 +903,11 @@ public actor BackendSupervisor {
             }
 
         case .turnStarted, .turnTransition, .turnToolStatus, .turnSegment:
+            localL3Audio = nil
             updateBusyState { $0.isStreamingTurn = true }
 
         case .turnDone:
+            localL3Audio = nil
             let done = envelope.decodePayload(TurnDonePayload.self)
             let now = nowProvider()
             updateBusyState { state in
@@ -874,6 +920,7 @@ public actor BackendSupervisor {
             }
 
         case .turnInterrupted:
+            localL3Audio = nil
             let interrupted = envelope.decodePayload(TurnInterruptedPayload.self)
             let now = nowProvider()
             let cancelledAny = !(interrupted?.cancelledConfirmIds ?? []).isEmpty
@@ -893,6 +940,7 @@ public actor BackendSupervisor {
             }
 
         case .l2ConfirmRequired:
+            localL3Audio = nil
             let wrapper = envelope.decodePayload(L2ConfirmRequiredWrapper.self)
             let confirm = wrapper?.confirm ?? envelope.decodePayload(PendingL2Confirm.self)
             if let confirm {
@@ -904,6 +952,7 @@ public actor BackendSupervisor {
             updateBusyState { $0.hasPendingL2Confirm = true }
 
         case .l2ConfirmResolved:
+            localL3Audio = nil
             if var next = currentSyncState, next.pendingL2Confirm != nil {
                 next.pendingL2Confirm = nil
                 currentSyncState = next
@@ -928,9 +977,35 @@ public actor BackendSupervisor {
             _ = envelope.decodePayload(TimerFiredPayload.self)
 
         case .proactiveUtterance:
-            _ = envelope.decodePayload(ProactiveUtterancePayload.self)
-            let now = nowProvider()
-            updateBusyState { $0.lastInteractionEndedAt = now }
+            guard let message = envelope.decodePayload(ProactiveUtterancePayload.self) else { break }
+            // Generation end is independent of playback. Keep ownership through
+            // the final falling edge, even when done arrived before any sound.
+            if message.phase == "prefetch" || message.phase == "stream_done" { break }
+            if message.phase == "cancel" {
+                if let id = message.utteranceId, localL3Audio?.utteranceId == id {
+                    localL3Audio = nil
+                }
+                break
+            }
+            if let expiry = message.expiresAt, expiry < nowProvider().timeIntervalSince1970 { break }
+            if let epoch = message.leaseEpoch, let live = currentLease?.leaseEpoch, epoch < live { break }
+            if currentSyncState?.screenMode == "L3", message.source == "screen_proactive" {
+                if message.shouldSpeak == true && message.audioTargetClientId == config.webClientId,
+                   currentLease == nil || currentLease?.ownerClientId == config.webClientId {
+                    localL3Audio = message
+                    // WKWebView and native SSE can arrive in either order.
+                    if busyState.isSpeaking, let id = message.utteranceId, playingUtteranceID == id,
+                       playingLease == message.leaseEpoch {
+                        playingL3Audio = true
+                    }
+                } else if message.shouldSpeak == true {
+                    localL3Audio = nil
+                }
+            } else {
+                localL3Audio = nil
+                let now = nowProvider()
+                updateBusyState { $0.lastInteractionEndedAt = now }
+            }
 
         case .screenCaptureRequested:
             if let payload = envelope.decodePayload(ScreenCaptureRequestedPayload.self) {
@@ -1045,8 +1120,15 @@ public actor BackendSupervisor {
     public func postActivity(
         userTyping: Bool? = nil,
         hostIdleSeconds: Double? = nil,
-        audioPlaying: Bool? = nil
+        audioPlaying: Bool? = nil,
+        utteranceID: String? = nil,
+        leaseEpoch: Int? = nil,
+        observationID: String? = nil
     ) async {
+        if audioPlaying == false, let id = utteranceID, let playing = playingUtteranceID,
+           busyState.isSpeaking && (playing != id || (leaseEpoch != nil && playingLease != leaseEpoch)) {
+            return // Delayed stop from a superseded lease or utterance.
+        }
         if userTyping != nil || audioPlaying != nil {
             let now = nowProvider()
             updateBusyState { state in
@@ -1057,14 +1139,36 @@ public actor BackendSupervisor {
                     let wasSpeaking = state.isSpeaking
                     state.isSpeaking = audioPlaying
                     if audioPlaying {
-                        if !wasSpeaking || state.speakingStartedAt == nil {
+                        if !wasSpeaking || state.speakingStartedAt == nil
+                            || (utteranceID != nil && (playingUtteranceID != utteranceID || playingLease != leaseEpoch)) {
                             state.speakingStartedAt = now
+                            playingUtteranceID = utteranceID
+                            playingLease = leaseEpoch
+                            let fromNative = localL3Audio != nil
+                                && (utteranceID == nil || localL3Audio?.utteranceId == utteranceID)
+                                && (leaseEpoch == nil || localL3Audio?.leaseEpoch == leaseEpoch)
+                                && (localL3Audio?.expiresAt ?? .infinity) >= now.timeIntervalSince1970
+                            // The web client can finish before the native SSE
+                            // connection delivers its first utterance event.
+                            // Join the local request and the current lease. Never
+                            // move or clear an earlier user interaction timestamp.
+                            let fromBridge = currentSyncState?.screenMode == "L3"
+                                && !state.isStreamingTurn && !state.hasPendingL2Confirm && !state.isUserTyping
+                                && utteranceID?.isEmpty == false && (leaseEpoch ?? 0) > 0
+                                && currentLease?.ownerClientId == config.webClientId
+                                && currentLease?.leaseEpoch == leaseEpoch
+                                && (currentLease?.leaseExpiresAt ?? .infinity) >= now.timeIntervalSince1970
+                                && observationID.map { L3Diagnostics.shared.isCurrent($0) } == true
+                            playingL3Audio = fromNative || fromBridge
                         }
                     } else {
                         state.speakingStartedAt = nil
-                        if wasSpeaking {
+                        if wasSpeaking && !playingL3Audio {
                             state.lastInteractionEndedAt = now
                         }
+                        playingUtteranceID = nil
+                        playingLease = nil
+                        playingL3Audio = false
                     }
                 }
             }
@@ -1128,6 +1232,7 @@ public actor BackendSupervisor {
     }
 
     public func resetLocalActivityBusyState() {
+        localL3Audio = nil
         updateBusyState { state in
             state.isSpeaking = false
             state.speakingStartedAt = nil
