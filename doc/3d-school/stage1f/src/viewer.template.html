@@ -1,0 +1,767 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>惠惠 · 红魔校服 / 1E 与 1F 头部评审</title>
+<style>
+:root {
+  color-scheme:light;
+  --paper:#faf9f7; --ink:#352f35; --muted:#6d656a; --line:#dfdad7;
+  --panel:#efebe8; --wine:#903047; --gold:#b3884e;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+  font:14px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--paper);
+}
+* {box-sizing:border-box}
+body,h1,figure {margin:0}
+button,input,summary {font:inherit; color:inherit; accent-color:var(--wine)}
+button,summary,label {cursor:pointer; white-space:nowrap; -webkit-tap-highlight-color:transparent}
+button,summary {
+  border:1px solid transparent; border-radius:6px; padding:5px 11px; min-height:32px;
+  background:transparent; font-size:13px; line-height:1.3;
+}
+button:hover,summary:hover {background:#e6dfdc}
+button[aria-pressed=true] {color:white; background:#453a43}
+button:disabled {opacity:.45; cursor:default}
+:focus-visible {outline:2px solid var(--gold); outline-offset:1px}
+button:active:not(:disabled) {transform:translateY(1px)}
+[hidden] {display:none!important}
+main {
+  width:min(100% - 4vw,2100px); height:100vh; height:100dvh; margin:auto;
+  display:flex; flex-direction:column; gap:11px; padding:0 0 12px;
+}
+header,.row,nav,.group,.scale,.brand,.actions,.angles,.readout,footer,.number,summary,.plate {
+  display:flex; align-items:center;
+}
+header,.row,.angles,footer {justify-content:space-between}
+header {min-height:64px; border-bottom:1px solid var(--line); gap:16px}
+.brand {gap:12px}
+.mark {width:28px; height:36px; color:var(--wine)}
+h1 {font-size:21px; font-weight:650; letter-spacing:.035em}
+.brand small {
+  padding-left:15px; border-left:1px solid var(--line); color:var(--muted);
+  font-weight:500; font-size:14px; white-space:nowrap;
+}
+.actions,.group {gap:9px}
+.actions button {font-size:13px}
+.outlined,summary {background:white; border-color:var(--line)}
+.outlined:hover,summary:hover {background:#f4eeeb}
+.actions svg {vertical-align:-3px; margin-right:4px}
+nav,.scale {background:var(--panel); padding:3px; border-radius:8px; gap:2px}
+#display button {font-size:14px; padding-inline:16px; font-weight:520}
+#display [aria-pressed=true] {background:var(--wine)}
+#display [aria-pressed=false]:hover {background:#e4dad9}
+.row {gap:6px 15px; flex-wrap:wrap}
+.tag,footer,.count {font-size:12px; color:var(--muted)}
+.tag {white-space:nowrap; letter-spacing:.04em}
+details {position:relative}
+summary {list-style:none; gap:8px; min-height:36px}
+summary::-webkit-details-marker {display:none}
+details[open] summary,#settings.custom summary {border-color:#ce939c; color:var(--wine)}
+#options {
+  position:absolute; top:calc(100% + 7px); right:0; z-index:5; background:#fff;
+  width:min(308px,100vw - 24px); padding:14px 16px; border:1px solid var(--line);
+  border-radius:12px; box-shadow:0 8px 25px #33122517;
+}
+#options .tag {display:block; padding-bottom:5px}
+#mode {justify-content:space-between; margin-bottom:12px}
+#mode button {flex:1}
+.switches {display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; font-size:13px}
+.switches label {display:flex; align-items:center; gap:7px; min-height:28px}
+.switches input {width:16px; height:16px; margin:0}
+.switches label:has(input:disabled) {color:var(--muted); cursor:default}
+#socket {color:var(--wine); border-color:#dec6ca; font-size:13px; padding-inline:8px}
+#socket[aria-pressed=true] {color:white; background:var(--wine)}
+#boards {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  flex:1 0 285px; gap:14px; min-height:0; position:relative;
+}
+#boards.single {grid-template-columns:minmax(0,1fr)}
+#boards.reverse #cardA {order:1}
+figure {
+  min-width:0; min-height:0; position:relative; overflow:hidden;
+  border:1px solid #dcd6d4; border-radius:11px;
+  background:radial-gradient(ellipse 83% 95% at 50% 43%,#fffefa,#ebe7e4);
+}
+#boards.black figure {background:white}
+#boards.clay figure {background:radial-gradient(ellipse 85% 95% at 50% 43%,#fff,#e9ebee)}
+figcaption {
+  position:absolute; top:14px; left:14px; z-index:1; pointer-events:none;
+  display:flex; align-items:center; gap:8px;
+}
+.badge {
+  display:inline-grid; place-items:center; border-radius:6px; font:600 15px/1 var(--mono);
+  color:white; background:#554a55; min-height:29px; min-width:40px;
+}
+#cardB .badge {background:var(--wine)}
+.count {font:12px var(--mono); letter-spacing:.03em; text-shadow:0 0 4px #faf8f3}
+canvas {
+  position:absolute; inset:0; width:100%; height:100%; touch-action:none;
+  cursor:grab; user-select:none; -webkit-user-select:none;
+}
+canvas:focus-visible {outline-offset:-2px}
+canvas:active {cursor:grabbing}
+#notice {
+  position:absolute; inset:0; z-index:3; display:grid; place-items:center; padding:20px;
+  background:var(--paper); color:var(--wine); text-align:center;
+}
+.guide {display:none; z-index:2; position:absolute; inset:var(--guideY) 0 auto; pointer-events:none; border-top:1px dashed #a23955ba}
+#boards.guides:not(.single) .guide {display:block}
+.angles {gap:6px 20px; font-size:13px; flex-wrap:wrap}
+.plate {gap:7px}
+.number {gap:12px}
+.readout {gap:7px; position:relative; white-space:nowrap; color:var(--muted)}
+.readout input {
+  width:72px; height:33px; padding:4px 18px 4px 4px; text-align:right;
+  font:14px var(--mono); color:var(--ink); border-radius:6px; border:1px solid var(--line);
+  background:white; font-variant-numeric:tabular-nums; appearance:textfield; -moz-appearance:textfield;
+}
+.readout input::-webkit-inner-spin-button,.readout input::-webkit-outer-spin-button {-webkit-appearance:none; margin:0}
+.readout::after {position:absolute; content:"°"; right:7px; font:14px var(--mono); pointer-events:none}
+.plate nav {gap:2px; background:transparent; padding:0; font-variant-numeric:tabular-nums}
+.plate button {padding:5px 8px; min-width:43px; border-radius:5px}
+.plate button[aria-pressed=true] {color:var(--wine); background:#f5e7e8; border-color:#e0bcc0; font-weight:600}
+footer {gap:8px; border-top:1px solid var(--line); padding-top:8px}
+.scale {padding:2px; gap:1px}
+.scale button {min-height:27px; padding:3px 9px; font-size:13px}
+#zoomValue {min-width:60px; font:13px var(--mono)}
+#resetFrame {border-left:1px solid var(--line)}
+#guide {display:flex; align-items:center; gap:5px; font-size:13px; min-height:30px}
+#guide input {width:14px; height:14px; margin:0}
+.mobile {display:none}
+@media(max-width:1190px) {
+  header {min-height:55px}
+  main {gap:8px}
+  .angles {gap:5px 10px}
+  .plate {gap:2px}
+  .plate button {padding-inline:6px; min-width:36px}
+  .row,.number {gap:5px 9px}
+  .row .group {gap:6px}
+  .row button,summary {padding-inline:8px}
+  #display button {padding-inline:10px}
+  .tag {display:none}
+  #boards {gap:8px}
+}
+@media(max-width:970px) {
+  .brand small,.legend {display:none}
+  .actions,.brand {gap:6px}
+  .row {gap:5px}
+  #display button, .row button, summary {font-size:13px; padding-inline:6px}
+  .angles {justify-content:space-evenly}
+  .number {flex:1; justify-content:center}
+  .count {font-size:11px}
+  #boards:not(.single) .count {display:none}
+}
+@media(max-width:790px) {
+  main {width:calc(100% - 24px); gap:8px; height:auto; min-height:100vh; min-height:100svh}
+  h1 {font-size:18px}
+  .mark {height:28px; width:23px}
+  header {flex-wrap:wrap; justify-content:center; gap:6px; padding:8px 0}
+  .brand {flex:1 0 100%; justify-content:center}
+  .brand small {display:block; font-size:12px; padding-left:9px}
+  .actions {flex:1; justify-content:space-between}
+  button,.actions button {font-size:13px; padding-inline:8px}
+  .actions svg {margin-right:3px}
+  #display {width:100%}
+  #display button {flex:1; font-size:14px}
+  .row button,summary {font-size:12px; padding-inline:5px}
+  #boards {flex-basis:clamp(225px,64vw,430px); gap:6px}
+  #boards.single {flex-basis:clamp(345px,92vw,550px)}
+  .count {display:none}
+  figcaption {top:6px; left:6px}
+  .badge {font-size:12px; min-height:21px; min-width:29px}
+  .angles {display:grid; grid-template-columns:1fr; gap:6px}
+  .plate {display:block; overflow-x:auto}
+  .plate nav {display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); background:#f2efed; padding:2px}
+  #oblique {grid-template-columns:repeat(4, minmax(0,1fr))}
+  .plate button {min-width:0; padding:4px 1px; font-size:12px}
+  .readout {gap:5px; font-size:12px}
+  .readout input {width:68px; font-size:13px}
+  .desktop {display:none}
+  .mobile {display:inline}
+  footer {flex-wrap:wrap; justify-content:space-evenly}
+}
+@media(max-width:480px) {
+  summary span,.actions svg {display:none}
+  summary {padding-inline:9px}
+  #guide {display:none}
+  .actions button {padding-inline:9px}
+}
+@media(max-width:375px) {
+  .row button,.actions button {padding-inline:4px; font-size:12px}
+  .plate button {font-size:11px}
+  #display button {font-size:13px; padding-inline:3px}
+  .row nav {gap:0; padding:2px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 40" aria-hidden="true">
+        <path d="M16 2 30 20 16 38 2 20Z" fill="none" stroke="#b3884e" stroke-width="1.4"/>
+        <path d="M16 6 27 20 16 34 5 20Z" fill="currentColor"/>
+        <path d="m16 10 1.7 7.8L23 20l-5.3 2.2L16 30l-1.7-7.8L9 20l5.3-2.2Z" fill="#fff3d7"/>
+      </svg>
+      <h1>惠惠 · 红魔校服</h1><small>头部评审</small>
+    </div>
+    <div class="actions">
+      <nav id="layout" aria-label="显示版本">
+        <button data-value="pair">双屏</button><button data-value="A">仅 1E</button><button data-value="B">仅 1F</button>
+      </nav>
+      <button class="outlined" id="swap" title="双屏时交换左右，单屏时切换版本">
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 5h13l-3.5-3.5M16 13H3l3.5 3.5"/></svg>交换</button>
+      <button class="outlined" id="reset" title="恢复正侧、脱帽、正交和双屏顺序">
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a6.4 6.4 0 1 1 .8 6M3 2v5h5"/></svg>复位</button>
+    </div>
+  </header>
+  <div class="row">
+    <nav id="display" aria-label="模型预设">
+      <button data-value="clay" title="头、耳和眼核保留，五官细节与头发隐藏。可在显示选项中隐藏眼核">裸头灰模</button>
+      <button data-value="bare" title="无发，保留五官及材质基础色">裸头平涂</button>
+      <button data-value="head" title="带发，不戴帽，简化光照">脱帽</button>
+      <button data-value="hat" title="戴帽并自动切到半身取景">戴帽</button>
+    </nav>
+    <div class="group"><span class="tag">取景</span>
+      <nav id="focus" aria-label="取景范围">
+        <button data-value="eyes">近景</button><button data-value="head">头部</button>
+        <button data-value="chest" title="检查鬓发至胸前金扣的衔接">胸像</button>
+        <button data-value="bust">半身</button><button data-value="full">全身</button>
+      </nav>
+    </div>
+    <div class="group"><span class="tag">投影</span>
+      <nav id="lens" aria-label="投影方式">
+        <button data-value="ortho">正交</button><button data-value="85" title="85 mm 透视，基于全画幅 24 mm 竖向视角">85 mm</button>
+      </nav>
+    </div>
+    <details id="settings">
+      <summary aria-label="显示选项" title="光照、剪影和可见分件">
+        <svg width="17" height="16" viewBox="0 0 20 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1 4h4m5 0h9M1 14h9m5 0h4"/><circle cx="7.5" cy="4" r="2.5"/><circle cx="12.5" cy="14" r="2.5"/></svg>
+        <span id="optionsLabel">显示选项</span>
+      </summary>
+      <div id="options">
+        <span class="tag">表面</span>
+        <nav id="mode" aria-label="表面显示">
+          <button data-value="toon">分色</button><button data-value="flat">平涂</button>
+          <button data-value="clay">灰模</button><button data-value="black">剪影</button>
+        </nav>
+        <span class="tag">可见分件</span>
+        <div class="switches" role="group" aria-label="可见分件">
+          <label><input type="checkbox" id="hat">魔导帽</label>
+          <label><input type="checkbox" id="hair" checked>头发</label>
+          <label><input type="checkbox" id="eyes" checked>眼核</label>
+          <label><input type="checkbox" id="glints" checked>眼部高光</label>
+          <label><input type="checkbox" id="brows" checked>眉睫</label>
+          <label><input type="checkbox" id="face" checked>其他五官</label>
+          <button id="socket" title="隐藏眼核与眉睫，再按一次恢复">看眼眶</button>
+          <button id="closeOptions" class="outlined">完成</button>
+        </div>
+      </div>
+    </details>
+  </div>
+  <div id="boards">
+    <figure id="cardA">
+      <figcaption><strong class="badge">1E</strong><span class="count">%%TRISA%% tris</span></figcaption>
+      <canvas id="base" tabindex="0" aria-label="1E 模型，拖动或按方向键调整同步视角"></canvas>
+    </figure>
+    <figure id="cardB">
+      <figcaption><strong class="badge">1F</strong><span class="count">%%TRISB%% tris</span></figcaption>
+      <canvas id="revision" tabindex="0" aria-label="1F 模型，拖动或按方向键调整同步视角"></canvas>
+    </figure>
+    <div class="guide" aria-hidden="true"></div>
+    <div id="notice" role="status">正在读取两版模型…</div>
+    <noscript>请启用 JavaScript 以使用离线审阅器。</noscript>
+  </div>
+  <div class="angles">
+    <div class="plate"><span class="tag">平视</span>
+      <nav id="level" aria-label="平视机位">
+        <button data-value="0,0">正面</button><button data-value="45,0">45°</button>
+        <button data-value="70,0">70°</button><button data-value="90,0">90°</button>
+        <button data-value="135,0">135°</button><button data-value="180,0">背面</button>
+      </nav>
+    </div>
+    <div class="plate"><span class="tag">俯仰</span>
+      <nav id="oblique" aria-label="俯仰机位">
+        <button data-value="0,15">俯15°</button><button data-value="0,20">俯20°</button>
+        <button data-value="0,25">俯25°</button><button data-value="0,30">俯30°</button>
+        <button data-value="0,35">俯35°</button><button data-value="45,20">45° 俯20°</button>
+        <button data-value="0,-15">仰15°</button><button data-value="45,-15">45° 仰15°</button>
+      </nav>
+    </div>
+    <div class="number">
+      <label class="readout">偏航<input id="yaw" type="number" min="-180" max="180" step="0.1" value="90" aria-label="偏航角度"></label>
+      <label class="readout">俯仰<input id="pitch" type="number" min="-90" max="90" step="0.1" value="0" aria-label="俯仰角度，正值俯视，负值仰视" title="正值俯视，负值仰视"></label>
+    </div>
+  </div>
+  <footer>
+    <span class="desktop">拖动旋转　·　滚轮缩放　·　Shift 或右键拖动平移　·　双击居中　·　方向键微调</span>
+    <span class="mobile">拖动旋转 · 双指缩放和平移</span>
+    <span class="legend">静态网格　/　同机位 · 同光照</span>
+    <div class="group">
+      <label id="guide" title="移动指针，在左右两侧核对同一高度"><input type="checkbox" id="line">水平线</label>
+      <div class="scale" role="group" aria-label="同步缩放">
+        <button id="minus" aria-label="缩小">−</button><button id="zoomValue" title="缩放恢复到 100%">100%</button>
+        <button id="plus" aria-label="放大">＋</button><button id="resetFrame" title="缩放复位并居中，不改变角度">居中</button>
+      </div>
+    </div>
+  </footer>
+</main>
+<script>
+'use strict';
+const scenes = %%SCENES%%;
+const sourceSHA256 = %%DIGESTS%%;
+const stride = %%STRIDE%%;
+const expectedLength = %%LENGTH%%;
+const payload = '%%BYTES%%';
+const $ = selector => document.querySelector(selector);
+const all = selector => Array.from(document.querySelectorAll(selector));
+const notice = $('#notice');
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+const rounded = x => Math.round(x * 10) / 10;
+const rad = x => x * Math.PI / 180;
+const features = {eyes:true, glints:true, brows:true, face:true};
+const presets = {
+  clay: {mode:'clay', hat:false, hair:false, eyes:true, glints:false, brows:false, face:false},
+  bare: {mode:'flat', hat:false, hair:false, ...features},
+  head: {mode:'toon', hat:false, hair:true, ...features},
+  hat: {mode:'toon', hat:true, hair:true, ...features}
+};
+const initial = {
+  yaw:90, pitch:0, zoom:1, dx:0, dy:0, focus:'head', lens:'ortho',
+  layout:'pair', reverse:false, ...presets.head
+};
+const state = {...initial};
+const layers = ['hat', 'hair', 'eyes', 'glints', 'brows', 'face'];
+const groups = ['layout', 'focus', 'lens', 'mode'];
+const panels = [];
+const lost = new Set();
+// Shared studio axes in mm. A fixed centre, span and minimum width per
+// crop keep the two cameras identical for every orbit and zoom factor.
+const framing = {
+  head:[-15, 1350, 366, 366],
+  bare:[-15, 1320, 364, 312],
+  eyes:[-80, 1321, 178, 221],
+  chest:[-15, 1270, 540, 393],
+  bust:[-15, 1290, 800, 700],
+  full:[0, 820, 1800, 875]
+};
+const vertex = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 P;
+layout(location=1) in vec3 N;
+layout(location=2) in vec3 C;
+layout(location=3) in vec2 M;
+uniform vec3 rightAxis, upAxis, towardEye, origin;
+uniform vec4 frame;
+uniform float cameraDistance;
+out vec3 normal, base, view;
+out vec2 strength;
+void main() {
+  vec3 p = P - origin;
+  vec2 screenPos = vec2(dot(p, rightAxis), dot(p, upAxis)) * frame.xy;
+  float depth = dot(p, towardEye);
+  float w = 1.0;
+  float z = -depth / 2400.0;
+  view = towardEye;
+  if (cameraDistance > 0.0) {
+    float nearPlane = 0.15 * cameraDistance;
+    float farPlane = cameraDistance + 2400.0;
+    float q = cameraDistance - depth;
+    w = q / cameraDistance;
+    z = ((farPlane + nearPlane) * w - 2.0 * farPlane * nearPlane / cameraDistance)
+        / (farPlane - nearPlane);
+    view = towardEye * cameraDistance - p;
+  }
+  gl_Position = vec4(screenPos + frame.zw * w, z, w);
+  normal = N;
+  base = C;
+  strength = M / 127.0;
+}`;
+const fragment = `#version 300 es
+precision highp float;
+uniform int mode;
+uniform vec3 rightAxis, upAxis, towardEye;
+in vec3 normal, base, view;
+in vec2 strength;
+out vec4 col;
+void main() {
+  if (mode == 3) { col = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  if (mode == 1) { col = vec4(base, 1.0); return; }
+  vec3 n = normalize(normal);
+  float v = dot(n, normalize(view));
+  if (v < 0.0) n = -n;
+  v = abs(v);
+  float light = dot(n, normalize(vec3(-0.39, -0.74, 0.56)));
+  float edge = 1.0 - smoothstep(0.02, 0.17, v);
+  if (mode == 2) {
+    // Fixed studio light in camera space, identical on both meshes.
+    vec3 key = normalize(towardEye * 0.70 + upAxis * 0.58 - rightAxis * 0.41);
+    float q = 0.43 + 0.45 * clamp(dot(n, key) * 0.84 + 0.16, 0.0, 1.0);
+    q += 0.045 * dot(n, upAxis) + 0.02 * pow(max(0., dot(n, key)), 10.);
+    col = vec4(vec3(0.98, 0.99, 1.0) * q * (1.0 - 0.18 * edge), 1.0);
+    return;
+  }
+  float q = 1.0 - strength.x * (
+      0.107 * (1.0 - smoothstep(0.12, 0.263, light))
+    + 0.086 * (1.0 - clamp(light * 0.76 + 0.22, 0.0, 1.0))
+    + 0.030 * (1.0 - v));
+  col = vec4(base * q * (1.0 - 0.26 * strength.y * edge), 1.0);
+}`;
+
+function basis() {
+  const yaw = rad(state.yaw), pitch = rad(state.pitch);
+  const c = Math.cos(yaw), s = Math.sin(yaw), a = Math.sin(pitch), b = Math.cos(pitch);
+  return [[c, s, 0], [-s * a, c * a, b], [s * b, -c * b, a]];
+}
+
+function renderer(canvas, ranges, bytes) {
+  const gl = canvas.getContext('webgl2', {antialias:true, alpha:true, preserveDrawingBuffer:true});
+  if (!gl) throw Error('没有可用的 WebGL 2 上下文，请检查浏览器的硬件加速设置');
+  const program = gl.createProgram();
+  for (const [kind, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(kind);
+    gl.shaderSource(shader, code);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  const attr = [
+    [3, gl.FLOAT, false, 0],
+    [3, gl.SHORT, true, 12],
+    [3, gl.UNSIGNED_BYTE, true, 18],
+    [2, gl.UNSIGNED_BYTE, false, 21]
+  ];
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
+  attr.forEach(([count, kind, normalized, offset], i) => {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i, count, kind, normalized, stride, offset);
+  });
+  const loc = {};
+  for (const key of ['rightAxis','upAxis','towardEye','origin','cameraDistance','frame','mode']) {
+    loc[key] = gl.getUniformLocation(program, key);
+  }
+  gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.DITHER);
+  if (gl.getError() !== gl.NO_ERROR) throw Error('无法创建网格缓冲区');
+  return function draw([right, up, front]) {
+    if (!canvas.clientWidth || !canvas.clientHeight) return;
+    const dpi = Math.min(2, window.devicePixelRatio || 1, 4096 / Math.max(canvas.clientWidth, canvas.clientHeight));
+    const width = Math.max(1, Math.round(canvas.clientWidth * dpi));
+    const height = Math.max(1, Math.round(canvas.clientHeight * dpi));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const bare = state.focus === 'head' && !state.hair && !state.hat;
+    const [cy, cz, span, minWidth] = framing[bare ? 'bare' : state.focus];
+    const aspect = width / height;
+    const fit = Math.max(span, minWidth / aspect);
+    const h = fit / state.zoom;
+    // On narrow displays put more of the available space below the head.
+    const extra = (fit - span) * (state.focus === 'full' ? 0 : state.focus === 'eyes' ? 0.14 : 0.30);
+    const clear = state.mode === 'black' ? 1 : 0;
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(clear, clear, clear, clear);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(program);
+    gl.uniform3fv(loc.rightAxis, right);
+    gl.uniform3fv(loc.upAxis, up);
+    gl.uniform3fv(loc.towardEye, front);
+    gl.uniform3f(loc.origin, 0, cy, cz);
+    gl.uniform1f(loc.cameraDistance, state.lens === '85' ? span * 85 / 24 : 0);
+    gl.uniform4f(loc.frame, 2 / (h * aspect), 2 / h, state.dx, state.dy + 2 * extra / h);
+    gl.uniform1i(loc.mode, {toon:0, flat:1, clay:2, black:3}[state.mode]);
+    for (const [key, [start, count]] of Object.entries(ranges)) {
+      const visible = state[key] !== false && (key !== 'glints' || state.eyes);
+      if (visible) gl.drawArrays(gl.TRIANGLES, start, count);
+    }
+  };
+}
+
+function pressed(button, value) {
+  const expected = String(value);
+  if (button.getAttribute('aria-pressed') !== expected) button.setAttribute('aria-pressed', expected);
+}
+
+function select(group, value) {
+  for (const b of all('#' + group + ' button')) pressed(b, b.dataset.value === String(value));
+}
+
+function syncControls() {
+  const single = state.layout !== 'pair';
+  $('#cardA').hidden = state.layout === 'B';
+  $('#cardB').hidden = state.layout === 'A';
+  $('#boards').classList.toggle('single', single);
+  $('#boards').classList.toggle('reverse', state.reverse);
+  $('#boards').classList.toggle('black', state.mode === 'black');
+  $('#boards').classList.toggle('clay', state.mode === 'clay');
+  $('#boards').classList.toggle('guides', $('#line').checked);
+  $('#line').disabled = single;
+  for (const key of groups) select(key, state[key]);
+  const preset = Object.keys(presets).find(key =>
+    Object.entries(presets[key]).every(([field, val]) => state[field] === val));
+  select('display', preset);
+  $('#settings').classList.toggle('custom', !preset);
+  $('#optionsLabel').textContent = preset ? '显示选项' : '自定义显示';
+  for (const key of layers) {
+    const input = $('#' + key);
+    input.disabled = key === 'glints' && !state.eyes;
+    input.checked = !input.disabled && state[key];
+  }
+  pressed($('#socket'), !state.eyes && !state.brows);
+  const pose = [state.yaw === -180 ? 180 : rounded(state.yaw), rounded(state.pitch)].join(',');
+  select('level', pose);
+  select('oblique', pose);
+  for (const key of ['yaw', 'pitch']) {
+    const input = $('#' + key);
+    if (document.activeElement !== input) input.value = rounded(state[key]);
+  }
+  $('#zoomValue').textContent = Math.round(state.zoom * 100) + '%';
+  $('#minus').disabled = state.zoom <= 0.4;
+  $('#plus').disabled = state.zoom >= 8;
+}
+
+function report(error) {
+  notice.hidden = false;
+  notice.textContent = error.message + '。也可查看随附的静态对照图。';
+}
+
+let pending = false;
+function redraw() {
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    if (lost.size) return;
+    try {
+      syncControls();
+      const axes = basis();
+      for (const panel of panels) panel.draw(axes);
+    } catch (err) { report(err); }
+  });
+}
+
+function frameReset() {
+  Object.assign(state, {dx:0, dy:0, zoom:1});
+  redraw();
+}
+
+function orbit(yaw, pitch) {
+  state.yaw = yaw >= -180 && yaw <= 180 ? yaw : ((yaw % 360) + 540) % 360 - 180;
+  state.pitch = clamp(pitch, -90, 90);
+  redraw();
+}
+
+function zoomAt(factor, x = 0, y = 0) {
+  const next = clamp(state.zoom * factor, 0.4, 8);
+  state.dx = x + (state.dx - x) * next / state.zoom;
+  state.dy = y + (state.dy - y) * next / state.zoom;
+  state.zoom = next;
+  redraw();
+}
+
+function pan(x, y, canvas) {
+  state.dx += 2 * x / canvas.clientWidth;
+  state.dy -= 2 * y / canvas.clientHeight;
+  redraw();
+}
+
+function interact(canvas) {
+  const pointers = new Map();
+  const unit = (x, y) => {
+    const box = canvas.getBoundingClientRect();
+    return [2 * (x - box.left) / box.width - 1, 1 - 2 * (y - box.top) / box.height];
+  };
+  const pair = () => {
+    const [p, q] = pointers.values();
+    return [(p.x + q.x) / 2, (p.y + q.y) / 2, Math.max(1, Math.hypot(p.x - q.x, p.y - q.y))];
+  };
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  canvas.addEventListener('pointerdown', event => {
+    canvas.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, {x:event.clientX, y:event.clientY, pan:event.button !== 0});
+  });
+  canvas.addEventListener('pointermove', event => {
+    if ($('#line').checked) {
+      const bounds = $('#boards').getBoundingClientRect();
+      const rel = clamp((event.clientY - bounds.top) / bounds.height, 0, 1);
+      $('#boards').style.setProperty('--guideY', 100 * rel + '%');
+    }
+    const p = pointers.get(event.pointerId);
+    if (!p || pointers.size > 2) return;
+    const previous = pointers.size === 2 ? pair() : null;
+    const dx = event.clientX - p.x, dy = event.clientY - p.y;
+    p.x = event.clientX;
+    p.y = event.clientY;
+    if (previous) {
+      const [x, y, d] = pair();
+      zoomAt(d / previous[2], ...unit(previous[0], previous[1]));
+      pan(x - previous[0], y - previous[1], canvas);
+    } else if (event.shiftKey || p.pan) {
+      pan(dx, dy, canvas);
+    } else {
+      orbit(state.yaw - dx * 0.4, state.pitch + dy * 0.32);
+    }
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(event, e => pointers.delete(e.pointerId));
+  }
+  canvas.addEventListener('dblclick', frameReset);
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    const speed = [0.00145, 0.04, 0.25][event.deltaMode] || 0.00145;
+    zoomAt(Math.exp(-event.deltaY * speed), ...unit(event.clientX, event.clientY));
+  }, {passive:false});
+  canvas.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 5 : 1;
+    const arrow = {ArrowLeft:[-step,0], ArrowRight:[step,0], ArrowDown:[0,-step], ArrowUp:[0,step]}[event.key];
+    if (arrow) orbit(state.yaw + arrow[0], state.pitch + arrow[1]);
+    else if (event.key === '+' || event.key === '=') zoomAt(1.2);
+    else if (event.key === '-') zoomAt(1 / 1.2);
+    else if (event.key === 'Home') frameReset();
+    else return;
+    event.preventDefault();
+  });
+  new ResizeObserver(redraw).observe(canvas);
+}
+
+function controls() {
+  const settings = $('#settings');
+  const close = () => { settings.open = false; };
+  $('#closeOptions').onclick = close;
+  document.addEventListener('pointerdown', e => { if (!settings.contains(e.target)) close(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && settings.open) { close(); $('summary').focus(); }
+  });
+  $('#line').onchange = () => {
+    $('#boards').style.setProperty('--guideY', '50%');
+    $('#boards').classList.toggle('guides', $('#line').checked);
+  };
+  for (const button of all('#display button')) {
+    button.onclick = () => {
+      const key = button.dataset.value;
+      Object.assign(state, presets[key], {focus:key === 'hat' ? 'bust' : 'head'});
+      previousEyes = [true, state.brows];
+      frameReset();
+    };
+  }
+  for (const button of all('.plate button')) {
+    button.onclick = () => {
+      orbit(...button.dataset.value.split(',').map(Number));
+      frameReset();
+    };
+  }
+  for (const group of groups) {
+    for (const button of all('#' + group + ' button')) {
+      button.onclick = () => {
+        state[group] = button.dataset.value;
+        if (group === 'focus') frameReset();
+        else redraw();
+      };
+    }
+  }
+  $('#swap').onclick = () => {
+    if (state.layout === 'pair') state.reverse = !state.reverse;
+    else state.layout = state.layout === 'A' ? 'B' : 'A';
+    redraw();
+  };
+  $('#reset').onclick = () => {
+    Object.assign(state, initial);
+    previousEyes = [true, true];
+    $('#line').checked = false;
+    redraw();
+  };
+  $('#resetFrame').onclick = frameReset;
+  $('#plus').onclick = () => zoomAt(1.2);
+  $('#minus').onclick = () => zoomAt(1 / 1.2);
+  $('#zoomValue').onclick = () => zoomAt(1 / state.zoom);
+  for (const key of layers) {
+    const field = $('#' + key);
+    field.onchange = () => {
+      state[key] = field.checked;
+      if (key === 'hat' && field.checked && state.focus !== 'full') {
+        state.focus = 'bust';
+        frameReset();
+      } else redraw();
+    };
+  }
+  let previousEyes = [true, true];
+  $('#socket').onclick = () => {
+    if (state.eyes || state.brows) {
+      previousEyes = [state.eyes, state.brows];
+      state.eyes = state.brows = false;
+    } else {
+      [state.eyes, state.brows] = previousEyes;
+    }
+    redraw();
+  };
+  for (const key of ['yaw', 'pitch']) {
+    const input = $('#' + key);
+    const set = v => {
+      if (key === 'yaw') orbit(v, state.pitch);
+      else orbit(state.yaw, v);
+    };
+    input.oninput = () => {
+      const value = input.valueAsNumber;
+      if (Number.isFinite(value) && value >= +input.min && value <= +input.max) set(rounded(value));
+    };
+    input.onchange = () => {
+      if (Number.isFinite(input.valueAsNumber)) set(rounded(clamp(input.valueAsNumber, +input.min, +input.max)));
+      input.value = rounded(state[key]);
+    };
+    input.onblur = () => { input.value = rounded(state[key]); };
+    input.onkeydown = event => { if (event.key === 'Enter') input.blur(); };
+  }
+}
+
+async function boot() {
+  try {
+    if (typeof DecompressionStream !== 'function') throw Error('当前浏览器不支持内置解压，请使用新版浏览器');
+    const packed = atob(payload);
+    const raw = new Uint8Array(packed.length);
+    for (let i = 0; i < packed.length; i++) raw[i] = packed.charCodeAt(i);
+    const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'));
+    const bytes = await new Response(stream).arrayBuffer();
+    if (bytes.byteLength !== expectedLength) throw Error('模型数据长度异常');
+    for (const ranges of scenes) {
+      for (const [start, count] of Object.values(ranges)) {
+        if (count % 3 || (start + count) * stride > bytes.byteLength) throw Error('模型网格范围异常');
+      }
+    }
+    for (const [i, canvas] of all('#boards canvas').entries()) {
+      const create = () => renderer(canvas, scenes[i], bytes);
+      const panel = {draw:create()};
+      panels.push(panel);
+      canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        lost.add(canvas);
+        notice.hidden = false;
+        notice.textContent = '图形上下文暂停，正在等待浏览器恢复…';
+      });
+      canvas.addEventListener('webglcontextrestored', () => {
+        try {
+          panel.draw = create();
+          lost.delete(canvas);
+          notice.hidden = lost.size === 0;
+          redraw();
+        } catch (err) { report(err); }
+      });
+      interact(canvas);
+    }
+    controls();
+    window.addEventListener('resize', redraw);
+    notice.hidden = true;
+    redraw();
+  } catch (err) { report(err); }
+}
+boot();
+</script>
+</body>
+</html>
