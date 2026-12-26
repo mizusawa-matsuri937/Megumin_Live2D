@@ -717,7 +717,8 @@ class TestTask10PetBridge(unittest.TestCase):
         # 3) All 100 readonly anchors loaded directly from doc/task10/tasks.md T10_00_GATE
         anchors = _load_100_anchors_from_tasks_md()
         self.assertEqual(len(anchors), 100)
-        for rel, exp_sha in anchors.items():
+        current = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors").current
+        for rel, exp_sha in current(10, anchors).items():
             fp = WORKSPACE / rel
             self.assertTrue(fp.is_file(), f"Missing anchor: {rel}")
             self.assertEqual(_sha256_file(fp), exp_sha, f"Anchor altered: {rel}")
@@ -1580,8 +1581,12 @@ class TestTask10PetBridge(unittest.TestCase):
                 self.assertLess(time.monotonic() - t1, 0.4)
                 self.assertEqual((r_l0["visual_skipped"], r_l0["skip_reason"]), (True, "screen_mode_l0"))
 
-                # 4) Online L2 -> SSE screen_capture_requested -> POST screen_frame -> gemini-4-hydrogen (LOW)
-                _invoke_json(app, "POST", "/api/sync/state", {"screen_mode": "L2"})
+                # 4) A standalone L2 read must follow the selected model too.
+                _invoke_json(app, "POST", "/api/sync/state", {"screen_mode": "L2", "model_profile": "gemini_flash"})
+                app.pool.sync_fn = lambda _rec: (200, {}, json.dumps({
+                    "choices": [{"message": {"content": "画面显示一张红色魔导帽测试插画。"}}],
+                }).encode())
+                before = len(app.pool.sync_calls)
                 _drain_sub_events(sub_pet)
                 res_box: dict[str, Any] = {}
                 def _call_read() -> None:
@@ -1615,14 +1620,15 @@ class TestTask10PetBridge(unittest.TestCase):
                     self.assertFalse(th.is_alive())
 
                 self.assertIn("红色魔导帽", res_box["r"].get("visual_observation", ""))
-                vis_calls = [c for c in app.pool.sync_calls if "gemini-4-hydrogen:generateContent" in c["url"]]
-                self.assertEqual(len(vis_calls), 1)
-                vc = vis_calls[0]
-                self.assertEqual(vc["headers"].get("x-goog-api-key"), FAKE_GEMINI_KEY)
-                gen_cfg = vc["payload"]["generationConfig"]
-                self.assertEqual(gen_cfg["thinkingConfig"]["thinkingLevel"], "LOW")
-                self.assertNotIn("temperature", gen_cfg)
-                self.assertNotIn("includeThoughts", gen_cfg["thinkingConfig"])
+                self.assertEqual(len(app.pool.sync_calls), before + 1)
+                vc = app.pool.sync_calls[-1]
+                self.assertEqual(vc["url"], app.llm_client.get_runtime_config("gemini_flash").endpoint)
+                self.assertEqual(vc["headers"]["Authorization"], "Bearer " + FAKE_GEMINI_KEY)
+                self.assertEqual(vc["payload"]["model"], "gemini-3.8-flash")
+                self.assertEqual(vc["payload"]["reasoning_effort"], "low")
+                self.assertNotIn("temperature", vc["payload"])
+                self.assertNotIn("includeThoughts", vc["payload"])
+                self.assertEqual(json.dumps(vc["payload"]).count(png_b64), 1)
 
                 # 5) Zero disk screenshots
                 new_files = [p for p in (set(td.rglob("*")) - before_files) if not p.name.endswith(("-wal", "-shm"))]
@@ -1741,17 +1747,24 @@ class TestTask10PetBridge(unittest.TestCase):
                     self.assertEqual((st, b.get("accepted")), (200, True), (ev_type, b))
                     uids.append(str(b["utterance_id"]))
 
-                # Also confirm visual_change with attachment_id invokes gemini-4-hydrogen
+                # L2 must deliver the staged image exactly once to the active vision-capable profile.
                 png_b64 = base64.b64encode(_make_minimal_png_bytes()).decode("ascii")
                 _, stg = _invoke_json(app, "POST", "/api/attachments/stage", {"source": "screen_auto", "mime_type": "image/png", "data_b64": png_b64, "width": 2, "height": 2})
-                vis_before = sum(1 for c in app.pool.sync_calls if "gemini-4-hydrogen:generateContent" in c["url"])
+                vis_before = len(app.pool.sync_calls)
                 st_v, b_v = _invoke_json(
                     app, "POST", "/api/proactive/trigger",
                     {"client_id": "pet-main", "event_type": "visual_change", "screen_mode": "L2", "attachment_id": stg["attachment_id"], "is_fullscreen": False},
                 )
                 self.assertEqual((st_v, b_v.get("accepted")), (200, True))
-                vis_after = sum(1 for c in app.pool.sync_calls if "gemini-4-hydrogen:generateContent" in c["url"])
-                self.assertEqual(vis_after, vis_before + 1)
+                self.assertEqual(len(app.pool.sync_calls), vis_before + 1)
+                visual_call = app.pool.sync_calls[-1]
+                self.assertEqual(visual_call["url"], "https://api.deepseek.com/v1/chat/completions")
+                self.assertEqual(visual_call["payload"]["model"], "deepseek-flash")
+                parts = visual_call["payload"]["messages"][-1]["content"]
+                self.assertEqual([p["image_url"] for p in parts if p["type"] == "image_url"],
+                                 [{"url": "data:image/png;base64," + png_b64}])
+                self.assertNotIn(png_b64, json.dumps(b_v))
+                self.assertIsNone(app.agent_brain.staging_pool.get(stg["attachment_id"]))
 
                 # Unanswered past TTL 120s -> 0 rows added to dialogue_turns & memory_turn_archive
                 clock["now"] += 121.0

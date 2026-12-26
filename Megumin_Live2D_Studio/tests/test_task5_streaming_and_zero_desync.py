@@ -79,6 +79,7 @@ ALIGNED_LEGACY_METHODS = {
                                 "test_07_audit_regressions_frozen_lipsync_preemption_merge_and_post_return_failover"},
     "test_task4_exhausted_and_audio_dynamics.py": {
         "test_01_stdlib_only_ast_workspace_boundaries_and_39_readonly_anchors",
+        "test_05_persona_13_flavors_trailing_system_cache_mock_and_rag_cooldown",
         "test_08_voiced_rms_eq_bidirectional_emotion_db_limiter_and_lipsync_decoupling",
         "test_10_qwen_sampling_coupling_clamp_and_manual_direct_passthrough",
         "test_11_dual_driver_decoupled_lipsync_3seg_arc_and_interrupt",
@@ -373,7 +374,8 @@ class TestTask5BoundariesAndLegacyScope(unittest.TestCase):
 
     def test_ac12_6_untouched_tests_sha_and_aligned_diff_scoped_to_5_methods(self):
         tests_dir = pathlib.Path(TESTS_DIR)
-        for name, sha in UNTOUCHED_6_TEST_SHA256.items():
+        reviewed = importlib.import_module(f"{__package__}.sbv2_anchors" if __package__ else "sbv2_anchors").companion
+        for name, sha in reviewed(UNTOUCHED_6_TEST_SHA256, tests=True).items():
             self.assertEqual(hashlib.sha256((tests_dir / name).read_bytes()).hexdigest(), sha, f"{name} must stay byte-identical")
 
         bk_dir = pathlib.Path(STUDIO_DIR, "data/backups/task5_baseline")

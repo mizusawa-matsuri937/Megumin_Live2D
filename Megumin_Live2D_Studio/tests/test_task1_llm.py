@@ -321,27 +321,27 @@ class TestValidationAndMock(unittest.TestCase):
                 self.assertGreater(len(seg["zh"]), 0)
                 self.assertIsNone(BRACKET_SCAN_RE.search(seg["ja"]))
 
-    def test_persona_txt_contains_three_diverse_json_examples(self):
+    def test_persona_contract_and_diverse_json_replies(self):
         persona = pathlib.Path(llm_client.DEFAULT_PERSONA_PATH).read_text(encoding="utf-8")
         self.assertIn("JSON", persona.upper())
-        examples: list[list[dict[str, str]]] = []
-        for raw_line in persona.splitlines():
-            s_line = raw_line.strip()
-            if s_line.startswith("{") and '"segments"' in s_line:
-                segs, err = llm_client.parse_and_validate_segments(s_line, max_segments=6)
-                self.assertEqual(err, "")
-                assert segs is not None
-                for seg in segs:
-                    self.assertIn(seg["lang"], ("ja", "zh"))
-                    if seg["lang"] == "zh":
-                        self.assertEqual(seg["ja"], "")
-                        self.assertGreaterEqual(len(seg["zh"]), 1)
-                        self.assertLessEqual(len(seg["zh"]), 85)
-                    else:
-                        self.assertGreater(len(seg["ja"]), 0)
-                        self.assertLessEqual(len(seg["ja"]), 100)
-                        self.assertGreater(len(seg["zh"]), 0)
-                examples.append(segs)
+        from persona_protocol import check_protocol, protocol_replies
+        check_protocol(self, persona)
+        examples = []
+        for s_line in protocol_replies():
+            segs, err = llm_client.parse_and_validate_segments(s_line, max_segments=6)
+            self.assertEqual(err, "")
+            assert segs is not None
+            for seg in segs:
+                self.assertIn(seg["lang"], ("ja", "zh"))
+                if seg["lang"] == "zh":
+                    self.assertEqual(seg["ja"], "")
+                    self.assertGreaterEqual(len(seg["zh"]), 1)
+                    self.assertLessEqual(len(seg["zh"]), 85)
+                else:
+                    self.assertGreater(len(seg["ja"]), 0)
+                    self.assertLessEqual(len(seg["ja"]), 100)
+                    self.assertGreater(len(seg["zh"]), 0)
+            examples.append(segs)
         self.assertGreaterEqual(len(examples), 3)
         self.assertTrue(any(len(ex) >= 3 and len({s["emotion"] for s in ex}) == 1 for ex in examples))
         self.assertTrue(any(len(ex) == 5 and len({s["emotion"] for s in ex}) >= 4 for ex in examples))

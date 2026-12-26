@@ -245,7 +245,7 @@ class TestTask2ConfigAndRedaction(unittest.TestCase):
 
 
 class TestTask2PersonaAndBilingualProtocol(unittest.TestCase):
-    def test_l0_persona_canon_anchors_and_bilingual_examples(self):
+    def test_l0_persona_canon_anchors_and_bilingual_replies(self):
         persona = pathlib.Path(llm_client.DEFAULT_PERSONA_PATH).read_text(encoding="utf-8")
         for anchor in (
             "爆炎",
@@ -260,33 +260,31 @@ class TestTask2PersonaAndBilingualProtocol(unittest.TestCase):
             "lang",
         ):
             self.assertIn(anchor, persona, f"Missing persona anchor: {anchor}")
-        self.assertIsNotNone(re.search(r"eyeGlow\s*:\s*true", persona))
-
+        from persona_protocol import check_protocol, protocol_replies
+        check_protocol(self, persona)
         examples = []
-        for idx, raw_line in enumerate(persona.splitlines(), 1):
-            s_line = raw_line.strip()
-            if s_line.startswith("{") and '"segments"' in s_line:
-                segs, err = llm_client.parse_and_validate_segments(s_line, max_segments=6)
-                self.assertEqual(err, "", f"Invalid JSON example at L{idx}: {err}")
-                assert segs is not None
-                for seg in segs:
-                    if seg["lang"] == "ja":
-                        ja = seg["ja"]
-                        self.assertGreaterEqual(len(ja), 30, f"L{idx} ja too short: {ja}")
-                        self.assertLessEqual(len(ja), 95, f"L{idx} ja too long: {ja}")
-                        self.assertIsNone(BAD_JA_CHAR_RE.search(ja), f"L{idx} bad char: {ja}")
-                        for bad in BAD_JA_WORDS:
-                            self.assertNotIn(bad, ja, f"L{idx} forbidden {bad!r}: {ja}")
-                        self.assertIsNone(ARCHAIC_GAII_RE.search(ja), f"L{idx} archaic: {ja}")
-                        self.assertIsNone(BARE_BOKU_RE.search(ja), f"L{idx} bare 僕: {ja}")
-                        ja.encode("cp932")
-                    else:
-                        self.assertEqual(seg["lang"], "zh")
-                        self.assertEqual(seg["ja"], "")
-                        self.assertGreaterEqual(len(seg["zh"]), 1)
-                        self.assertLessEqual(len(seg["zh"]), 85)
-                        self.assertIsNone(STAGE_BRACKET_RE.search(seg["zh"]))
-                examples.append(segs)
+        for idx, s_line in enumerate(protocol_replies(), 1):
+            segs, err = llm_client.parse_and_validate_segments(s_line, max_segments=6)
+            self.assertEqual(err, "", f"Invalid JSON example at L{idx}: {err}")
+            assert segs is not None
+            for seg in segs:
+                if seg["lang"] == "ja":
+                    ja = seg["ja"]
+                    self.assertGreaterEqual(len(ja), 30, f"L{idx} ja too short: {ja}")
+                    self.assertLessEqual(len(ja), 95, f"L{idx} ja too long: {ja}")
+                    self.assertIsNone(BAD_JA_CHAR_RE.search(ja), f"L{idx} bad char: {ja}")
+                    for bad in BAD_JA_WORDS:
+                        self.assertNotIn(bad, ja, f"L{idx} forbidden {bad!r}: {ja}")
+                    self.assertIsNone(ARCHAIC_GAII_RE.search(ja), f"L{idx} archaic: {ja}")
+                    self.assertIsNone(BARE_BOKU_RE.search(ja), f"L{idx} bare 僕: {ja}")
+                    ja.encode("cp932")
+                else:
+                    self.assertEqual(seg["lang"], "zh")
+                    self.assertEqual(seg["ja"], "")
+                    self.assertGreaterEqual(len(seg["zh"]), 1)
+                    self.assertLessEqual(len(seg["zh"]), 85)
+                    self.assertIsNone(STAGE_BRACKET_RE.search(seg["zh"]))
+            examples.append(segs)
 
         self.assertGreaterEqual(len(examples), 3)
         covered_emotions = {s["emotion"] for ex in examples for s in ex}

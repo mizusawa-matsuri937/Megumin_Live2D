@@ -275,6 +275,25 @@ class TestTask2KnowledgeCompilerAndRag(unittest.TestCase):
             self.assertEqual(res_ack.estimated_tokens, 0)
             self.assertEqual(res_ack.lore_chunks, [])
 
+    def test_chat_retrieval_preserves_facts_independent_of_performance(self):
+        ret = rag_retriever.MeguminRagRetriever(lore_path=self.tmp_lore, fewshot_path=self.tmp_fs)
+        message = "芸芸和沃尔巴克有什么关系？"
+        earlier = [{"user": "…", "segments": [{"emotion": "excited"}]}]
+        original = ret.retrieve(message, facts_only=True)
+        self.assertTrue({"entity:yunyun", "entity:wolbach"} <= set(original.trace["selected_lore_ids"]))
+        self.assertEqual(original.context_block, ret.retrieve(message, earlier, facts_only=True).context_block)
+        for budget in (1, 200, 750):
+            for query in (message, "没力气了，陪我安静发呆吧", "大家看我放爆裂魔法！"):
+                with self.subTest(budget=budget, query=query):
+                    result = ret.retrieve(query, earlier, token_budget=budget, facts_only=True)
+                    self.assertLessEqual(rag_retriever.estimate_tokens(result.context_block), budget)
+                    self.assertFalse(result.guards or result.fewshot_samples)
+                    for card in result.lore_chunks:
+                        self.assertNotEqual(card["kind"], "scene")
+                        self.assertIn(card["canon_summary"], result.context_block)
+                        if card.get("anti_ooc_guard"):
+                            self.assertNotIn(card["anti_ooc_guard"], result.context_block)
+
     def test_rag_cooldown_forbidden_quotes_and_token_budget_caps(self):
         retriever = rag_retriever.MeguminRagRetriever(
             lore_path=self.tmp_lore,
@@ -419,7 +438,16 @@ class TestTask2KnowledgeCompilerAndRag(unittest.TestCase):
                         # LLM_RAG_ENABLED=0 -> zero L2 injection
                         os.environ["LLM_RAG_ENABLED"] = "0"
                         msgs_off = send_fresh("讲讲沃尔巴克和惠惠盗贼团")
-                        self.assertEqual([m["role"] for m in msgs_off], ["system", "user"])
+                        # A tool-enabled turn also has a system block for access and privacy.
+                        # Require that it contains only the live guidance, never RAG material.
+                        expected_context = []
+                        if stub.captured[-1].get("tools"):
+                            expected_context.append({
+                                "role": "system", "content": server._AGENT_BRAIN_MOD._NATIVE_TOOL_GUIDANCE_BLOCK,
+                            })
+                        self.assertEqual(msgs_off[0]["role"], "system")
+                        self.assertEqual(msgs_off[1:-1], expected_context)
+                        self.assertEqual(msgs_off[-1]["role"], "user")
                         base_l0 = msgs_off[0]["content"]
 
                         # trailing_system -> messages[0] byte-identical to base_l0 across topics
@@ -431,6 +459,12 @@ class TestTask2KnowledgeCompilerAndRag(unittest.TestCase):
                         self.assertEqual(msgs_t2[0]["content"], base_l0)
                         self.assertEqual(msgs_t1[-2]["role"], "system")
                         self.assertIn("ウォルバク", msgs_t1[-2]["content"])
+                        facts = srv.rag_retriever.retrieve(
+                            "讲讲沃尔巴克当年教爆裂魔法的往事", facts_only=True
+                        )
+                        self.assertIn(facts.context_block, msgs_t1[-2]["content"])
+                        self.assertTrue(facts.context_block)
+                        self.assertNotIn('"segments"', msgs_t1[-2]["content"])
 
                         # merge_system -> single system message starting with base_l0
                         os.environ["LLM_RAG_INJECT_MODE"] = "merge_system"
@@ -447,7 +481,9 @@ class TestTask2KnowledgeCompilerAndRag(unittest.TestCase):
                         )
                         os.environ["LLM_RAG_INJECT_MODE"] = "trailing_system"
                         msgs_deg = send_fresh("讲讲沃尔巴克")
-                        self.assertEqual([m["role"] for m in msgs_deg], ["system", "user"])
+                        self.assertEqual(msgs_deg[0], msgs_off[0])
+                        self.assertEqual(msgs_deg[1:-1], expected_context)
+                        self.assertEqual(msgs_deg[-1], {"role": "user", "content": "讲讲沃尔巴克"})
                     finally:
                         srv.shutdown()
                         srv.server_close()

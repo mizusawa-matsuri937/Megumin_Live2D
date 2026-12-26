@@ -537,10 +537,12 @@ class TestTask4Skill02Rename13FlavorsAndPersona(unittest.TestCase):
 
     def test_05_persona_13_flavors_trailing_system_cache_mock_and_rag_cooldown(self):
         persona_txt = pathlib.Path(llm_client.DEFAULT_PERSONA_PATH).read_text(encoding="utf-8")
-        for anchor in ("eyeGlow:true", "ウォルバク", "めぐみん盗賊団", "exhausted", "13"):
+        for anchor in ("ウォルバク", "めぐみん盗賊団", *EXPECTED_13_FLAVORS):
             self.assertIn(anchor, persona_txt, f"Missing persona anchor: {anchor}")
 
-        json_lines = [ln.strip() for ln in persona_txt.splitlines() if ln.strip().startswith('{"segments":')]
+        from persona_protocol import check_protocol, protocol_replies
+        check_protocol(self, persona_txt)
+        json_lines = list(protocol_replies())
         self.assertGreaterEqual(len(json_lines), 3)
 
         seen_emotions: set[str] = set()
@@ -979,28 +981,58 @@ if (
   AD.VOICED_GATE_DBFS !== -32.0 ||
   AD.MAX_MAKEUP_GAIN_DB !== 9.0 ||
   AD.MIN_MAKEUP_GAIN_DB !== -9.0 ||
+  AD.STREAM_SEED_MAX_GAIN_DB !== 4.0 ||
+  AD.STREAM_SHORT_CHUNK_SEC !== 0.6 ||
   AD.SOFT_KNEE_START_DBFS !== -3.0 ||
-  AD.LIMITER_CEILING_DBFS !== -1.0
+  AD.LIMITER_CEILING_DBFS !== -1.0 ||
+  AD.EQ_LOW_SHELF_HZ !== 250 ||
+  AD.EQ_MID_PEAK_HZ !== 2000 ||
+  AD.EQ_MID_PEAK_Q !== 1.0 ||
+  AD.EQ_HIGH_SHELF_HZ !== 4000 ||
+  AD.EQ_MIN_GAIN_DB !== -3.0 ||
+  AD.EQ_MAX_GAIN_DB !== 2.5
 ) {
   throw new Error('Audio dynamics constants mismatch');
 }
 
-// Verify full emotion profile matrix
+// Verify full Phase 1 emotion profile matrix (5 legacy entries aligned for fierce/angry/excited.low/surprised.mid/sad.mid)
 const profileCases = [
   [{ emotion: 'excited', intensity: 'high', flavor: 'chant', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.14, 4.5],
-  [{ emotion: 'angry', intensity: 'high', flavor: 'fierce', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.14, 4.5],
+  [{ emotion: 'angry', intensity: 'high', flavor: 'fierce', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.10, 4.5],
+  [{ emotion: 'angry', intensity: 'mid', flavor: 'fierce', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.06, 4.5],
   [{ emotion: 'excited', intensity: 'mid', flavor: 'chant', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.10, 4.5],
   [{ emotion: 'excited', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.12, 4.0],
-  [{ emotion: 'angry', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.07, 2.5],
-  [{ emotion: 'excited', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, 2.0],
+  [{ emotion: 'excited', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.07, 2.5],
+  [{ emotion: 'excited', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.02, 1.5],
+  [{ emotion: 'angry', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.09, 3.8],
+  [{ emotion: 'angry', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.05, 2.4],
+  [{ emotion: 'angry', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.98, 1.5],
   [{ emotion: 'surprised', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.08, 2.5],
-  [{ emotion: 'surprised', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.06, 0.0],
+  [{ emotion: 'surprised', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.06, 1.0],
+  [{ emotion: 'surprised', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.02, 0.5],
+  [{ emotion: 'happy', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.05, 1.8],
+  [{ emotion: 'happy', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.03, 1.2],
+  [{ emotion: 'happy', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, 0.5],
   [{ emotion: 'proud', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, 2.0],
+  [{ emotion: 'proud', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.99, 1.0],
+  [{ emotion: 'proud', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, 0.3],
+  [{ emotion: 'proud', intensity: 'mid', flavor: 'smug', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.98, 0.8],
+  [{ emotion: 'proud', intensity: 'high', flavor: 'smug', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, 2.0],
   [{ emotion: 'sad', intensity: 'low', flavor: 'exhausted', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.93, -2.5],
+  [{ emotion: 'excited', intensity: 'high', flavor: 'exhausted', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.93, -2.5],
   [{ emotion: 'sad', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.95, -1.8],
-  [{ emotion: 'sad', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, -1.5],
+  [{ emotion: 'sad', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.97, -1.5],
+  [{ emotion: 'sad', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.94, -0.5],
+  [{ emotion: 'sad', intensity: 'low', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.95, -1.8],
+  [{ emotion: 'sad', intensity: 'mid', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.96, -1.8],
   [{ emotion: 'happy', intensity: 'low', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.96, -1.8],
+  [{ emotion: 'happy', intensity: 'high', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.96, -1.8],
+  [{ emotion: 'neutral', intensity: 'mid', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.96, -1.8],
+  [{ emotion: 'proud', intensity: 'high', flavor: 'gentle', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.96, -1.8],
   [{ emotion: 'shy', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.96, -1.8],
+  [{ emotion: 'shy', intensity: 'mid', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 0.98, -1.0],
+  [{ emotion: 'shy', intensity: 'high', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, -0.5],
+  [{ emotion: 'shy', intensity: 'mid', flavor: 'flustered', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.04, -0.4],
   [{ emotion: 'neutral', intensity: 'low', flavor: 'default', dynamicAudioEnabled: true, mode: 'dialogue' }, 1.00, 0.0],
   [{ emotion: 'excited', intensity: 'high', flavor: 'chant', dynamicAudioEnabled: false, mode: 'dialogue' }, 1.00, 0.0],
   [{ emotion: 'excited', intensity: 'high', flavor: 'chant', dynamicAudioEnabled: true, mode: 'direct' }, 1.00, 0.0],
@@ -1189,16 +1221,181 @@ if (Math.abs(lipChant - lipExhLow) > 0.15 || Math.abs(lipChant - (-18.0)) > 0.5)
   throw new Error('Lip-sync branch not decoupled at -18 dBFS: chant=' + lipChant + ' exh=' + lipExhLow);
 }
 
-// Snapshot schema check (8 top-level keys + 17 lastSegment keys)
+// Snapshot schema check (8 top-level keys + 18 lastSegment keys incl. eqProfile)
 const snap = AD.buildAudioDynamicsStateSnapshot({
   dynamicAudioEnabled: true, masterVolume: 1.2, lastTelemetry: hotRes.telemetry,
 });
 const topKeys = Object.keys(snap).sort();
 const segKeys = Object.keys(snap.lastSegment).sort();
-if (topKeys.length !== 8 || segKeys.length !== 17) {
+if (topKeys.length !== 8 || segKeys.length !== 18) {
   throw new Error('Snapshot schema count mismatch: top=' + topKeys.length + ' seg=' + segKeys.length);
 }
-print('TASK4_LOUDNESS_LIMITER_AND_SNAPSHOT_OK peakI16=' + peakI16);
+if (
+  !snap.lastSegment.eqProfile ||
+  snap.lastSegment.eqProfile.lowShelfDb !== -0.5 ||
+  snap.lastSegment.eqProfile.midPeakDb !== 1.2 ||
+  snap.lastSegment.eqProfile.highShelfDb !== 2.2 ||
+  snap.lastSegment.eqProfile.bypassed !== false
+) {
+  throw new Error('Snapshot eqProfile mismatch: ' + JSON.stringify(snap.lastSegment.eqProfile));
+}
+
+// 4) Phase 1 RBJ 3-band EQ profile table, intensity scaling, clamping & bypass
+const eqCases = [
+  [{ emotion: 'sad', intensity: 'low', flavor: 'exhausted' }, [1.5, -0.8, -2.8, false]],
+  [{ emotion: 'happy', intensity: 'high', flavor: 'gentle' }, [1.2, -0.5, -2.0, false]],
+  [{ emotion: 'excited', intensity: 'high', flavor: 'chant' }, [-0.5, 1.2, 2.2, false]],
+  [{ emotion: 'angry', intensity: 'high', flavor: 'fierce' }, [0.5, 2.0, -0.5, false]],
+  [{ emotion: 'excited', intensity: 'high', flavor: 'default' }, [-0.5, 0.8, 2.0, false]],
+  [{ emotion: 'excited', intensity: 'mid', flavor: 'default' }, [-0.43, 0.68, 1.7, false]],
+  [{ emotion: 'excited', intensity: 'low', flavor: 'default' }, [-0.3, 0.48, 1.2, false]],
+  [{ emotion: 'angry', intensity: 'mid', flavor: 'default' }, [0.5, 1.8, -0.6, false]],
+  [{ emotion: 'happy', intensity: 'mid', flavor: 'default' }, [-0.3, 0.5, 1.8, false]],
+  [{ emotion: 'proud', intensity: 'mid', flavor: 'default' }, [0.3, 1.0, 1.0, false]],
+  [{ emotion: 'neutral', intensity: 'mid', flavor: 'smug' }, [0.3, 1.0, 1.0, false]],
+  [{ emotion: 'surprised', intensity: 'mid', flavor: 'default' }, [-0.5, 0.6, 1.6, false]],
+  [{ emotion: 'shy', intensity: 'mid', flavor: 'default' }, [1.0, -0.4, -1.8, false]],
+  [{ emotion: 'sad', intensity: 'mid', flavor: 'default' }, [1.2, -0.6, -2.2, false]],
+  [{ emotion: 'neutral', intensity: 'mid', flavor: 'default' }, [0, 0, 0, true]],
+  [{ emotion: 'excited', intensity: 'high', flavor: 'chant', dynamicAudioEnabled: false }, [0, 0, 0, true]],
+  [{ emotion: 'excited', intensity: 'high', flavor: 'chant', mode: 'direct' }, [0, 0, 0, true]],
+];
+for (const [inp, [el, em, eh, eb]] of eqCases) {
+  const g = AD.resolveEmotionEqProfile(inp);
+  if (
+    Math.abs(g.lowShelfDb - el) > 1e-6 ||
+    Math.abs(g.midPeakDb - em) > 1e-6 ||
+    Math.abs(g.highShelfDb - eh) > 1e-6 ||
+    g.bypassed !== eb
+  ) {
+    throw new Error('EQ profile mismatch for ' + JSON.stringify(inp) + ': got ' + JSON.stringify(g));
+  }
+}
+const clampedEq = new AD.EmotionEqFilter({ sampleRate: SR, lowShelfDb: 9.0, midPeakDb: -9.0, highShelfDb: 0.02 });
+const cp = clampedEq.getProfile();
+if (cp.lowShelfDb !== 2.5 || cp.midPeakDb !== -3.0 || clampedEq._high.active !== false || cp.bypassed !== false) {
+  throw new Error('EQ clamping / deadband skip failed: ' + JSON.stringify(cp));
+}
+const tinyEq = new AD.EmotionEqFilter({ sampleRate: SR, lowShelfDb: 0.03, midPeakDb: -0.04, highShelfDb: 0.01 });
+if (!tinyEq.isBypassed()) {
+  throw new Error('Expected sub-0.05 dB EQ bands to bypass');
+}
+const nanOut = clampedEq.processBlock(new Float32Array([0.1, NaN, Infinity, -Infinity, -0.1]));
+for (let i = 0; i < nanOut.length; i++) {
+  if (!Number.isFinite(nanOut[i])) throw new Error('EmotionEqFilter emitted non-finite sample at ' + i);
+}
+
+// 5) RBJ biquad frequency response, streaming parity, lipSyncF32 invariance & limiter ceiling
+function makeSine(freqHz, durSec = 0.5, amp = 0.2) {
+  const n = Math.round(SR * durSec);
+  const out = new Float32Array(n);
+  const w = (2 * Math.PI * freqHz) / SR;
+  for (let i = 0; i < n; i++) out[i] = amp * Math.sin(w * i);
+  return out;
+}
+function steadyRmsDb(buf) {
+  const s0 = Math.floor(buf.length * 0.4);
+  let sq = 0;
+  for (let i = s0; i < buf.length; i++) sq += buf[i] * buf[i];
+  return 20 * Math.log10(Math.max(1e-12, Math.sqrt(sq / (buf.length - s0))));
+}
+const gainAt = (freqHz, opts) => {
+  const x = makeSine(freqHz, 0.5, 0.2);
+  const y = AD.applyEmotionEqMono(x, { sampleRate: SR, ...opts });
+  return steadyRmsDb(y) - steadyRmsDb(x);
+};
+if (Math.abs(gainAt(60, { lowShelfDb: 2.0 }) - 2.0) > 0.2) {
+  throw new Error('Low-shelf passband gain drifted: ' + gainAt(60, { lowShelfDb: 2.0 }));
+}
+if (Math.abs(gainAt(2000, { midPeakDb: -2.0 }) - (-2.0)) > 0.15) {
+  throw new Error('Mid-peak center gain drifted: ' + gainAt(2000, { midPeakDb: -2.0 }));
+}
+if (Math.abs(gainAt(9000, { highShelfDb: -2.5 }) - (-2.5)) > 0.35) {
+  throw new Error('High-shelf passband gain drifted: ' + gainAt(9000, { highShelfDb: -2.5 }));
+}
+if (!(gainAt(7000, { emotion: 'excited', intensity: 'high' }) > 1.0 && gainAt(7000, { emotion: 'angry', intensity: 'high' }) < 0.0)) {
+  throw new Error('Expected excited high-shelf brighter than angry');
+}
+if (!(gainAt(7000, { emotion: 'sad', intensity: 'low', flavor: 'exhausted' }) < -1.8 && gainAt(80, { emotion: 'sad', intensity: 'low', flavor: 'exhausted' }) > 1.0)) {
+  throw new Error('Expected exhausted EQ warm low / dark high');
+}
+
+// Streaming stateful chunked EQ vs full-buffer EQ parity (< 1e-6)
+const multiTone = new Float32Array(SR);
+for (let i = 0; i < multiTone.length; i++) {
+  const t = i / SR;
+  multiTone[i] = 0.15 * Math.sin(2 * Math.PI * 180 * t) + 0.12 * Math.sin(2 * Math.PI * 2000 * t) + 0.10 * Math.sin(2 * Math.PI * 6000 * t);
+}
+const fullEqOut = AD.applyEmotionEqMono(multiTone, { sampleRate: SR, emotion: 'excited', intensity: 'high', flavor: 'chant' });
+const streamEq = new AD.EmotionEqFilter({ sampleRate: SR, eqProfile: AD.resolveEmotionEqProfile({ emotion: 'excited', intensity: 'high', flavor: 'chant' }) });
+let maxEqDiff = 0;
+const splitLens = [17, 513, 1999, 4096, 7680, 9695];
+let cursor = 0;
+for (const sl of splitLens) {
+  const part = streamEq.processBlock(multiTone.subarray(cursor, cursor + sl));
+  for (let i = 0; i < sl; i++) {
+    const d = Math.abs(part[i] - fullEqOut[cursor + i]);
+    if (d > maxEqDiff) maxEqDiff = d;
+  }
+  cursor += sl;
+}
+if (maxEqDiff > 1e-6) {
+  throw new Error('Stateful EQ chunk parity error > 1e-6: ' + maxEqDiff);
+}
+
+// lipSyncF32 must stay strictly un-EQ'd & identical across neutral/chant/exhausted (enableTimeStretch=false)
+const lipNeuBuf = runE('neutral', 'mid', 'default', true, 1.0).lipSyncF32;
+const lipChaBuf = runE('excited', 'high', 'chant', true, 1.5).lipSyncF32;
+const lipExhBuf = runE('sad', 'low', 'exhausted', true, 0.3).lipSyncF32;
+for (let i = 0; i < lipNeuBuf.length; i++) {
+  if (Math.abs(lipNeuBuf[i] - lipChaBuf[i]) > 1e-7 || Math.abs(lipNeuBuf[i] - lipExhBuf[i]) > 1e-7) {
+    throw new Error('lipSyncF32 contaminated by EQ or emotion gain at index ' + i);
+  }
+}
+
+// applySpeakerStagesToInt16 with eqProfile matches processFullWavDynamics speakerPcm16 (<= 1 LSB)
+const refCha = AD.processFullWavDynamics(multiTone, {
+  sampleRate: SR, emotion: 'excited', intensity: 'high', flavor: 'chant',
+  dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue', enableTimeStretch: false,
+});
+const replayCha16 = AD.applySpeakerStagesToInt16(
+  [refCha.lipSyncF32.subarray(0, 7680), refCha.lipSyncF32.subarray(7680)],
+  { emotionOffsetDb: refCha.profile.emotionOffsetDb, masterVolume: 1.0, dynamicAudioEnabled: true, eqProfile: refCha.eqProfile, sampleRate: SR },
+);
+let maxLsb = 0;
+for (let i = 0; i < refCha.speakerPcm16.length; i++) {
+  const d = Math.abs(refCha.speakerPcm16[i] - replayCha16[i]);
+  if (d > maxLsb) maxLsb = d;
+}
+if (maxLsb > 1) {
+  throw new Error('applySpeakerStagesToInt16 EQ parity > 1 LSB: ' + maxLsb);
+}
+// EQ + soft-knee ceiling on hot 4kHz tone (chant +2.2 dB EQ + 4.5 dB offset + 1.5x vol)
+const hotHi = makeSine(4500, 0.5, 0.95);
+const hotHiRes = AD.processFullWavDynamics(hotHi, {
+  sampleRate: SR, emotion: 'excited', intensity: 'high', flavor: 'chant',
+  dynamicAudioEnabled: true, masterVolume: 1.5, mode: 'dialogue', enableTimeStretch: false,
+});
+let hotHiI16 = 0;
+for (let i = 0; i < hotHiRes.speakerPcm16.length; i++) hotHiI16 = Math.max(hotHiI16, Math.abs(hotHiRes.speakerPcm16[i]));
+if (maxAbs(hotHiRes.speakerF32) > 0.89135 || hotHiI16 > 29205) {
+  throw new Error('EQ + limiter ceiling exceeded on hot 4.5kHz tone: ' + maxAbs(hotHiRes.speakerF32) + ' / ' + hotHiI16);
+}
+// Streaming 0.32s chunk DSP + EQ latency < 2.0ms
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+const latSess = new AD.AudioDynamicsSession({
+  sampleRate: SR, emotion: 'excited', intensity: 'high', flavor: 'chant',
+  dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue',
+});
+const chunk032 = multiTone.subarray(0, 7680);
+for (let k = 0; k < 5; k++) latSess.pushChunk(chunk032);
+const tEq0 = nowMs();
+for (let k = 0; k < 40; k++) latSess.pushChunk(chunk032);
+const avgEqChunkMs = (nowMs() - tEq0) / 40;
+if (avgEqChunkMs >= 2.0) {
+  throw new Error('Streaming 0.32s DSP+EQ chunk latency >= 2.0ms: ' + avgEqChunkMs.toFixed(3));
+}
+print('TASK4_LOUDNESS_LIMITER_AND_SNAPSHOT_OK peakI16=' + peakI16 + ' eqChunkMs=' + avgEqChunkMs.toFixed(3));
 """
         res = _run_jsc_module(mjs, {"__AD_PATH__": _js_path_lit("js/audio-dynamics.js")})
         self.assertIn("TASK4_LOUDNESS_LIMITER_AND_SNAPSHOT_OK", res.stdout)
@@ -1680,6 +1877,156 @@ const turnBefore = ctrl.getState().turnId;
 ctrl.interrupt();
 if (ctrl.getState().turnId <= turnBefore) {
   throw new Error('interrupt() did not advance turnId');
+}
+
+// 5) Branch B 3-band BiquadFilterNode EQ wiring (before limiter, excluded from Branch A) + toggle & replay parity
+const eqEdges = [];
+const makeParam = (init) => ({
+  value: init,
+  setValueAtTime(v) { this.value = v; },
+  linearRampToValueAtTime(v) { this.value = v; },
+  setTargetAtTime(v) { this.value = v; },
+  cancelScheduledValues() {},
+});
+const makeEqNode = (kind, extra = {}) => {
+  const node = {
+    _kind: kind,
+    outputs: [],
+    disconnected: false,
+    connect(t) { this.outputs.push(t); eqEdges.push([node, t]); return t; },
+    disconnect() { this.disconnected = true; },
+    ...extra,
+  };
+  return node;
+};
+const eqDest = { _kind: 'destination' };
+const eqAudioCtx = {
+  state: 'running',
+  currentTime: 0.0,
+  sampleRate: 48000,
+  destination: eqDest,
+  resume: async () => {},
+  createGain: () => makeEqNode('gain', { gain: makeParam(1.0) }),
+  createAnalyser: () => makeEqNode('analyser', { fftSize: 512, smoothingTimeConstant: 0.08 }),
+  createDelay: () => makeEqNode('delay', { delayTime: makeParam(0) }),
+  createBiquadFilter: () => makeEqNode('biquad', { type: 'lowpass', frequency: makeParam(350), Q: makeParam(1), gain: makeParam(0) }),
+  createWaveShaper: () => makeEqNode('waveshaper', { curve: null, oversample: 'none' }),
+  createBuffer: (ch, len, sr) => {
+    const data = new Float32Array(len);
+    return { numberOfChannels: ch, length: len, sampleRate: sr, duration: len / sr, getChannelData: () => data, copyToChannel: (s) => data.set(s) };
+  },
+  createBufferSource: () => makeEqNode('source', { buffer: null, onended: null, start() {}, stop() {} }),
+};
+const eqLip = new MeguminLipSyncEngine();
+await eqLip.init(eqAudioCtx);
+eqLip.setAudioActive = () => {};
+eqLip.reset = () => {};
+const eqHw = eqLip.getHardwareGraphState();
+if (
+  !eqHw.hasEmotionEq ||
+  eqHw.eqLowShelfNode.type !== 'lowshelf' || eqHw.eqLowShelfNode.frequency.value !== 250 ||
+  eqHw.eqMidPeakNode.type !== 'peaking' || eqHw.eqMidPeakNode.frequency.value !== 2000 || eqHw.eqMidPeakNode.Q.value !== 1.0 ||
+  eqHw.eqHighShelfNode.type !== 'highshelf' || eqHw.eqHighShelfNode.frequency.value !== 4000
+) {
+  throw new Error('Branch B BiquadFilterNode EQ init mismatch');
+}
+const hasEqEdge = (a, b) => eqEdges.some(([u, v]) => u === a && v === b);
+if (
+  !hasEqEdge(eqHw.masterVolumeGainNode, eqHw.eqLowShelfNode) ||
+  !hasEqEdge(eqHw.eqLowShelfNode, eqHw.eqMidPeakNode) ||
+  !hasEqEdge(eqHw.eqMidPeakNode, eqHw.eqHighShelfNode) ||
+  !hasEqEdge(eqHw.eqHighShelfNode, eqHw.preShaperScaleNode) ||
+  !hasEqEdge(eqHw.preShaperScaleNode, eqHw.softKneeWaveShaperNode)
+) {
+  throw new Error('Branch B EQ must be wired before softKneeWaveShaperNode');
+}
+const reachesBiquad = (n, seen = new Set()) => {
+  if (!n || seen.has(n)) return false;
+  seen.add(n);
+  if (n._kind === 'biquad') return true;
+  return (n.outputs || []).some((o) => reachesBiquad(o, seen));
+};
+if (reachesBiquad(eqHw.preAnalysisGainNode)) {
+  throw new Error('Branch A lip-sync path must NOT traverse emotion EQ biquads');
+}
+const eqBus = new MeguminTTSAudioBus({ lipSync: eqLip, dynamicAudioEnabled: true, masterVolume: 1.0 });
+eqBus.audioCtx = eqAudioCtx;
+eqBus._outputDriver = 'auto';
+eqBus.ensureAudioReady = async () => true;
+globalThis.fetch = makeStreamFetch();
+const eqStreamRes = await eqBus.speakStream(
+  { text: 'もう動けません……', lang: 'ja', precision: '8bit' },
+  { emotion: 'sad', intensity: 'low', flavor: 'exhausted', mode: 'dialogue' },
+);
+if (
+  eqHw.eqLowShelfNode.gain.value !== 1.5 ||
+  eqHw.eqMidPeakNode.gain.value !== -0.8 ||
+  eqHw.eqHighShelfNode.gain.value !== -2.8 ||
+  eqStreamRes.dynamicsTelemetry?.eqProfile?.highShelfDb !== -2.8
+) {
+  throw new Error('speakStream exhausted EQ sync failed: ' + JSON.stringify(eqLip.getHardwareGraphState().eqProfile));
+}
+eqBus.setDynamicAudioEnabled(false);
+if (eqHw.eqLowShelfNode.gain.value !== 0 || eqHw.eqMidPeakNode.gain.value !== 0 || eqHw.eqHighShelfNode.gain.value !== 0) {
+  throw new Error('setDynamicAudioEnabled(false) did not flatten Branch B EQ');
+}
+eqBus.setDynamicAudioEnabled(true);
+const prefChant = await eqBus.synthesizeWav(
+  { text: 'エクスプロージョン！', lang: 'ja', precision: '8bit' },
+  { emotion: 'excited', intensity: 'high', flavor: 'chant', mode: 'dialogue', skipReplayWav: true },
+);
+if (prefChant.dynamicsTelemetry?.eqProfile?.highShelfDb !== 2.2) {
+  throw new Error('synthesizeWav chant dynamicsTelemetry missing eqProfile');
+}
+const playDecP = eqBus.playDecodedBuffer(prefChant.audioBuffer, {
+  pcmInfo: prefChant.pcmInfo,
+  lipSyncPcmInfo: prefChant.lipSyncPcmInfo,
+  dynamicsTelemetry: prefChant.dynamicsTelemetry,
+  dynamicsProfile: prefChant.dynamicsProfile,
+  emotionOffsetDb: prefChant.dynamicsProfile.emotionOffsetDb,
+});
+eqBus.stop();
+await playDecP;
+if (eqHw.eqLowShelfNode.gain.value !== -0.5 || eqHw.eqMidPeakNode.gain.value !== 1.2 || eqHw.eqHighShelfNode.gain.value !== 2.2) {
+  throw new Error('playDecodedBuffer did not sync chant EQ from dynamicsTelemetry');
+}
+const savedLow = eqHw.eqLowShelfNode;
+const savedMid = eqHw.eqMidPeakNode;
+const savedHigh = eqHw.eqHighShelfNode;
+eqLip.teardown();
+if (!savedLow.disconnected || !savedMid.disconnected || !savedHigh.disconnected || eqLip.eqLowShelfNode !== null) {
+  throw new Error('teardown() did not disconnect and null EQ nodes');
+}
+// Verify auto WebAudio replay WAV applies EQ strictly ONCE (matching html5 streaming speakerPcm16)
+const rawChunk16 = new Int16Array(Math.round(24000 * 0.4));
+for (let i = 0; i < rawChunk16.length; i++) rawChunk16[i] = Math.round(0.22 * 32767 * Math.sin(2 * Math.PI * 240 * i / 24000));
+const hwSess = new AD.AudioDynamicsSession({
+  sampleRate: 24000, emotion: 'excited', intensity: 'high', flavor: 'chant',
+  dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue', hardwareSpeakerStages: true,
+});
+const cpuSess = new AD.AudioDynamicsSession({
+  sampleRate: 24000, emotion: 'excited', intensity: 'high', flavor: 'chant',
+  dynamicAudioEnabled: true, masterVolume: 1.0, mode: 'dialogue', hardwareSpeakerStages: false,
+});
+const hwP = hwSess.pushChunk(rawChunk16), hwF = hwSess.flush();
+const cpuP = cpuSess.pushChunk(rawChunk16), cpuF = cpuSess.flush();
+const hwReplay16 = AD.applySpeakerStagesToInt16([hwP.lipSyncF32, hwF.lipSyncF32], {
+  emotionOffsetDb: hwSess.getEffectiveEmotionOffsetDb(),
+  masterVolume: 1.0,
+  dynamicAudioEnabled: true,
+  eqProfile: hwSess.getEffectiveEqProfile(),
+  sampleRate: 24000,
+});
+const cpuJoined16 = new Int16Array(cpuP.speakerPcm16.length + cpuF.speakerPcm16.length);
+cpuJoined16.set(cpuP.speakerPcm16, 0);
+cpuJoined16.set(cpuF.speakerPcm16, cpuP.speakerPcm16.length);
+if (hwReplay16.length !== cpuJoined16.length) {
+  throw new Error('Replay WAV length mismatch vs HTML5 streaming: ' + hwReplay16.length + ' vs ' + cpuJoined16.length);
+}
+for (let i = 0; i < hwReplay16.length; i++) {
+  if (Math.abs(hwReplay16[i] - cpuJoined16[i]) > 1) {
+    throw new Error('Replay WAV vs HTML5 EQ parity > 1 LSB at ' + i + ': ' + hwReplay16[i] + ' vs ' + cpuJoined16[i]);
+  }
 }
 print('TASK4_PIPELINE_DECOUPLED_AND_ARC_OK diffDb=' + diffDb.toFixed(4));
 """
