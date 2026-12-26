@@ -267,7 +267,9 @@ public enum PetPanelGeometry: Sendable {
         fallbackScreen: PetScreenMetrics? = nil,
         minCharacterSize: CGSize = PetConstants.minCharacterSize,
         maxCharacterSize: CGSize = PetConstants.maxCharacterSize,
-        minOverlayEnvelope: CGSize = PetConstants.minOverlayEnvelopeSize
+        minOverlayEnvelope: CGSize = PetConstants.minOverlayEnvelopeSize,
+        fixedStage: Bool = false,
+        editing: Bool = false
     ) -> PetViewportLayout {
         let bounds = rawBounds.sanitized
         let bMinX = CGFloat(bounds.minX)
@@ -368,48 +370,58 @@ public enum PetPanelGeometry: Sendable {
         let panelW: CGFloat
         let stageOffsetX: CGFloat
         let uiCenterX: CGFloat
-        switch bubblePlacement {
-        case .aboveHat:
-            panelMinX = baseEnv.panelMinX
-            panelW = baseEnv.panelW
-            stageOffsetX = baseEnv.stageLeft
-            uiCenterX = baseEnv.uiCenterX
-        case .sideLeft:
-            let sideNeeded = max(sideBubbleExtraWidthPt, sideBubbleMinPanelWidthPt - charW)
-            let sideMinScreenX = max(screen.frame.minX, clampedStageMinX - sideNeeded)
-            let mergedMinX = min(baseEnv.panelMinX, sideMinScreenX)
-            let mergedMaxX = max(baseEnv.panelMinX + baseEnv.panelW, clampedStageMinX + charW)
-            panelMinX = mergedMinX
-            panelW = mergedMaxX - mergedMinX
-            stageOffsetX = clampedStageMinX - panelMinX
-            let visibleLeftInPanel = max(0.0, screen.frame.minX - panelMinX)
-            let visibleRightInPanel = min(panelW, screen.frame.maxX - panelMinX)
-            let halfCardWithMargin = min(178.0, (visibleRightInPanel - visibleLeftInPanel) * 0.5)
-            uiCenterX = min(
-                max(stageOffsetX + charW * 0.5, visibleLeftInPanel + halfCardWithMargin),
-                visibleRightInPanel - halfCardWithMargin
-            )
-        case .sideRight:
-            let sideNeeded = max(sideBubbleExtraWidthPt, sideBubbleMinPanelWidthPt - charW)
-            let sideMaxScreenX = min(screen.frame.maxX, clampedStageMinX + charW + sideNeeded)
-            let mergedMinX = min(baseEnv.panelMinX, clampedStageMinX)
-            let mergedMaxX = max(baseEnv.panelMinX + baseEnv.panelW, sideMaxScreenX)
-            panelMinX = mergedMinX
-            panelW = mergedMaxX - mergedMinX
-            stageOffsetX = clampedStageMinX - panelMinX
-            let visibleLeftInPanel = max(0.0, screen.frame.minX - panelMinX)
-            let visibleRightInPanel = min(panelW, screen.frame.maxX - panelMinX)
-            let halfCardWithMargin = min(178.0, (visibleRightInPanel - visibleLeftInPanel) * 0.5)
-            uiCenterX = min(
-                max(stageOffsetX + charW * 0.5, visibleLeftInPanel + halfCardWithMargin),
-                visibleRightInPanel - halfCardWithMargin
-            )
+        // A native window move and a WebKit paint are not atomic. Keep the canvas
+        // at the SAME local origin for all bubble placements, including when
+        // transparent padding extends beyond a screen. Only the cards move in CSS.
+        if fixedStage {
+            stageOffsetX = sideBubbleExtraWidthPt
+            panelMinX = clampedStageMinX - stageOffsetX
+            panelW = charW + 2 * stageOffsetX
+            uiCenterX = baseEnv.panelMinX + baseEnv.uiCenterX - panelMinX
+        } else {
+            switch bubblePlacement {
+            case .aboveHat:
+                panelMinX = baseEnv.panelMinX
+                panelW = baseEnv.panelW
+                stageOffsetX = baseEnv.stageLeft
+                uiCenterX = baseEnv.uiCenterX
+            case .sideLeft:
+                let sideNeeded = max(sideBubbleExtraWidthPt, sideBubbleMinPanelWidthPt - charW)
+                let sideMinScreenX = max(screen.frame.minX, clampedStageMinX - sideNeeded)
+                let mergedMinX = min(baseEnv.panelMinX, sideMinScreenX)
+                let mergedMaxX = max(baseEnv.panelMinX + baseEnv.panelW, clampedStageMinX + charW)
+                panelMinX = mergedMinX
+                panelW = mergedMaxX - mergedMinX
+                stageOffsetX = clampedStageMinX - panelMinX
+                let visibleLeftInPanel = max(0.0, screen.frame.minX - panelMinX)
+                let visibleRightInPanel = min(panelW, screen.frame.maxX - panelMinX)
+                let halfCardWithMargin = min(178.0, (visibleRightInPanel - visibleLeftInPanel) * 0.5)
+                uiCenterX = min(
+                    max(stageOffsetX + charW * 0.5, visibleLeftInPanel + halfCardWithMargin),
+                    visibleRightInPanel - halfCardWithMargin
+                )
+            case .sideRight:
+                let sideNeeded = max(sideBubbleExtraWidthPt, sideBubbleMinPanelWidthPt - charW)
+                let sideMaxScreenX = min(screen.frame.maxX, clampedStageMinX + charW + sideNeeded)
+                let mergedMinX = min(baseEnv.panelMinX, clampedStageMinX)
+                let mergedMaxX = max(baseEnv.panelMinX + baseEnv.panelW, sideMaxScreenX)
+                panelMinX = mergedMinX
+                panelW = mergedMaxX - mergedMinX
+                stageOffsetX = clampedStageMinX - panelMinX
+                let visibleLeftInPanel = max(0.0, screen.frame.minX - panelMinX)
+                let visibleRightInPanel = min(panelW, screen.frame.maxX - panelMinX)
+                let halfCardWithMargin = min(178.0, (visibleRightInPanel - visibleLeftInPanel) * 0.5)
+                uiCenterX = min(
+                    max(stageOffsetX + charW * 0.5, visibleLeftInPanel + halfCardWithMargin),
+                    visibleRightInPanel - halfCardWithMargin
+                )
+            }
         }
 
         // Vertical panel alignment: keep `stageBottom = 0` unless panel top would exceed `screen.visibleFrame.maxY`.
         let panelMinY: CGFloat
         let stageBottom: CGFloat
-        if clampedStageMinY + panelH <= screen.visibleFrame.maxY {
+        if fixedStage || clampedStageMinY + panelH <= screen.visibleFrame.maxY {
             panelMinY = clampedStageMinY
             stageBottom = 0.0
         } else {
@@ -426,7 +438,10 @@ public enum PetPanelGeometry: Sendable {
             w: Double(stageFrameInPanel.width / max(1.0, panelW)),
             h: Double(stageFrameInPanel.height / max(1.0, panelH))
         )
-        let safeBottomInsetPt = max(0.0, screen.frame.minY - panelFrame.minY) + defaultSafeBottomMarginPt
+        // Leave the area below the caret available to the system candidate panel,
+        // including when the shoes are docked behind the Dock.
+        let inputFloor = editing ? screen.visibleFrame.minY + 88 : screen.frame.minY
+        let safeBottomInsetPt = max(0.0, inputFloor - panelFrame.minY) + defaultSafeBottomMarginPt
 
         return PetViewportLayout(
             panelFrame: panelFrame,
@@ -620,9 +635,15 @@ public final class PetPanel: NSPanel {
         self.applyAlwaysOnTop(true)
     }
 
+    // The transparent margins can legitimately extend beyond the desktop.
+    // PetPanelGeometry clamps the visible character, input and speech cards.
+    override public func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
     public func applyAlwaysOnTop(_ enabled: Bool) {
         if enabled {
-            self.level = .statusBar
+            self.level = allowsKeyStatus ? .normal : .statusBar
             self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         } else {
             self.level = .normal
@@ -639,11 +660,40 @@ public final class PetPanel: NSPanel {
 public final class PetWebView: WKWebView {
     public var onOptionScroll: ((CGFloat, Bool) -> Void)?
     public var onMagnify: ((CGFloat) -> Void)?
+    /// Invoked on `Cmd+V` while the panel is accepting text input.
+    /// Return `true` when clipboard image(s) were handled natively so WebKit does not
+    /// insert filename text or swallow the image paste.
+    public var onPasteCommand: (() -> Bool)?
 
     override public var isOpaque: Bool { false }
 
     override public func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
+    }
+
+    public nonisolated static func isPasteKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        guard mods == .command else { return false }
+        return event.charactersIgnoringModifiers?.lowercased() == "v"
+    }
+
+    override public func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if Self.isPasteKeyEquivalent(event) {
+            if onPasteCommand?() == true {
+                return true
+            }
+            if super.performKeyEquivalent(with: event) {
+                return true
+            }
+            if NSApp?.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) == true {
+                return true
+            }
+            return false
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override public func scrollWheel(with event: NSEvent) {
@@ -733,6 +783,7 @@ public final class ResizeHandlesOverlayView: NSView {
 
 @MainActor
 public final class PetPanelController: NSObject, NSWindowDelegate {
+    private static let hostedCandidateLevel = NSWindow.Level(rawValue: 20)
     private static let imeOwnerTokens: [String] = [
         "InputMethod",
         "SCIM",
@@ -788,11 +839,13 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
     }
 
     public var onBodyClicked: (() -> Void)?
+    public var onCharacterMoved: ((CGSize) -> Void)?
     public var onBodyRightClicked: ((NSEvent, NSView) -> Void)?
     public var onRequestCloseMiniInput: (() -> Void)?
     public var onResizeModeChanged: ((Bool) -> Void)?
     public var onAlwaysOnTopChanged: ((Bool) -> Void)?
     public var onViewportLayoutChanged: ((PetViewportLayout) -> Void)?
+    public var onPasteClipboardImage: (() -> Bool)?
 
     private let userDefaults: UserDefaults
     private let keyPrefix: String
@@ -833,7 +886,8 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
             footAnchor: initialState.footAnchor,
             characterBounds: .defaultFullBody,
             screens: currentScreens,
-            fallbackScreen: fallbackScreen
+            fallbackScreen: fallbackScreen,
+            fixedStage: true
         )
         self.characterSize = initialLayout.characterSize
         self.characterFootAnchor = initialLayout.characterFootAnchor
@@ -893,6 +947,10 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
             guard let self else { return }
             let factor = max(0.5, 1.0 + magnification)
             self.applyFootAnchoredScale(factor)
+        }
+        webView.onPasteCommand = { [weak self] in
+            guard let self, self.panel.allowsKeyStatus else { return false }
+            return self.onPasteClipboardImage?() ?? false
         }
 
         tracker.onGlobalEvent = { [weak self] event in
@@ -1059,7 +1117,10 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
     public func handleAlphaMaskUpdate(_ payload: [String: Any]) -> Bool {
         let ok = tracker.updateSnapshot(fromPayload: payload)
         if ok {
-            if let snap = tracker.snapshot,
+            // Track the changing silhouette for hit testing, but never let a
+            // moving sleeve or hat re-anchor an in-flight gesture.
+            if !tracker.isDraggingPanel, !tracker.isResizingPanel,
+               let snap = tracker.snapshot,
                !snap.fallbackUsed,
                snap.nonZeroCount >= 24,
                snap.characterBounds.isValid {
@@ -1072,6 +1133,10 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
                     )
                 )
                 if delta > 0.03 {
+                    // The incoming mask describes the current canvas. Preserve its
+                    // screen origin when the visible foot padding changes.
+                    let stage = currentLayout.characterStageScreenFrame
+                    characterFootAnchor.y = stage.minY + stage.height * (1 - CGFloat(nextBounds.maxY))
                     characterBounds = nextBounds
                     applyViewportLayout(persist: false, notifyWeb: true)
                 }
@@ -1088,16 +1153,20 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
     /// Transitions the CJK IME-safe `.accessory` key-window state without switching activation policy
     /// or forcing a fullscreen Space jump.
     public func setInputFocused(_ focused: Bool) {
+        // WKWebView posts both "show" and "focus"; don't re-key the window in
+        // the middle of marked text or overwrite the user's previous front app.
+        guard focused != panel.allowsKeyStatus else { return }
         if focused {
-            // Guard against duplicate `inputFocusChanged { focused: true }` emissions overwriting `savedFrontApp`.
-            if !panel.allowsKeyStatus {
-                let candidate = frontmostAppProvider()
-                frontmostCaptureCount += 1
-                if let candidate, candidate.bundleIdentifier != PetConstants.bundleIdentifier {
-                    savedFrontApp = candidate
-                }
+            let candidate = frontmostAppProvider()
+            frontmostCaptureCount += 1
+            if let candidate, candidate.bundleIdentifier != PetConstants.bundleIdentifier {
+                savedFrontApp = candidate
             }
+            // A status-bar level panel covers the floating Pinyin candidate window.
+            // Lower only while editing; keep Spaces and the saved pin preference.
             panel.allowsKeyStatus = true
+            panel.applyAlwaysOnTop(isAlwaysOnTop)
+            applyViewportLayout(persist: false, notifyWeb: true, forceNotify: false)
             panel.ignoresMouseEvents = false
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(webView)
@@ -1109,6 +1178,8 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
             savedFrontApp = nil
             panel.allowsKeyStatus = false
             panel.resignKey()
+            panel.applyAlwaysOnTop(isAlwaysOnTop)
+            applyViewportLayout(persist: false, notifyWeb: true, forceNotify: false)
             if let previous, !previous.isTerminated, previous.bundleIdentifier != PetConstants.bundleIdentifier {
                 appActivator(previous)
             }
@@ -1133,7 +1204,8 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
         suppressOutsideClick: Bool,
         windowLevel: NSWindow.Level?
     ) -> Bool {
-        suppressOutsideClick || windowLevel == .screenSaver
+        // A local candidate window can disappear before a second Quartz hit test.
+        suppressOutsideClick || windowLevel == .screenSaver || windowLevel == hostedCandidateLevel
     }
 
     public func handleOutsideClick(at screenPoint: CGPoint) {
@@ -1185,8 +1257,12 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
 
     // MARK: - IME & Fullscreen Inspection
 
-    public static func isIMECandidateWindow(ownerName: String, layer: Int) -> Bool {
+    // Apple Pinyin can host the candidate bar in our own process at layer
+    // 20. Its owner name then contains no IME identifier. Require the exact
+    // PID and layer so ordinary app windows still dismiss the input.
+    public static func isIMECandidateWindow(ownerName: String, layer: Int, ownerPID: pid_t? = nil) -> Bool {
         guard layer > 0 else { return false }
+        if layer == hostedCandidateLevel.rawValue && ownerPID == ProcessInfo.processInfo.processIdentifier { return true }
         return imeOwnerTokens.contains { ownerName.localizedCaseInsensitiveContains($0) }
     }
 
@@ -1199,8 +1275,9 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
 
         for info in list {
             let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-            guard let owner = info[kCGWindowOwnerName as String] as? String,
-                  isIMECandidateWindow(ownerName: owner, layer: layer),
+            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            guard isIMECandidateWindow(ownerName: owner, layer: layer, ownerPID: ownerPID),
                   let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
                 continue
@@ -1297,7 +1374,7 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
         }
 
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            if !panel.frame.contains(mouse) {
+            if tracker.evaluate(screenPoint: mouse, panelFrame: panel.frame).shouldIgnoreMouse {
                 handleOutsideClick(at: mouse)
             }
         }
@@ -1312,7 +1389,7 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
                 windowLevel: eventWindow.level
             ),
                (event.type == .leftMouseDown || event.type == .rightMouseDown),
-               !panel.frame.contains(mouse) {
+               tracker.evaluate(screenPoint: mouse, panelFrame: panel.frame).shouldIgnoreMouse {
                 handleOutsideClick(at: mouse)
             }
             tracker.updateIgnoresMouseEvents(screenPoint: mouse, panelFrame: panel.frame, panel: panel)
@@ -1464,31 +1541,34 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
     // MARK: - Drag Move & Persistence
 
     public func beginCharacterMove(at screenPoint: CGPoint) {
+        tracker.isDraggingPanel = true
         dragDownScreenPoint = screenPoint
         dragInitialFootAnchor = characterFootAnchor
     }
 
     public func updateCharacterMove(to screenPoint: CGPoint) {
-        tracker.isDraggingPanel = true
-        let dx = screenPoint.x - dragDownScreenPoint.x
-        let dy = screenPoint.y - dragDownScreenPoint.y
-        characterFootAnchor = CGPoint(
-            x: dragInitialFootAnchor.x + dx,
-            y: dragInitialFootAnchor.y + dy
-        )
-        applyViewportLayout(persist: false, notifyWeb: true, forceNotify: false)
+        moveCharacter(to: screenPoint, finishing: false)
     }
 
     public func endCharacterMove(at screenPoint: CGPoint) {
+        moveCharacter(to: screenPoint, finishing: true)
         tracker.isDraggingPanel = false
-        let dx = screenPoint.x - dragDownScreenPoint.x
-        let dy = screenPoint.y - dragDownScreenPoint.y
-        characterFootAnchor = CGPoint(
-            x: dragInitialFootAnchor.x + dx,
-            y: dragInitialFootAnchor.y + dy
-        )
-        applyViewportLayout(persist: true, notifyWeb: true, forceNotify: false)
         tracker.updateIgnoresMouseEvents(screenPoint: screenPoint, panelFrame: panel.frame, panel: panel)
+    }
+
+    private func moveCharacter(to screenPoint: CGPoint, finishing: Bool) {
+        let old = currentLayout.characterStageScreenFrame.origin
+        characterFootAnchor = CGPoint(
+            x: dragInitialFootAnchor.x + (screenPoint.x - dragDownScreenPoint.x),
+            y: dragInitialFootAnchor.y + (screenPoint.y - dragDownScreenPoint.y)
+        )
+        applyViewportLayout(persist: finishing, notifyWeb: true, forceNotify: false)
+        let new = currentLayout.characterStageScreenFrame.origin
+        // AppKit and Live2D both use positive Y upwards. Exclude motion blocked
+        // at monitor edges, and do not replay the last delta on mouse-up.
+        if new != old {
+            onCharacterMoved?(CGSize(width: new.x - old.x, height: new.y - old.y))
+        }
     }
 
     public func clampFrameToVisibleScreens(persist: Bool) {
@@ -1522,17 +1602,23 @@ public final class PetPanelController: NSObject, NSWindowDelegate {
             footAnchor: characterFootAnchor,
             characterBounds: characterBounds,
             screens: screens,
-            fallbackScreen: fallback
+            fallbackScreen: fallback,
+            fixedStage: true,
+            editing: panel.allowsKeyStatus
         )
         currentLayout = layout
         characterSize = layout.characterSize
         characterFootAnchor = layout.characterFootAnchor
 
-        if panel.frame != layout.panelFrame {
+        if panel.frame.size != layout.panelFrame.size {
             panel.setFrame(layout.panelFrame, display: true)
+        } else if panel.frame.origin != layout.panelFrame.origin {
+            panel.setFrameOrigin(layout.panelFrame.origin)
         }
-        resizeOverlayView.frame = layout.stageFrameInPanel
-        resizeOverlayView.needsDisplay = true
+        if resizeOverlayView.frame != layout.stageFrameInPanel {
+            resizeOverlayView.frame = layout.stageFrameInPanel
+            resizeOverlayView.needsDisplay = true
+        }
         tracker.stageFrameInPanel = layout.stageFrameInPanel
         tracker.liveStageRectOverride = layout.normalizedStageRect
 

@@ -154,7 +154,7 @@ public final class WatchIndicatorFlashState {
 /// Manages the persistent `NSStatusItem` (with 380ms watch-flash dot), the exact 8-item
 /// right-click `NSMenu`, and the reusable standalone Studio `NSWindow`.
 @MainActor
-public final class StatusBarController: NSObject, NSWindowDelegate {
+public final class StatusBarController: NSObject, NSWindowDelegate, NSMenuDelegate {
     public enum MenuItemID: Sendable {
         public static let contextCostume = "context.costume"
         public static let contextFocusMute = "context.focusMute"
@@ -177,13 +177,15 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
         public static let statusQuit = "status.quit"
     }
 
-    public nonisolated static let permissionAlertMenuTitle = "⚠️ 录屏权限未生效（点击打开系统设置重开开关）"
+    public nonisolated static let permissionAlertMenuTitle = "⚠️ 录屏权限未生效（点击检查系统授权）"
 
     public let config: PetRuntimeConfig
     public let launchAtLoginService: any LaunchAtLoginServiceProtocol
     public let flashState: WatchIndicatorFlashState
 
     public private(set) var syncState: SharedSyncState
+    public private(set) var l3Budget: L3ObservationBudget
+    public private(set) var l3VideoAudioCaptionEnabled: Bool
     public private(set) var healthStatus: BackendHealthStatus
     public private(set) var isAlwaysOnTop: Bool
     public private(set) var isResizeModeActive: Bool
@@ -210,6 +212,10 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
         self.config = config
         self.launchAtLoginService = launchAtLoginService
         self.syncState = initialSyncState
+        let defaults = config.makeUserDefaults()
+        let storedBudget = defaults.integer(forKey: L3ObservationBudget.defaultsKey)
+        self.l3Budget = L3ObservationBudget(rawValue: storedBudget) ?? .standard
+        self.l3VideoAudioCaptionEnabled = defaults.bool(forKey: PetConstants.l3VideoAudioCaptionDefaultsKey)
         self.healthStatus = initialHealthStatus
         self.isAlwaysOnTop = isAlwaysOnTop
         self.isResizeModeActive = isResizeModeActive
@@ -428,7 +434,7 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
         screenModeItem.submenu = buildScreenModeSubmenu(idPrefix: MenuItemID.contextScreenMode, includeFullscreenPolicy: true)
         menu.addItem(screenModeItem)
 
-        // 4. 对话模型 (3 profiles)
+        // 4. 对话模型
         let modelItem = makeParentItem(title: "对话模型", id: MenuItemID.contextModel)
         modelItem.submenu = buildModelSubmenu()
         menu.addItem(modelItem)
@@ -683,12 +689,56 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
         submenu.addItem(modeHeader)
 
         for mode in ScreenWatchMode.allCases {
-            submenu.addItem(makeActionItem(
+            let item = makeActionItem(
                 title: mode.displayName,
                 id: "\(idPrefix).\(mode.rawValue)",
                 action: .setScreenMode(mode),
                 checked: activeMode == mode
-            ))
+            )
+            if mode == .L3 { item.toolTip = mode.shortDescription }
+            submenu.addItem(item)
+        }
+
+        if activeMode == .L3 {
+            let budgetItem = makeParentItem(title: "自动看图预算（平均每分钟 \(l3Budget.rawValue) 组）", id: "\(idPrefix).budget")
+            let options = NSMenu(title: "自动看图预算")
+            options.autoenablesItems = false
+            for budget in L3ObservationBudget.allCases {
+                let option = makeActionItem(
+                    title: "平均每分钟 \(budget.rawValue) 组" + (budget == .standard ? "（默认）" : ""),
+                    id: "\(idPrefix).budget.\(budget.rawValue)",
+                    action: .setL3Budget(budget),
+                    checked: budget == l3Budget
+                )
+                option.toolTip = "L3 按长期平均控制自动看图组数，允许短时连续观察。模型保持安静时，看图也会消耗 Token。"
+                options.addItem(option)
+            }
+            budgetItem.submenu = options
+            submenu.addItem(.separator())
+            submenu.addItem(budgetItem)
+
+            let videoAudioCaptionItem = makeActionItem(
+                title: "视频音频字幕助攻（仅视频窗口）",
+                id: "\(idPrefix).videoAudioCaption",
+                action: .setL3VideoAudioCaption(!l3VideoAudioCaptionEnabled),
+                checked: l3VideoAudioCaptionEnabled
+            )
+            videoAudioCaptionItem.toolTip = "按应用采集系统音频，无法隔离同一应用的标签页。仅本机转写，有效对白随画面交给当前模型。"
+            submenu.addItem(videoAudioCaptionItem)
+            if l3VideoAudioCaptionEnabled {
+                let authorize = makeActionItem(
+                    title: "允许当前浏览器应用音频（切窗失效）",
+                    id: "\(idPrefix).browserAudio", action: .authorizeBrowserAudio, checked: false
+                )
+                authorize.toolTip = "仅在可信视频页使用。可能包含同一浏览器其他标签页的声音。Chrome 首次使用可能另需允许系统音频录制，不使用麦克风。"
+                submenu.addItem(authorize)
+            }
+            let diagnostics = makeParentItem(title: "最近一次观察与播放", id: "\(idPrefix).diagnostics")
+            let detail = NSMenu(title: "L3")
+            detail.delegate = self
+            menuNeedsUpdate(detail)
+            diagnostics.submenu = detail
+            submenu.addItem(diagnostics)
         }
 
         if includeFullscreenPolicy {
@@ -701,17 +751,12 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
 
             let videoItem: NSMenuItem
             switch activeMode {
-            case .L4:
-                videoItem = NSMenuItem(title: "全屏看视频时允许出声", action: nil, keyEquivalent: "")
-                videoItem.identifier = NSUserInterfaceItemIdentifier("\(idPrefix).fs.video")
-                videoItem.state = .on
-                videoItem.isEnabled = false
             case .L0:
                 videoItem = NSMenuItem(title: "全屏看视频时允许出声", action: nil, keyEquivalent: "")
                 videoItem.identifier = NSUserInterfaceItemIdentifier("\(idPrefix).fs.video")
                 videoItem.state = .off
                 videoItem.isEnabled = false
-            case .L1, .L2, .L3:
+            case .L1, .L2, .L3, .L4:
                 let videoAllowed = policy.video == VoicePolicy.allowVoice.rawValue
                 videoItem = makeActionItem(
                     title: "全屏看视频时允许出声",
@@ -728,11 +773,6 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
 
             let gameItem: NSMenuItem
             switch activeMode {
-            case .L4:
-                gameItem = NSMenuItem(title: "全屏玩游戏时允许出声", action: nil, keyEquivalent: "")
-                gameItem.identifier = NSUserInterfaceItemIdentifier("\(idPrefix).fs.game")
-                gameItem.state = .on
-                gameItem.isEnabled = false
             case .L0, .L1:
                 gameItem = NSMenuItem(title: "全屏玩游戏时允许出声", action: nil, keyEquivalent: "")
                 gameItem.identifier = NSUserInterfaceItemIdentifier("\(idPrefix).fs.game")
@@ -750,7 +790,7 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
                     ),
                     checked: gameL2Allowed
                 )
-            case .L3:
+            case .L3, .L4:
                 let gameL3Allowed = policy.gameL3 == VoicePolicy.allowVoice.rawValue
                 gameItem = makeActionItem(
                     title: "全屏玩游戏时允许出声",
@@ -764,22 +804,6 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
                 )
             }
             submenu.addItem(gameItem)
-
-            if activeMode == .L4 {
-                let l4HintText = "L4 超级模式下所有场景（含视频/后台音）均强制出声"
-                let l4Hint = NSMenuItem(title: l4HintText, action: nil, keyEquivalent: "")
-                l4Hint.identifier = NSUserInterfaceItemIdentifier("\(idPrefix).fs.l4Hint")
-                l4Hint.state = .off
-                l4Hint.isEnabled = false
-                l4Hint.attributedTitle = NSAttributedString(
-                    string: l4HintText,
-                    attributes: [
-                        .font: NSFont.systemFont(ofSize: 11),
-                        .foregroundColor: NSColor.secondaryLabelColor,
-                    ]
-                )
-                submenu.addItem(l4Hint)
-            }
         }
 
         return submenu
@@ -803,6 +827,28 @@ public final class StatusBarController: NSObject, NSWindowDelegate {
     }
 
     // MARK: - State Setters & Actions
+
+    func updateL3Budget(_ budget: L3ObservationBudget) {
+        l3Budget = budget
+        config.makeUserDefaults().set(budget.rawValue, forKey: L3ObservationBudget.defaultsKey)
+        refreshStatusMenu()
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+        for line in L3Diagnostics.shared.lines(enabled: l3VideoAudioCaptionEnabled) {
+            let row = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            row.isEnabled = false
+            menu.addItem(row)
+        }
+    }
+
+    public func updateL3VideoAudioCaptionEnabled(_ enabled: Bool) {
+        l3VideoAudioCaptionEnabled = enabled
+        config.makeUserDefaults().set(enabled, forKey: PetConstants.l3VideoAudioCaptionDefaultsKey)
+        refreshStatusMenu()
+    }
 
     public func updateSyncState(_ state: SharedSyncState) {
         syncState = state

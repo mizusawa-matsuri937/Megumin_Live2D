@@ -66,9 +66,11 @@ public final class PetWebBridge: NSObject, WKScriptMessageHandler, WKNavigationD
     public var onPetReady: ((_ clientId: String, _ outfit: String) -> Void)?
     public var onAlphaMaskUpdate: (([String: Any]) -> Void)?
     public var onInputFocusChanged: ((Bool) -> Void)?
+    var onPlaybackActivity: ((Bool?, Bool?, String?, Int?, String?) -> Void)?
     public var onActivityStateChanged: ((_ userTyping: Bool?, _ audioPlaying: Bool?) -> Void)?
     public var onDidStartProvisionalNavigation: (() -> Void)?
     public var onRequestRegionCapture: (() -> Void)?
+    public var onRequestClipboardImagePaste: ((_ fallbackText: String?) -> Void)?
     public var onOpenFullStudio: ((Bool) -> Void)?
     public var onPetPointerHook: ((_ eventType: String, _ zone: String, _ normX: Double, _ normY: Double) -> Void)?
 
@@ -121,6 +123,7 @@ public final class PetWebBridge: NSObject, WKScriptMessageHandler, WKNavigationD
     ) {
         isPetReady = false
         onActivityStateChanged?(false, false)
+        onPlaybackActivity?(false, false, nil, nil, nil)
         onDidStartProvisionalNavigation?()
     }
 
@@ -271,12 +274,21 @@ public final class PetWebBridge: NSObject, WKScriptMessageHandler, WKNavigationD
         case "activityStateChanged":
             let userTyping = Self.boolValue(body["userTyping"] ?? body["user_typing"])
             let audioPlaying = Self.boolValue(body["audioPlaying"] ?? body["audio_playing"])
+            if let observation = body["observation_id"] as? String,
+               let state = body["playback_state"] as? String {
+                L3Diagnostics.shared.playback(observationID: observation, state: state)
+            }
             if userTyping != nil || audioPlaying != nil {
+                onPlaybackActivity?(userTyping, audioPlaying, body["utterance_id"] as? String, body["lease_epoch"] as? Int, body["observation_id"] as? String)
                 onActivityStateChanged?(userTyping, audioPlaying)
             }
 
         case "requestRegionCapture":
             onRequestRegionCapture?()
+
+        case "requestClipboardImagePaste":
+            let fallbackText = (body["fallbackText"] as? String) ?? (body["fallback_text"] as? String)
+            onRequestClipboardImagePaste?(fallbackText)
 
         case "openFullStudio":
             let inWindow = (body["inWindow"] as? Bool) ?? (body["in_window"] as? Bool) ?? false
@@ -372,6 +384,35 @@ public final class PetWebBridge: NSObject, WKScriptMessageHandler, WKNavigationD
             "type": "regionCaptureFailed",
             "reason": reason,
             "message": message,
+        ])
+    }
+
+    @discardableResult
+    public func sendClipboardImagePasted(images: [ClipboardPastedImage]) -> Bool {
+        guard let first = images.first else { return false }
+        return dispatchNativeEvent([
+            "type": "clipboardImagePasted",
+            "mimeType": first.mimeType,
+            "dataB64": first.dataB64,
+            "width": first.width,
+            "height": first.height,
+            "images": images.map { $0.toEventDictionary() },
+        ])
+    }
+
+    @discardableResult
+    public func sendClipboardImagePasteFailed(message: String) -> Bool {
+        dispatchNativeEvent([
+            "type": "clipboardImagePasteFailed",
+            "message": message,
+        ])
+    }
+
+    @discardableResult
+    public func sendClipboardPasteFallbackText(_ text: String) -> Bool {
+        dispatchNativeEvent([
+            "type": "clipboardPasteFallbackText",
+            "text": text,
         ])
     }
 

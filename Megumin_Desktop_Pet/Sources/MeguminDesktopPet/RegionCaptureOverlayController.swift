@@ -212,7 +212,7 @@ public final class RegionCaptureOverlayController: NSObject {
     public var onCaptureSampleTriggered: (() -> Void)?
 
     public private(set) var isActive: Bool = false
-    public private(set) var didRequestPermission: Bool = false
+    private let permissionProvider: any ScreenCaptureProviderProtocol
 
     private var overlayPanel: RegionCaptureOverlayPanel?
     private var activeScreen: NSScreen?
@@ -223,8 +223,10 @@ public final class RegionCaptureOverlayController: NSObject {
 
     public init(
         maxLongEdge: Int = RegionCaptureGeometry.defaultMaxLongEdge,
-        captureExecutor: CaptureExecutor? = nil
+        captureExecutor: CaptureExecutor? = nil,
+        permissionProvider: any ScreenCaptureProviderProtocol = SystemScreenCaptureProvider()
     ) {
+        self.permissionProvider = permissionProvider
         self.maxLongEdge = maxLongEdge
         self.captureExecutor = captureExecutor
         super.init()
@@ -400,11 +402,7 @@ public final class RegionCaptureOverlayController: NSObject {
         rect: RegionCaptureGeometry.CaptureRectResult,
         displayID: CGDirectDisplayID
     ) async -> RegionCaptureResult {
-        if !CGPreflightScreenCaptureAccess() {
-            if !didRequestPermission {
-                didRequestPermission = true
-                _ = CGRequestScreenCaptureAccess()
-            }
+        guard permissionProvider.hasPermission() || permissionProvider.requestPermissionOnce() else {
             return .permissionDenied
         }
 
@@ -455,6 +453,10 @@ public final class RegionCaptureOverlayController: NSObject {
                 height: encoded.height
             ))
         } catch {
+            if ScreenCaptureError.isPermissionError(error) {
+                permissionProvider.invalidateFilterCache()
+                return .permissionDenied
+            }
             return .failed(error.localizedDescription)
         }
     }
