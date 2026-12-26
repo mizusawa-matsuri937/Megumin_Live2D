@@ -1324,3 +1324,96 @@ final class PanelAndAlphaHitTests: XCTestCase {
         }
     }
 }
+
+extension PanelAndAlphaHitTests {
+    func testDragKeepsLocalStageAcrossScreenCenterInputAndMaskChanges() {
+        let suite = "com.megumin.drag.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let screen = PetScreenMetrics(
+            frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: CGRect(x: 0, y: 84, width: 1512, height: 865))
+        defaults.set(420.0, forKey: "drag.character.w")
+        defaults.set(630.0, forKey: "drag.character.h")
+        defaults.set(556.0, forKey: "drag.foot.x")
+        defaults.set(345.0, forKey: "drag.foot.y")
+        let c = makeTestController(defaults: defaults, prefix: "drag.")
+        defer { c.shutdown() }
+        c.screensProvider = { [screen] }
+        c.mainScreenProvider = { screen }
+        c.clampFrameToVisibleScreens(persist: false)
+        let first = c.currentLayout
+        XCTAssertEqual(first.bubblePlacement, .sideRight)
+        var travel = CGSize.zero
+        var samples = 0
+        c.onCharacterMoved = {
+            travel.width += $0.width
+            travel.height += $0.height
+            samples += 1
+        }
+        c.beginCharacterMove(at: .zero)
+        for step in 1...100 {
+            let point = CGPoint(x: step * 4, y: 0)
+            c.updateCharacterMove(to: point)
+            if step == 49 {
+                c.setInputFocused(true)
+                let bytes = Data(repeating: 0xff, count: PetConstants.alphaMaskByteLength)
+                XCTAssertTrue(c.handleAlphaMaskUpdate([
+                    "cols": 96, "rows": 144, "hash": 8848, "maskB64": bytes.base64EncodedString(),
+                    "characterBounds": ["minX": 0.16, "minY": 0.01, "maxX": 0.89, "maxY": 0.74],
+                    "uiRects": [["id": "petMiniInputBar", "x": 0.4, "y": 0.6, "w": 0.2, "h": 0.35]],
+                ]))
+                XCTAssertEqual(c.tracker.evaluate(screenPoint: CGPoint(x: c.panel.frame.midX, y: c.panel.frame.minY + 90),
+                                                  panelFrame: c.panel.frame).kind, .lockedDragOrResize)
+            }
+            let layout = c.currentLayout
+            XCTAssertEqual(layout.panelFrame.size, first.panelFrame.size)
+            XCTAssertEqual(layout.stageFrameInPanel, first.stageFrameInPanel)
+            XCTAssertEqual(layout.characterBounds, first.characterBounds)
+            XCTAssertEqual(layout.characterStageScreenFrame.minX, first.characterStageScreenFrame.minX + point.x, accuracy: 0.01)
+            XCTAssertEqual(layout.characterStageScreenFrame.minY, first.characterStageScreenFrame.minY, accuracy: 0.01)
+        }
+        XCTAssertEqual(c.currentLayout.bubblePlacement, .sideLeft)
+        c.endCharacterMove(at: CGPoint(x: 400, y: 0))
+        XCTAssertFalse(c.tracker.isDraggingPanel)
+        XCTAssertEqual(samples, 100)
+        XCTAssertEqual(travel, CGSize(width: 400, height: 0))
+        c.beginCharacterMove(at: .zero)
+        c.updateCharacterMove(to: CGPoint(x: 0, y: -2000))
+        let countAtEdge = samples
+        c.endCharacterMove(at: CGPoint(x: 0, y: -2500))
+        XCTAssertEqual(samples, countAtEdge)
+        XCTAssertEqual(c.currentLayout.characterScreenRect.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(c.currentLayout.stageFrameInPanel, first.stageFrameInPanel)
+        XCTAssertGreaterThanOrEqual(c.currentLayout.panelFrame.minY + c.currentLayout.safeBottomInsetPt, screen.visibleFrame.minY + 88)
+    }
+
+    func testImeWindowLevelIsTemporaryAndRespectsPinChanges() {
+        let suite = "com.megumin.ime.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let c = makeTestController(defaults: defaults, prefix: "level.")
+        let pid = ProcessInfo.processInfo.processIdentifier
+        XCTAssertTrue(PetPanelController.isIMECandidateWindow(ownerName: "惠惠桌宠", layer: 20, ownerPID: pid))
+        XCTAssertTrue(PetPanelController.shouldIgnoreExternalWindowClick(suppressOutsideClick: false, windowLevel: .init(rawValue: 20)))
+        XCTAssertFalse(PetPanelController.isIMECandidateWindow(ownerName: "Other", layer: 20, ownerPID: pid + 1))
+        XCTAssertFalse(PetPanelController.isIMECandidateWindow(ownerName: "惠惠桌宠", layer: 25, ownerPID: pid))
+        defer { c.shutdown() }
+        let initial = c.currentLayout.characterStageScreenFrame
+        XCTAssertEqual(c.panel.level, .statusBar)
+        c.setInputFocused(true)
+        c.setInputFocused(true)
+        XCTAssertEqual(c.panel.level, .normal)
+        XCTAssertEqual(c.currentLayout.characterStageScreenFrame, initial)
+        c.setAlwaysOnTop(false)
+        c.setAlwaysOnTop(true)
+        XCTAssertEqual(c.panel.level, .normal)
+        c.setInputFocused(false)
+        XCTAssertEqual(c.panel.level, .statusBar)
+        c.setAlwaysOnTop(false)
+        c.setInputFocused(true)
+        c.setInputFocused(false)
+        XCTAssertEqual(c.panel.level, .normal)
+        XCTAssertFalse(c.isAlwaysOnTop)
+    }
+}

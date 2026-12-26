@@ -373,6 +373,8 @@ final class BackendSupervisorAndLeaseTests: XCTestCase {
             ["--host", "127.0.0.1", "--port", "19790", "--worker-port", "19761"]
         )
         XCTAssertEqual(studioCall.environment["STUDIO_PORT"], "19790")
+        XCTAssertEqual(studioCall.environment["VIDEO_ASR_PORT"], String(PetConstants.defaultVideoASRPort))
+        XCTAssertEqual(studioCall.environment["MEGUMIN_VIDEO_ASR_PORT"], String(PetConstants.defaultVideoASRPort))
         XCTAssertEqual(studioCall.logFileURL?.path, "/tmp/megumin_pet_studio_19790.log")
 
         let t0 = Date()
@@ -716,6 +718,79 @@ final class BackendSupervisorAndLeaseTests: XCTestCase {
         await supervisor.processSSEEnvelope(studioOwned)
         await supervisor.handlePetWebReady()
         XCTAssertEqual(acquirePosts().count, 3)
+    }
+
+    func testL3AutonomousSpeechBlocksOnlyWhilePlayingAndPreservesUserQuietTime() async throws {
+        let start = Date(timeIntervalSince1970: 1000)
+        let clock = LockedBox(start)
+        let supervisor = BackendSupervisor(config: makeConfig(), httpClient: MockSupervisorHTTPClient(),
+                                           nowProvider: { clock.get() })
+        func send(_ name: String, _ payload: String) async throws {
+            let envelope = try XCTUnwrap(SSEEnvelope.parse(eventName: name, data: Data(payload.utf8)))
+            await supervisor.processSSEEnvelope(envelope)
+        }
+        try await send("snapshot", #"{"screen_mode":"L3"}"#)
+        try await send("turn_started", "{}")
+        try await send("turn_done", "{}")
+        clock.set(start.addingTimeInterval(3))
+        for message in [
+            #"{"phase":"prefetch","should_speak":true}"#,
+            #"{"phase":"cancel","should_speak":false}"#,
+            #"{"source":"screen_proactive","should_speak":false}"#,
+            #"{"source":"screen_proactive","should_speak":true,"audio_target_client_id":"pet-main"}"#
+        ] {
+            try await send("proactive_utterance", message)
+            let busy = await supervisor.busyState
+            XCTAssertEqual(busy.lastInteractionEndedAt, start)
+        }
+        for offset in [5.0, 15.0] {
+            clock.set(start.addingTimeInterval(offset))
+            await supervisor.postActivity(audioPlaying: true)
+            let playing = await supervisor.busyState
+            XCTAssertTrue(playing.isSpeaking)
+            XCTAssertTrue(playing.isBusy(now: clock.get()))
+            await supervisor.postActivity(audioPlaying: false)
+            let stopped = await supervisor.busyState
+            XCTAssertFalse(stopped.isSpeaking)
+            XCTAssertEqual(stopped.lastInteractionEndedAt, start)
+            XCTAssertEqual(stopped.isBusy(now: clock.get()), offset < 12)
+        }
+        try await send("turn_started", "{}")
+        try await send("turn_done", "{}")
+        await supervisor.postActivity(audioPlaying: true)
+        clock.set(start.addingTimeInterval(25))
+        await supervisor.postActivity(audioPlaying: false)
+        let afterUser = await supervisor.busyState
+        XCTAssertEqual(afterUser.lastInteractionEndedAt, clock.get())
+        XCTAssertTrue(afterUser.isBusy(now: clock.get().addingTimeInterval(11.9)))
+        XCTAssertFalse(afterUser.isBusy(now: clock.get().addingTimeInterval(12)))
+    }
+
+    func testL3AudioExemptionDoesNotCarryOverToOtherSourcesOrModes() async throws {
+        let clock = LockedBox(Date(timeIntervalSince1970: 1000))
+        for (event, payload) in [
+            ("proactive_utterance", #"{"source":"timer","should_speak":true}"#),
+            ("proactive_utterance", #"{"source":"screen_proactive","should_speak":true,"audio_target_client_id":"other"}"#),
+            ("turn_interrupted", "{}"),
+            ("audio_lease_changed", #"{"audio_lease":{"owner_client_id":"other","lease_epoch":2}}"#),
+            ("settings_changed", #"{"screen_mode":"L2"}"#)
+        ] {
+            let supervisor = BackendSupervisor(config: makeConfig(), httpClient: MockSupervisorHTTPClient(),
+                                               nowProvider: { clock.get() })
+            for (name, data) in [
+                ("snapshot", #"{"screen_mode":"L3"}"#),
+                ("proactive_utterance", #"{"source":"screen_proactive","should_speak":true,"audio_target_client_id":"pet-main"}"#),
+                (event, payload)
+            ] {
+                let envelope = try XCTUnwrap(SSEEnvelope.parse(eventName: name, data: Data(data.utf8)))
+                await supervisor.processSSEEnvelope(envelope)
+            }
+            await supervisor.postActivity(audioPlaying: true)
+            clock.set(clock.get().addingTimeInterval(20))
+            await supervisor.postActivity(audioPlaying: false)
+            let ended = await supervisor.busyState.lastInteractionEndedAt
+            XCTAssertEqual(ended, clock.get(), "after \(event) \(payload)")
+        }
     }
 
     func testPostActivitySyncStateAndBusyStateLifecycle() async throws {

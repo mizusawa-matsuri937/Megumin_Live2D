@@ -413,10 +413,10 @@ final class RegionCaptureAndBridgeTests: XCTestCase {
         XCTAssertEqual((slot["payload"] as? [String: Any])?["slot"] as? String, "headgear")
         XCTAssertEqual((slot["payload"] as? [String: Any])?["target"] as? String, "beast_ears")
 
-        XCTAssertTrue(bridge.applyModel(.geminiHydrogen))
-        let model = try extractDetailJSON(from: XCTUnwrap(scripts.last))
-        XCTAssertEqual(model["action"] as? String, "setModel")
-        XCTAssertEqual((model["payload"] as? [String: Any])?["modelProfile"] as? String, "gemini_hydrogen")
+        XCTAssertTrue(bridge.applyModel(.geminiHelium))
+        let modelHelium = try extractDetailJSON(from: XCTUnwrap(scripts.last))
+        XCTAssertEqual(modelHelium["action"] as? String, "setModel")
+        XCTAssertEqual((modelHelium["payload"] as? [String: Any])?["modelProfile"] as? String, "gemini_helium")
 
         XCTAssertTrue(bridge.applyFocusMute(focusMode: .silentBubble, globalMuted: true))
         let focusMute = try extractDetailJSON(from: XCTUnwrap(scripts.last))
@@ -803,6 +803,55 @@ final class RegionCaptureAndBridgeTests: XCTestCase {
 
 @MainActor
 final class MenuAndStatusBarTests: XCTestCase {
+    func testAutomaticWatchBudgetPersistsAndFollowsLocalAndRemoteSelections() async throws {
+        let suite = "test.l3.\(UUID().uuidString)"
+        let config = PetRuntimeConfig(
+            studioPort: 8791, repoRoot: URL(fileURLWithPath: "/tmp"), userDefaultsSuiteName: suite
+        )
+        let defaults = config.makeUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let status = StatusBarController(config: config)
+        let http = RecordingSyncHTTPClient()
+        let engine = ScreenPerceptionEngine(
+            config: config, httpClient: http, contextProvider: StubMenuContextProvider(),
+            captureProvider: StubMenuCaptureProvider(), initialMode: .L2
+        )
+        let delegate = PetAppDelegate(config: config)
+        delegate.attachRuntimeForTesting(bridge: nil, panelController: nil, statusBar: status, perception: engine)
+        XCTAssertEqual(status.l3Budget, .standard)
+        for mode in ScreenWatchMode.allCases where mode != .L3 {
+            status.updateSyncState(SharedSyncState(screenMode: mode.rawValue))
+            XCTAssertNil(findMenuItem(in: status.buildContextMenu(), id: "context.screenMode.budget"))
+        }
+        delegate.applySyncStateToUIAndPerception(SharedSyncState(modelProfile: "openai_luna", screenMode: "L3"))
+        await delegate.drainPendingPerceptionSync()
+        let initial = await engine.l3ModelProfile
+        XCTAssertEqual(initial, "openai_luna")
+        for (prefix, value) in [("context", L3ObservationBudget.responsive), ("status", .economy)] {
+            let menu = prefix == "context" ? status.buildContextMenu() : status.buildStatusMenu()
+            let item = try XCTUnwrap(findMenuItem(in: menu, id: "\(prefix).screenMode.budget.\(value.rawValue)"))
+            triggerMenuItem(item) { status.l3Budget.rawValue }
+            // Rapid model and budget changes must reach the actor together.
+            delegate.handleMenuAction(.setModelProfile(.geminiFlash))
+            await delegate.drainPendingPerceptionSync()
+            let selected = await engine.l3ModelProfile
+            let applied = await engine.l3Budget
+            XCTAssertEqual(selected, "gemini_flash")
+            XCTAssertEqual(applied, value)
+            XCTAssertEqual(StatusBarController(config: config).l3Budget, value)
+            let choices = try XCTUnwrap(findMenuItem(in: status.buildContextMenu(), id: "context.screenMode.budget")?.2.submenu)
+            XCTAssertEqual(choices.items.filter { $0.state == .on }.count, 1)
+            XCTAssertEqual(findMenuItem(in: choices, id: "context.screenMode.budget.\(value.rawValue)")?.2.state, .on)
+            XCTAssertEqual(status.currentScreenMode, .L3)
+        }
+        delegate.applySyncStateToUIAndPerception(SharedSyncState(modelProfile: "openai_chat", screenMode: "L3"))
+        await delegate.drainPendingPerceptionSync()
+        let synced = await engine.l3ModelProfile
+        XCTAssertEqual(synced, "openai_chat")
+        XCTAssertEqual(status.l3Budget, .economy)
+        XCTAssertTrue(http.posts.isEmpty)
+    }
+
     func testContextMenuHasExactEightTopLevelItemsAndAllSubitems() throws {
         var syncState = SharedSyncState(
             costumeState: CostumeState(
@@ -875,7 +924,7 @@ final class MenuAndStatusBarTests: XCTestCase {
         let fsItems = screenSub.items.filter { ($0.identifier?.rawValue ?? "").hasPrefix("context.screenMode.fs.") }
         XCTAssertEqual(tierItems.count, 5)
         XCTAssertEqual(tierItems.last?.identifier?.rawValue, "context.screenMode.L4")
-        XCTAssertEqual(tierItems.last?.title, "L4 · 超级模式（极速连拍 · 全场景出声）")
+        XCTAssertEqual(tierItems.last?.title, "L4 · 超级模式（极速连拍）")
         XCTAssertEqual(findMenuItem(in: screenSub, id: "context.screenMode.modeHeader")?.2.title, "看屏档位（五选一）")
         XCTAssertEqual(findMenuItem(in: screenSub, id: "context.screenMode.fsHeader")?.2.title, "全屏免打扰出声设置")
         XCTAssertNil(findMenuItem(in: screenSub, id: "context.screenMode.fs.allL4"))
@@ -891,27 +940,23 @@ final class MenuAndStatusBarTests: XCTestCase {
         XCTAssertEqual(fsItems[1].state, .off) // L2 uses gameL2 == silent_bubble
         XCTAssertTrue(fsItems[1].isEnabled)
 
-        // Switching sync state to L4 checks contextual fs.video / fs.game as readonly .on and shows l4Hint.
+        // Switching sync state to L4 keeps fs.video / fs.game interactive (no forced-voice lock or l4Hint).
         var l4State = syncState
         l4State.screenMode = ScreenWatchMode.L4.rawValue
         controller.updateSyncState(l4State)
         let l4Menu = controller.buildContextMenu()
         XCTAssertNil(findMenuItem(in: l4Menu, id: "context.screenMode.fs.allL4"))
+        XCTAssertNil(findMenuItem(in: l4Menu, id: "context.screenMode.fs.l4Hint"))
         let l4Video = try XCTUnwrap(findMenuItem(in: l4Menu, id: "context.screenMode.fs.video")?.2)
         let l4Game = try XCTUnwrap(findMenuItem(in: l4Menu, id: "context.screenMode.fs.game")?.2)
-        let l4Hint = try XCTUnwrap(findMenuItem(in: l4Menu, id: "context.screenMode.fs.l4Hint")?.2)
-        XCTAssertEqual(l4Video.state, .on)
-        XCTAssertFalse(l4Video.isEnabled)
+        XCTAssertEqual(l4Video.state, .off)
+        XCTAssertTrue(l4Video.isEnabled)
         XCTAssertEqual(l4Game.state, .on)
-        XCTAssertFalse(l4Game.isEnabled)
-        XCTAssertEqual(l4Hint.state, .off)
-        XCTAssertFalse(l4Hint.isEnabled)
-        XCTAssertEqual(l4Hint.title, "L4 超级模式下所有场景（含视频/后台音）均强制出声")
+        XCTAssertTrue(l4Game.isEnabled)
         controller.updateSyncState(syncState)
 
-        // 3 model profiles.
         let modelSub = try XCTUnwrap(topLevel[3].submenu)
-        XCTAssertEqual(modelSub.items.count, 3)
+        XCTAssertEqual(modelSub.items.count, ModelProfile.allCases.count)
         XCTAssertEqual(modelSub.items.first(where: { $0.state == .on })?.identifier?.rawValue, "context.model.gemini_flash")
 
         // Check top-level toggles and fire remaining actions.
@@ -926,7 +971,7 @@ final class MenuAndStatusBarTests: XCTestCase {
             "context.screenMode.fs.video",
             "context.screenMode.fs.game",
             "context.screenMode.L4",
-            "context.model.gemini_hydrogen",
+            "context.model.gemini_helium",
             StatusBarController.MenuItemID.contextAlwaysOnTop,
             "context.resize.toggle",
             "context.resize.reset",
@@ -948,7 +993,7 @@ final class MenuAndStatusBarTests: XCTestCase {
             .setFullscreenPolicy(video: "allow_voice", gameL2: nil, gameL3: nil),
             .setFullscreenPolicy(video: nil, gameL2: "allow_voice", gameL3: nil),
             .setScreenMode(.L4),
-            .setModelProfile(.geminiHydrogen),
+            .setModelProfile(.geminiHelium),
             .toggleAlwaysOnTop,
             .toggleResizeMode,
             .resetDefaultSize,
@@ -1239,6 +1284,24 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
         XCTAssertEqual(resizeDetail["type"] as? String, "setResizeMode")
         XCTAssertEqual(resizeDetail["active"] as? Bool, true)
         XCTAssertEqual(resizeDetail["visible"] as? Bool, true)
+
+        for (profile, title) in [
+            ("openai_luna", "GPT-6 Luna"), ("openai_terra", "GPT-6.1 Terra"), ("openai_chat", "Chat Latest")
+        ] {
+            let id = "context.model.\(profile)"
+            let item = try XCTUnwrap(findMenuItem(in: menu, id: id))
+            XCTAssertEqual(item.2.title, title)
+            triggerMenuItem(item) { scripts.count }
+            let detail = try extractDetailJSON(from: XCTUnwrap(scripts.last))
+            XCTAssertEqual(detail["action"] as? String, "setModel")
+            XCTAssertEqual((detail["payload"] as? [String: Any])?["modelProfile"] as? String, profile)
+
+            statusBar.updateSyncState(SharedSyncState(modelProfile: profile, screenMode: "L3"))
+            let updated = statusBar.buildContextMenu()
+            let submenu = try XCTUnwrap(findMenuItem(in: updated, id: StatusBarController.MenuItemID.contextModel)?.2.submenu)
+            XCTAssertEqual(submenu.items.filter { $0.state == .on }.map { $0.title }, [title])
+            XCTAssertEqual(statusBar.currentScreenMode, .L3)
+        }
     }
 
     func testAC06L4SuperModePerClickConfirmationMagentaDotAndCancelPreservesMode() async throws {
@@ -1284,7 +1347,7 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
         // Click 1: context menu L4 -> user cancels -> mode remains L2, zero bridge dispatch.
         let ctxMenu1 = statusBar.buildContextMenu()
         let ctxL4 = try XCTUnwrap(findMenuItem(in: ctxMenu1, id: "context.screenMode.L4"))
-        XCTAssertEqual(ctxL4.2.title, "L4 · 超级模式（极速连拍 · 全场景出声）")
+        XCTAssertEqual(ctxL4.2.title, "L4 · 超级模式（极速连拍）")
         triggerMenuItem(ctxL4) { confirmCalls }
         XCTAssertEqual(confirmCalls, 1)
         XCTAssertTrue(scripts.isEmpty, "Cancelling L4 confirmation must not notify WebView")
@@ -1296,7 +1359,7 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
         // Click 2: status bar menu L4 -> user confirms -> dispatches L4 to WebView & perception.
         let statusMenu1 = statusBar.buildStatusMenu()
         let statusL4 = try XCTUnwrap(findMenuItem(in: statusMenu1, id: "status.screenMode.L4"))
-        XCTAssertEqual(statusL4.2.title, "L4 · 超级模式（极速连拍 · 全场景出声）")
+        XCTAssertEqual(statusL4.2.title, "L4 · 超级模式（极速连拍）")
         let statusTierCount = try XCTUnwrap(
             findMenuItem(in: statusMenu1, id: StatusBarController.MenuItemID.statusScreenMode)?.2.submenu
         ).items.filter { ($0.identifier?.rawValue ?? "").hasPrefix("status.screenMode.L") }.count
@@ -1400,43 +1463,31 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
             return true
         }
 
-        // 1. Entering L4 while focus-muted via unique context.screenMode.L4 clears mute, syncs UI/bridge/backend, and acquires pet-main lease.
+        // 1. Entering L4 while focus-muted preserves silent_bubble/global_muted without forcing voice on,
+        // and still acquires pet-main audio lease for when user unmutes.
         XCTAssertTrue(statusBar.isFocusMuted)
         let menuMuted = statusBar.buildContextMenu()
         XCTAssertNil(findMenuItem(in: menuMuted, id: "context.screenMode.fs.allL4"))
         let l4Item = try XCTUnwrap(findMenuItem(in: menuMuted, id: "context.screenMode.L4"))
-        XCTAssertEqual(l4Item.2.title, "L4 · 超级模式（极速连拍 · 全场景出声）")
+        XCTAssertEqual(l4Item.2.title, "L4 · 超级模式（极速连拍）")
         XCTAssertEqual(l4Item.2.state, .off)
 
         triggerMenuItem(l4Item) { confirmCount }
-        XCTAssertFalse(statusBar.isFocusMuted, "Activating L4 must clear focus mute automatically")
+        XCTAssertTrue(statusBar.isFocusMuted, "Activating L4 must preserve existing focus mute state")
         XCTAssertEqual(statusBar.currentScreenMode, .L4)
-        XCTAssertEqual(statusBar.syncState.petFocusMode, PetFocusMode.normal.rawValue)
-        XCTAssertEqual(statusBar.syncState.globalMuted, false)
+        XCTAssertEqual(statusBar.syncState.petFocusMode, PetFocusMode.silentBubble.rawValue)
+        XCTAssertEqual(statusBar.syncState.globalMuted, true)
 
         try? await Task.sleep(for: .milliseconds(60))
         await delegate.drainPendingPerceptionSync()
-        XCTAssertGreaterThanOrEqual(scripts.count, 2)
-        guard scripts.count >= 2 else { return }
+        XCTAssertEqual(scripts.count, 1)
+        guard scripts.count >= 1 else { return }
         let modeDetail = try extractDetailJSON(from: scripts[0])
         XCTAssertEqual(modeDetail["action"] as? String, "setScreenMode")
         XCTAssertEqual((modeDetail["payload"] as? [String: Any])?["screenMode"] as? String, "L4")
-        let unmuteDetail = try extractDetailJSON(from: scripts[1])
-        XCTAssertEqual(unmuteDetail["action"] as? String, "setFocusMute")
-        XCTAssertEqual((unmuteDetail["payload"] as? [String: Any])?["focusMode"] as? String, "normal")
-        XCTAssertEqual((unmuteDetail["payload"] as? [String: Any])?["globalMuted"] as? Bool, false)
 
         let modeNowL4 = await perception.screenMode
         XCTAssertEqual(modeNowL4, .L4)
-        let syncPostsAfterL4 = http.posts.filter { $0.path == "/api/sync/state" }
-        XCTAssertGreaterThanOrEqual(syncPostsAfterL4.count, 1)
-        if let lastData = syncPostsAfterL4.last?.body,
-           let json = try JSONSerialization.jsonObject(with: lastData) as? [String: Any]
-        {
-            XCTAssertEqual(json["screen_mode"] as? String, "L4")
-            XCTAssertEqual(json["pet_focus_mode"] as? String, "normal")
-            XCTAssertEqual(json["global_muted"] as? Bool, false)
-        }
         let leasePostsAfterL4 = http.posts.filter { $0.path == "/api/sync/lease" }
         XCTAssertEqual(leasePostsAfterL4.count, 1)
         let leaseJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(leasePostsAfterL4.first?.body)) as? [String: Any])
@@ -1445,42 +1496,41 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
         XCTAssertEqual(leaseJSON["action"] as? String, "acquire")
         XCTAssertEqual(leaseJSON["reason"] as? String, "enter_l4")
 
-        // 2. Clicking focus-mute while in L4 smoothly downgrades screenMode back to L2 and syncs UI/perception/backend.
+        // 2. Toggling focus mute off and back on while in L4 keeps screenMode in L4 (never downgrades to L2).
         let menuInL4 = statusBar.buildContextMenu()
         XCTAssertEqual(findMenuItem(in: menuInL4, id: "context.screenMode.L4")?.2.state, .on)
-        XCTAssertEqual(findMenuItem(in: menuInL4, id: "context.screenMode.fs.video")?.2.state, .on)
-        XCTAssertEqual(findMenuItem(in: menuInL4, id: "context.screenMode.fs.video")?.2.isEnabled, false)
-        let muteItem = try XCTUnwrap(findMenuItem(in: menuInL4, id: StatusBarController.MenuItemID.contextFocusMute))
+        XCTAssertEqual(findMenuItem(in: menuInL4, id: "context.screenMode.fs.video")?.2.isEnabled, true)
+        XCTAssertEqual(findMenuItem(in: menuInL4, id: "context.screenMode.fs.game")?.2.isEnabled, true)
+        XCTAssertNil(findMenuItem(in: menuInL4, id: "context.screenMode.fs.l4Hint"))
+
+        let unmuteItem = try XCTUnwrap(findMenuItem(in: menuInL4, id: StatusBarController.MenuItemID.contextFocusMute))
+        let scriptsBeforeUnmute = scripts.count
+        triggerMenuItem(unmuteItem) { scripts.count }
+        XCTAssertFalse(statusBar.isFocusMuted)
+        XCTAssertEqual(statusBar.currentScreenMode, .L4)
+        XCTAssertEqual(scripts.count, scriptsBeforeUnmute + 1)
+
+        let muteItemAgain = try XCTUnwrap(findMenuItem(in: statusBar.buildContextMenu(), id: StatusBarController.MenuItemID.contextFocusMute))
         let scriptsBeforeMute = scripts.count
-        triggerMenuItem(muteItem) { scripts.count }
+        triggerMenuItem(muteItemAgain) { scripts.count }
 
         XCTAssertTrue(statusBar.isFocusMuted)
-        XCTAssertEqual(statusBar.currentScreenMode, .L2, "Enabling focus mute during L4 must downgrade screen mode to L2")
-        XCTAssertGreaterThanOrEqual(scripts.count, scriptsBeforeMute + 2)
-        guard scripts.count >= scriptsBeforeMute + 2 else { return }
+        XCTAssertEqual(statusBar.currentScreenMode, .L4, "Enabling focus mute during L4 must stay in L4")
+        XCTAssertEqual(scripts.count, scriptsBeforeMute + 1)
         let muteDetail = try extractDetailJSON(from: scripts[scriptsBeforeMute])
         XCTAssertEqual(muteDetail["action"] as? String, "setFocusMute")
         XCTAssertEqual((muteDetail["payload"] as? [String: Any])?["focusMode"] as? String, "silent_bubble")
         XCTAssertEqual((muteDetail["payload"] as? [String: Any])?["globalMuted"] as? Bool, true)
-        let downgradeDetail = try extractDetailJSON(from: scripts[scriptsBeforeMute + 1])
-        XCTAssertEqual(downgradeDetail["action"] as? String, "setScreenMode")
-        XCTAssertEqual((downgradeDetail["payload"] as? [String: Any])?["screenMode"] as? String, "L2")
 
         try? await Task.sleep(for: .milliseconds(50))
         await delegate.drainPendingPerceptionSync()
-        let modeDowngraded = await perception.screenMode
-        XCTAssertEqual(modeDowngraded, .L2)
-        let syncPostsAfterMute = http.posts.filter { $0.path == "/api/sync/state" }
-        XCTAssertGreaterThanOrEqual(syncPostsAfterMute.count, 2)
-        if let lastData = syncPostsAfterMute.last?.body,
-           let json = try JSONSerialization.jsonObject(with: lastData) as? [String: Any]
-        {
-            XCTAssertEqual(json["screen_mode"] as? String, "L2")
-            XCTAssertEqual(json["pet_focus_mode"] as? String, "silent_bubble")
-            XCTAssertEqual(json["global_muted"] as? Bool, true)
-        }
+        let modeStillL4 = await perception.screenMode
+        XCTAssertEqual(modeStillL4, .L4)
 
-        // 3. Cancelling L4 confirmation preserves muted L2 state unchanged.
+        // 3. Switching to L2 and cancelling L4 confirmation preserves muted L2 state unchanged.
+        delegate.handleMenuAction(.setScreenMode(.L2))
+        try? await Task.sleep(for: .milliseconds(40))
+        await delegate.drainPendingPerceptionSync()
         let scriptsBeforeCancel = scripts.count
         let retryL4 = try XCTUnwrap(findMenuItem(in: statusBar.buildContextMenu(), id: "context.screenMode.L4"))
         var cancelledTriggered = false
@@ -1521,7 +1571,7 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
                 if expectAlert {
                     let topStatusAlert = try XCTUnwrap(statusMenu.items.first)
                     XCTAssertEqual(topStatusAlert.identifier?.rawValue, StatusBarController.MenuItemID.statusOpenScreenCaptureSettings)
-                    XCTAssertEqual(topStatusAlert.title, "⚠️ 录屏权限未生效（点击打开系统设置重开开关）")
+                    XCTAssertEqual(topStatusAlert.title, "⚠️ 录屏权限未生效（点击检查系统授权）")
                     XCTAssertTrue(topStatusAlert.isEnabled)
                 } else {
                     XCTAssertNil(findMenuItem(in: statusMenu, id: StatusBarController.MenuItemID.statusOpenScreenCaptureSettings))
@@ -1569,25 +1619,25 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
                     case .L2:
                         XCTAssertEqual(video.state, .on); XCTAssertTrue(video.isEnabled)
                         XCTAssertEqual(game.state, .off); XCTAssertTrue(game.isEnabled)
-                    case .L3:
+                    case .L3, .L4:
                         XCTAssertEqual(video.state, .on); XCTAssertTrue(video.isEnabled)
                         XCTAssertEqual(game.state, .on); XCTAssertTrue(game.isEnabled)
-                    case .L4:
-                        XCTAssertEqual(video.state, .on); XCTAssertFalse(video.isEnabled)
-                        XCTAssertEqual(game.state, .on); XCTAssertFalse(game.isEnabled)
                     }
 
-                    let hint = findMenuItem(in: sub, id: "\(prefix).fs.l4Hint")?.2
-                    if mode == .L4 {
-                        XCTAssertNotNil(hint)
-                        XCTAssertEqual(hint?.state, .off)
-                        XCTAssertEqual(hint?.isEnabled, false)
-                    } else {
-                        XCTAssertNil(hint)
-                    }
+                    XCTAssertNil(findMenuItem(in: sub, id: "\(prefix).fs.l4Hint")?.2)
                 }
             }
         }
+
+        // Verify L4 fs.video toggles video and fs.game toggles gameL3 (same as L3).
+        emittedActions.removeAll()
+        controller.updateSyncState(SharedSyncState(screenMode: "L4", fullscreenVoicePolicy: policy))
+        let l4VideoToggle = try XCTUnwrap(findMenuItem(in: controller.buildContextMenu(), id: "context.screenMode.fs.video"))
+        triggerMenuItem(l4VideoToggle) { emittedActions.count }
+        XCTAssertEqual(emittedActions.last, .setFullscreenPolicy(video: "silent_bubble", gameL2: nil, gameL3: nil))
+        let l4GameToggle = try XCTUnwrap(findMenuItem(in: controller.buildStatusMenu(), id: "status.screenMode.fs.game"))
+        triggerMenuItem(l4GameToggle) { emittedActions.count }
+        XCTAssertEqual(emittedActions.last, .setFullscreenPolicy(video: nil, gameL2: nil, gameL3: "silent_bubble"))
 
         // Verify L3 fs.game toggles gameL3 and L2 fs.game toggles gameL2.
         emittedActions.removeAll()
@@ -1735,8 +1785,8 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
         delegate.handleMenuAction(.setCostume(outfit: "standard"))
         delegate.handleMenuAction(.setCostumeSlot(slot: "headgear", target: "wizard_hat"))
         XCTAssertEqual(statusBar.currentCostumeSlots.headgear, "wizard_hat")
-        delegate.handleMenuAction(.setModelProfile(.geminiHydrogen))
-        XCTAssertEqual(statusBar.currentModelProfile, .geminiHydrogen)
+        delegate.handleMenuAction(.setModelProfile(.geminiHelium))
+        XCTAssertEqual(statusBar.currentModelProfile, .geminiHelium)
         delegate.handleMenuAction(.setFullscreenPolicy(video: "allow_voice", gameL2: nil, gameL3: nil))
         XCTAssertEqual(statusBar.currentFullscreenPolicy.video, "allow_voice")
         delegate.handleMenuAction(.setScreenMode(.L3))
@@ -1767,5 +1817,159 @@ final class MenuStatusBarAndRegionCaptureTests: XCTestCase {
         XCTAssertFalse(supBusy.isUserTyping)
         XCTAssertFalse(percBusy.isSpeaking)
         XCTAssertFalse(percBusy.isUserTyping)
+    }
+
+    func testClipboardImageExtractorDirectImageFinderFilesRichTextGuardAndBridge() throws {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+
+        // 1. Plain text pasteboard returns .noImage so normal text paste is untouched.
+        pb.clearContents()
+        pb.setString("普通聊天文本 hello world", forType: .string)
+        XCTAssertEqual(PetClipboardImageExtractor.extractImages(from: pb), .noImage)
+
+        // 2. Synthetic PNG screenshot in pasteboard -> direct passthrough PNG.
+        let cg = makeSyntheticCGImage(width: 96, height: 64)
+        let rep = NSBitmapImageRep(cgImage: cg)
+        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        pb.clearContents()
+        let pngItem = NSPasteboardItem()
+        pngItem.setData(pngData, forType: .png)
+        XCTAssertTrue(pb.writeObjects([pngItem]))
+        guard case .images(let pngImages) = PetClipboardImageExtractor.extractImages(from: pb) else {
+            XCTFail("Expected extracted PNG image")
+            return
+        }
+        XCTAssertEqual(pngImages.count, 1)
+        XCTAssertEqual(pngImages[0].mimeType, "image/png")
+        XCTAssertEqual(pngImages[0].width, 96)
+        XCTAssertEqual(pngImages[0].height, 64)
+        let decodedPng = try XCTUnwrap(Data(base64Encoded: pngImages[0].dataB64))
+        XCTAssertEqual(PetClipboardImageExtractor.detectSupportedMagicMime(decodedPng), "image/png")
+
+        // 3. TIFF-only clipboard (common in Preview / Photos / macOS screenshots) -> transcoded to PNG/JPEG.
+        let tiffData = try XCTUnwrap(rep.tiffRepresentation)
+        pb.clearContents()
+        let tiffItem = NSPasteboardItem()
+        tiffItem.setData(tiffData, forType: .tiff)
+        XCTAssertTrue(pb.writeObjects([tiffItem]))
+        guard case .images(let tiffImages) = PetClipboardImageExtractor.extractImages(from: pb) else {
+            XCTFail("Expected extracted image from TIFF pasteboard")
+            return
+        }
+        XCTAssertEqual(tiffImages.count, 1)
+        XCTAssertTrue(["image/png", "image/jpeg"].contains(tiffImages[0].mimeType))
+        XCTAssertEqual(tiffImages[0].width, 96)
+        XCTAssertEqual(tiffImages[0].height, 64)
+
+        // 4. Rich text / spreadsheet copy (plain text + RTF + preview TIFF) -> returns .noImage (never hijacks text paste).
+        pb.clearContents()
+        let richItem = NSPasteboardItem()
+        richItem.setString("A1\tB1\n100\t200", forType: .string)
+        richItem.setData(Data("{\\rtf1 hello}".utf8), forType: .rtf)
+        richItem.setData(tiffData, forType: .tiff)
+        pb.writeObjects([richItem])
+        XCTAssertEqual(PetClipboardImageExtractor.extractImages(from: pb), .noImage)
+
+        // 5. Finder-copied local photo file URL (including file-reference URL + filename string + Finder icon TIFF)
+        // must read the actual photo file instead of the icon or filename text.
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("megumin-paste-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let photoURL = tmpDir.appendingPathComponent("sample_photo.jpg")
+        let jpegData = try XCTUnwrap(rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]))
+        try jpegData.write(to: photoURL)
+        let fileRefURL = (photoURL as NSURL).fileReferenceURL() ?? photoURL
+
+        pb.clearContents()
+        let finderPhotoItem = NSPasteboardItem()
+        finderPhotoItem.setString(fileRefURL.absoluteString, forType: .fileURL)
+        finderPhotoItem.setString("sample_photo.jpg", forType: .string)
+        finderPhotoItem.setData(tiffData, forType: .tiff)
+        pb.writeObjects([finderPhotoItem])
+        guard case .images(let fileImages) = PetClipboardImageExtractor.extractImages(from: pb) else {
+            XCTFail("Expected extracted image from Finder file-reference URL")
+            return
+        }
+        XCTAssertEqual(fileImages.count, 1)
+        XCTAssertEqual(fileImages[0].mimeType, "image/jpeg")
+        XCTAssertEqual(fileImages[0].width, 96)
+        XCTAssertEqual(fileImages[0].height, 64)
+
+        // 6. Finder-copied non-image file (.txt) paired with a Finder icon TIFF must return .noImage!
+        let txtURL = tmpDir.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: txtURL)
+        pb.clearContents()
+        let finderTxtItem = NSPasteboardItem()
+        finderTxtItem.setString(txtURL.absoluteString, forType: .fileURL)
+        finderTxtItem.setString("notes.txt", forType: .string)
+        finderTxtItem.setData(tiffData, forType: .tiff)
+        pb.writeObjects([finderTxtItem])
+        XCTAssertEqual(PetClipboardImageExtractor.extractImages(from: pb), .noImage)
+
+        // 7. PetWebView Cmd+V key-equivalent detection + PetWebBridge & PetAppDelegate dispatch.
+        let cmdV = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "v",
+            charactersIgnoringModifiers: "v",
+            isARepeat: false,
+            keyCode: 9
+        ))
+        let cmdC = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: 8
+        ))
+        XCTAssertTrue(PetWebView.isPasteKeyEquivalent(cmdV))
+        XCTAssertFalse(PetWebView.isPasteKeyEquivalent(cmdC))
+
+        let webView = PetWebView(frame: NSRect(x: 0, y: 0, width: 120, height: 120), configuration: WKWebViewConfiguration())
+        var pasteHookCalls = 0
+        webView.onPasteCommand = {
+            pasteHookCalls += 1
+            return true
+        }
+        XCTAssertTrue(webView.performKeyEquivalent(with: cmdV))
+        XCTAssertEqual(pasteHookCalls, 1)
+
+        var scripts: [String] = []
+        let bridge = PetWebBridge(config: makeTestConfig(studioPort: 8791), jsEvaluator: { scripts.append($0) })
+        let delegate = PetAppDelegate(config: makeTestConfig(studioPort: 8791))
+        delegate.attachRuntimeForTesting(bridge: bridge, panelController: nil)
+        delegate.clipboardImageExtractor = { .images(pngImages) }
+
+        XCTAssertTrue(delegate.handleClipboardImagePaste(fallbackText: nil))
+        let pastedDetail = try extractDetailJSON(from: XCTUnwrap(scripts.last))
+        XCTAssertEqual(pastedDetail["type"] as? String, "clipboardImagePasted")
+        XCTAssertEqual(pastedDetail["mimeType"] as? String, "image/png")
+        XCTAssertEqual(pastedDetail["width"] as? Int, 96)
+        XCTAssertEqual((pastedDetail["images"] as? [[String: Any]])?.count, 1)
+
+        // Fallback text emitted when JS requests paste probe but clipboard has no image.
+        delegate.clipboardImageExtractor = { .noImage }
+        XCTAssertFalse(delegate.handleClipboardImagePaste(fallbackText: "avatar.png"))
+        let fallbackDetail = try extractDetailJSON(from: XCTUnwrap(scripts.last))
+        XCTAssertEqual(fallbackDetail["type"] as? String, "clipboardPasteFallbackText")
+        XCTAssertEqual(fallbackDetail["text"] as? String, "avatar.png")
+
+        // Bridge JS->Swift message routes to onRequestClipboardImagePaste.
+        var receivedFallback: String?
+        bridge.onRequestClipboardImagePaste = { receivedFallback = $0 }
+        bridge.handleMessageBody(["type": "requestClipboardImagePaste", "fallbackText": "pic.heic"])
+        XCTAssertEqual(receivedFallback, "pic.heic")
     }
 }
