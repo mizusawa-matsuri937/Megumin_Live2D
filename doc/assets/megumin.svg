@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="220" viewBox="0 0 1080 220" role="img" aria-labelledby="title">
+  <title id="title">Megumin Live2D</title>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2=".55">
+      <stop stop-color="#381c32"/><stop offset=".54" stop-color="#24192e"/><stop offset="1" stop-color="#18182c"/>
+    </linearGradient>
+    <linearGradient id="felt" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#66405b"/><stop offset="1" stop-color="#2c203e"/>
+    </linearGradient>
+    <linearGradient id="ribbon">
+      <stop stop-color="#fa715b"/><stop offset=".7" stop-color="#be364a"/><stop offset="1" stop-color="#75223d"/>
+    </linearGradient>
+    <path id="spark" d="M0-14 Q2-2 11 0 Q2 2 0 14 Q-2 2-11 0 Q-2-2 0-14" fill="#ffda91"/>
+  </defs>
+  <rect width="1080" height="220" rx="22" fill="url(#night)"/>
+  <g fill="none" stroke="#f1a872" opacity=".21">
+    <circle cx="186" cy="110" r="127"/><circle cx="186" cy="110" r="134"/>
+    <path d="M0 184 308 0M0 208 349 0M824 220 1080 67M874 220 1080 97"/>
+    <ellipse cx="186" cy="110" rx="168" ry="55" transform="rotate(-17 186 110)"/>
+  </g>
+  <g transform="rotate(-8 186 110)" stroke-linejoin="round">
+    <path d="M77 150Q91 131 129 120L187 30 260 62 214 70 244 119Q287 133 299 149Q199 186 77 150Z" fill="url(#felt)" stroke="#ffcf86" stroke-width="4"/>
+    <path d="M187 33 213 69 248 62Z" fill="#251932"/>
+    <path d="M187 35 135 119 156 115Z" fill="#c06c76" opacity=".35"/>
+    <path d="M130 118Q177 101 242 118L230 97Q188 84 144 96Z" fill="url(#ribbon)" stroke="#f4ae6c" stroke-width="3"/>
+    <path d="M77 150Q176 85 299 149Q202 193 77 150Z" fill="#2d203e" stroke="#ffcf86" stroke-width="4"/>
+    <path d="M88 150Q190 118 287 149Q185 170 88 150Z" fill="#e7514f"/>
+    <path d="M114 149Q190 132 262 149Q190 166 114 149Z" fill="#190f22"/>
+    <path d="M173 102 189 82 205 102 189 122Z" fill="#ffcf86"/>
+    <path d="M181 102 189 91 197 102 189 113Z" fill="#8b2542"/>
+    <path d="M260 62V86" fill="none" stroke="#feca79" stroke-width="2"/>
+    <use href="#spark" x="260" y="92"/>
+  </g>
+  <g fill="#ffda91">
+    <use href="#spark" x="109" y="74"/><use href="#spark" x="294" y="158"/>
+    <use href="#spark" x="998" y="65"/><use href="#spark" transform="translate(61 115) scale(.54)"/>
+    <circle cx="132" cy="46" r="3"/><circle cx="279" cy="32" r="2"/><circle cx="314" cy="100" r="3"/>
+    <circle cx="981" cy="98" r="2"/><circle cx="1018" cy="130" r="3"/><circle cx="79" cy="67" r="2"/>
+  </g>
+  <text x="369" y="122" font-family="Georgia, 'Times New Roman', serif" font-size="70" font-weight="bold" letter-spacing="-1.5" fill="#fff3dc">Megumin<tspan dx="18" fill="#ff9779">Live2D</tspan></text>
+  <g fill="none" stroke="#e79173" stroke-width="2" stroke-linecap="round">
+    <path d="M374 165H545M741 165H913" opacity=".62"/>
+    <path d="M561 165H579L585 160 592 170 602 153 611 179 620 163 628 166 637 145 647 185 657 155 666 174 675 162 683 168 691 154 698 173 705 165H724"/>
+  </g>
+</svg>
