@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><title>L3Fixture 第1集</title>
+<style>body{margin:0;background:#132941;color:white;font:18px system-ui}video{width:100%;max-height:70vh}aside{background:#eee;color:#132941;padding:20px;border-radius:24px;margin:10px auto;width:fit-content}</style>
+<video src="/test.webm" controls></video><aside hidden></aside>
+<script type=module>
+import { DialogueController } from '/js/dialogue-controller.js'
+window.onerror=()=>fetch('/test_error');window.onunhandledrejection=()=>fetch('/test_error');const tip=document.querySelector('aside'), video=document.querySelector('video')
+const ctrl=new DialogueController({clientId:'pet-main',clientKind:'pet',audioBus:{stop(){}},fetchImpl:async()=>{throw Error('disabled')},
+  onProactiveUtterance(o){tip.textContent=o.segments?.[0]?.zh || '';tip.hidden=false
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{if(tip.textContent && tip.getBoundingClientRect().width && !document.hidden)fetch('/shown')}))}})
+let started=false
+async function tick(){
+ const s=await (await fetch('/tick',{cache:'no-store'})).json()
+ if(s.go && !started){started=true;await video.play();fetch('/played')}
+ for(const e of s.events)ctrl.ingestSseEvent(e.type,JSON.stringify(e))
+ setTimeout(tick,100)
+}
+tick()
+</script>
