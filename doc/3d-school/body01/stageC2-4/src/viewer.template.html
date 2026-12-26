@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>C2-4 · 旋转验收 | H02-S 与 G02</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f9f9fb;color:#1d3147;font:14px -apple-system,"PingFang SC",sans-serif;height:100dvh;display:flex;flex-direction:column}
+header,footer,nav,.buttons,#mode,#layers{display:flex;align-items:center;gap:6px;flex-wrap:wrap}header,footer{padding:12px clamp(10px,2vw,34px);justify-content:space-between}h1{margin:0 0 3px;font-size:18px;letter-spacing:.035em}b,a{color:#8a304e}a{text-decoration:none}small,#summary,footer{color:#5b6878;font-size:12px}
+header{border-bottom:1px solid #d7dbe2}
+button,.link{border:1px solid #ccd4e0;border-radius:7px;color:#293e53;background:white;font:inherit;padding:8px 12px;cursor:pointer}
+button:hover,.link:hover{border-color:#84304c;color:#84304c}button[aria-pressed=true]{background:#84304c;color:white;border-color:#84304c}
+#mode button[aria-pressed=true]{background:#273f58;border-color:#273f58}
+nav{padding:8px 14px;justify-content:center;gap:10px;font-size:13px}
+nav button{padding:6px 10px}
+nav div+div{border-left:1px solid #cfd6e1;padding-left:12px}
+main{position:relative;flex:1;overflow:hidden;min-height:30vh;border-block:1px solid #d7dbe2;background:radial-gradient(circle at 52% 45%,#f5f7fa,#e4e8f0 70%,#ccd4e3)}
+canvas{width:100%;height:100%;display:block;position:absolute;inset:0;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}
+#tag{position:absolute;left:22px;top:20px;color:#47586f;font-size:13px;pointer-events:none}
+#progress{position:absolute;top:48%;width:100%;text-align:center;color:#8a304e;pointer-events:none;font-weight:500}
+@media(max-width:800px){h1{font-size:16px}header,footer{padding:6px 10px}nav{padding:6px}button,nav button,.link{font-size:12px;padding:5px 7px}small{display:none}nav div+div{border-left:0;padding-left:0}#tag{top:6px;left:8px;font-size:11px}}
+</style></head>
+<body><header><div><h1><b>C2-4</b>　双手与露指手套</h1><span id="summary">H02-S　/　G02</span></div>
+<div id="layers"><button data-id="old">C01 原手</button><button data-id="on" aria-pressed="true">G02 戴手套</button><button data-id="off">H02-S 裸手</button><button data-id="shell">单看手套</button></div>
+<div id="mode"><button data-id="pbr" aria-pressed="true">材质</button><button data-id="matte">白模</button></div><a class="link" href="index.html">Blender 实渲对照 ↗</a></header>
+<nav><div class="buttons" id="side"><button data-id="R" aria-pressed="true">角色右手</button><button data-id="L">角色左手</button></div><div class="buttons" id="close"></div><div class="buttons" id="wide"></div></nav>
+<main id="stage"><div id="tag"></div><div id="progress">载入完整三维网格…</div></main>
+<footer>拖动旋转　滚轮缩放　右键平移　A 原手　B 手套　N 裸手　W 白模　0 复位<small>本地静态高模　·　实时预览灯光　·　色彩以 Blender 实渲为准</small></footer>
+__DATA__<script>__CODE__</script></body></html>

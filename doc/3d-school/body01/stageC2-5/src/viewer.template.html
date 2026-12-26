@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>C2-5 · 红魔校服上半身 | 三维审阅</title>
+<style>
+:root{--ink:#1b3348;--muted:#56697c;--line:#d8dfe7;--accent:#8c2f4b;--paper:#fbfcfe;--soft:#eef2f6}
+*{box-sizing:border-box}
+body{height:100vh;height:100dvh;display:flex;flex-direction:column;color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:var(--paper);margin:0}
+header,footer,.row,.toolbar,.seg,#views,#closeups,#parts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding:12px clamp(13px,2vw,32px)}
+header{border-top:3px solid var(--accent);border-bottom:1px solid var(--line);gap:10px}
+h1{margin:0;font-weight:630;letter-spacing:.03em;font-size:clamp(16px,1.4vw,20px)}
+h1 b{color:var(--accent);padding-right:12px}
+small,.label,#summary,footer{color:var(--muted);font-size:12px}
+#summary{letter-spacing:.015em;font-variant-numeric:tabular-nums}
+button,a{display:inline-block;border:1px solid #cdd6df;border-radius:6px;white-space:nowrap;background:#fff;font:inherit;cursor:pointer;transition:background .1s,color .1s}
+button{color:var(--ink);padding:6px 10px}
+button:hover,a:hover{color:var(--accent);border-color:var(--accent)}
+button:focus-visible,a:focus-visible{outline:3px solid #126c72;outline-offset:2px}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+#versions button[aria-pressed=true],#parts button[aria-pressed=true]{background:var(--accent);border-color:var(--accent)}
+.seg{gap:0}.seg>*{border-radius:0;padding:7px 14px}.seg button+button{margin-left:-1px}.seg button[aria-pressed=true]{position:relative;z-index:1}
+.seg>:first-child{border-radius:7px 0 0 7px}.seg>:last-child{border-radius:0 7px 7px 0}
+a{color:var(--accent);text-decoration:none;padding:7px 12px}
+.toolbar{justify-content:center;gap:8px 14px}
+nav{padding:9px 16px;font-size:13px}
+.row{justify-content:center;gap:8px}
+.label{padding-right:4px;font-weight:600}
+main{min-height:250px;flex:1;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#f4f6fa 0%,#e2e6ed 68%,#d3d9e4 100%);border-block:1px solid var(--line)}
+canvas{position:absolute;inset:0;display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+canvas:active{cursor:grabbing}
+#tag{position:absolute;top:13px;left:17px;background:rgba(250,251,253,.82);border-radius:5px;font-size:13px;padding:5px 9px;pointer-events:none}
+#zoom{position:absolute;right:16px;bottom:14px;display:flex;align-items:center;gap:4px}
+#zoom button{background:#fffffff0;padding:5px 10px;min-height:34px}
+#plus,#minus{font-size:17px;line-height:1}
+#loading{position:absolute;inset:0;background:#e4e8f0ed;display:grid;place-content:center;gap:14px;text-align:center;color:var(--accent)}
+#loading[hidden],#meter[hidden],#access[hidden]{display:none}
+#loadingMessage{max-width:88vw;margin:auto;overflow-wrap:anywhere}
+progress{width:min(320px,78vw);margin:auto;height:6px;accent-color:var(--accent)}
+footer{padding-block:9px;border-top:1px solid var(--line)}
+footer>div{display:flex;gap:8px 18px;flex-wrap:wrap}
+kbd{font:600 12px -apple-system,sans-serif;color:var(--ink)}
+@media(max-width:1050px){header{padding-block:8px}nav{padding:6px 9px;font-size:12px}.toolbar{gap:5px 10px}button,.seg>*,a{padding:5px 8px}footer{padding-block:6px}footer>div{gap:5px 12px}.label{display:none}}
+@media(max-width:740px){header{gap:6px;font-size:12px}header>div:first-child{display:flex;align-items:center;gap:8px;width:100%;justify-content:space-between}h1{font-size:15px}h1 b{padding-right:6px}nav.toolbar,.row{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;scrollbar-width:thin}#views,#closeups,#parts{flex-wrap:nowrap;gap:4px}
+#tag{font-size:11px;top:5px;left:6px;padding:4px 7px}#zoom{right:7px;bottom:7px}footer{font-size:11px}footer>div,.hideSmall{display:none}#scopeInfo{font-size:11px}}
+</style></head>
+<body>
+<header>
+ <div><h1><b>C2-5</b>红魔校服 · 上半身</h1><span id="summary" aria-live="polite">本地三维审阅</span></div>
+ <div class="toolbar">
+   <div id="versions" class="seg" role="group" aria-label="同机位版本比较"><button data-id="C24" title="A · 保留当前视角">C24 原版</button><button data-id="C25" title="B · 保留当前视角" aria-pressed="true">C25 精修</button></div>
+   <div id="mode" class="seg" role="group" aria-label="表面显示"><button data-id="pbr" aria-pressed="true">材质</button><button data-id="clay">白模</button></div>
+ </div>
+ <a href="index.html">Blender 实渲对照 ↗</a>
+</header>
+<nav class="toolbar" aria-label="观察机位">
+ <div class="row"><span class="label">机位</span><div id="views" role="group" aria-label="整体机位"></div></div>
+ <div class="row"><span class="label">近看</span><div id="closeups" role="group" aria-label="局部机位"></div></div>
+</nav>
+<main id="stage">
+ <div id="tag"></div>
+ <div id="zoom"><button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button><button id="home" title="回到上半身正面并显示整套">复位</button></div>
+ <div id="loading" role="status"><span id="loadingMessage">读取离线网格与贴图…</span><progress id="meter" max="6" value="0"></progress><a href="index.html" id="access" hidden>查看 Blender 实渲</a></div>
+</main>
+<nav class="row" aria-label="C25 分件检查"><span class="label">C25 分件</span><div id="parts" role="group" aria-label="选择部件"></div></nav>
+<footer>
+ <div><span>拖动旋转　滚轮缩放　右键平移</span><span><kbd>A / B</kbd> 切换版本　<kbd>W</kbd> 白模　<kbd>0</kbd> 复位</span></div>
+ <small id="scopeInfo"></small>
+ <small>实时光照预览 · 材质以 Blender 实渲为准</small>
+</footer>
+__DATA__<script>__CODE__</script>
+</body></html>
