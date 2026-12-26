@@ -1,0 +1,1335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>惠惠 691 条日语 TTS 情绪人工复核工具</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #161a23;
+    --panel-2: #1e2330;
+    --border: #2a3142;
+    --text: #e6eaf2;
+    --muted: #939db2;
+    --accent: #e11d48;
+    --accent-soft: rgba(225, 29, 72, 0.16);
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --info: #38bdf8;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", "PingFang SC", "Noto Sans JP", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+
+  /* Top header */
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: 0.2px; }
+  .brand .sub { font-size: 12px; color: var(--muted); }
+  .progress-wrap { flex: 1; min-width: 240px; max-width: 440px; }
+  .progress-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .progress-bar { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent), #fb7185); width: 0%; transition: width 0.2s ease; }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select, input[type="text"] {
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+  }
+  button { cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+  button:hover { background: #262d3d; border-color: #3d4760; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { background: #be123c; }
+  button.good { background: rgba(16, 185, 129, 0.18); border-color: var(--ok); color: #6ee7b7; }
+  button.good:hover { background: rgba(16, 185, 129, 0.28); }
+  button.warn { background: rgba(245, 158, 11, 0.15); border-color: var(--warn); color: #fcd34d; }
+  button.danger { background: rgba(239, 68, 68, 0.15); border-color: var(--danger); color: #fca5a5; }
+
+  /* Filter bar */
+  .filters {
+    background: #131720;
+    border-bottom: 1px solid var(--border);
+    padding: 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill {
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .pill:hover { color: var(--text); border-color: #46526d; }
+  .pill.active { background: var(--accent-soft); border-color: var(--accent); color: #fda4af; font-weight: 600; }
+  .pill.emo-active { background: rgba(56, 189, 248, 0.18); border-color: var(--info); color: #bae6fd; font-weight: 600; }
+  .search-input { flex: 1; min-width: 200px; max-width: 340px; }
+
+  /* Main layout */
+  main { flex: 1; display: grid; grid-template-columns: 350px 1fr; min-height: 0; overflow: hidden; }
+  @media (max-width: 960px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; }
+  }
+
+  /* Left sidebar list */
+  .list-pane {
+    border-right: 1px solid var(--border);
+    background: #12151e;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .list-header {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .list-items { flex: 1; overflow-y: auto; padding: 6px; }
+  .item-row {
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    margin-bottom: 4px;
+    background: transparent;
+  }
+  .item-row:hover { background: var(--panel); }
+  .item-row.selected { background: var(--panel-2); border-color: var(--accent); }
+  .item-row.verified { border-left: 3px solid var(--ok); }
+  .item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }
+  .uid-tag { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: 12px; }
+  .item-text {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mini-badges { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+
+  /* Badges */
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-weight: 600;
+    border: 1px solid transparent;
+  }
+  .emo-neutral { background: rgba(148,163,184,0.16); color: #cbd5e1; border-color: rgba(148,163,184,0.35); }
+  .emo-happy { background: rgba(16,185,129,0.16); color: #6ee7b7; border-color: rgba(16,185,129,0.35); }
+  .emo-proud { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+  .emo-angry { background: rgba(239,68,68,0.18); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
+  .emo-sad { background: rgba(59,130,246,0.18); color: #93c5fd; border-color: rgba(59,130,246,0.4); }
+  .emo-shy { background: rgba(236,72,153,0.18); color: #f9a8d4; border-color: rgba(236,72,153,0.4); }
+  .emo-surprised { background: rgba(168,85,247,0.18); color: #d8b4fe; border-color: rgba(168,85,247,0.4); }
+  .emo-excited { background: rgba(225,29,72,0.22); color: #fda4af; border-color: rgba(225,29,72,0.5); }
+  .emo-drop { background: rgba(127,29,29,0.45); color: #fecaca; border-color: #ef4444; }
+  .b-old { background: #232836; color: #a5b4fc; border-color: #38415a; }
+  .b-warn { background: rgba(245,158,11,0.18); color: #fde68a; border-color: rgba(245,158,11,0.45); }
+  .b-ok { background: rgba(16,185,129,0.16); color: #6ee7b7; border-color: rgba(16,185,129,0.35); }
+  .b-info { background: rgba(56,189,248,0.16); color: #bae6fd; border-color: rgba(56,189,248,0.35); }
+  .b-dup { background: rgba(239,68,68,0.18); color: #fecaca; border-color: rgba(239,68,68,0.45); }
+
+  /* Right workspace */
+  .detail-pane { overflow-y: auto; padding: 16px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card-title {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--muted);
+    margin: 0 0 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .transcript-box {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.55;
+    color: #fff;
+    padding: 8px 0 4px;
+    word-break: break-word;
+  }
+  .audio-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-top: 8px;
+  }
+  audio { flex: 1; min-width: 240px; height: 38px; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .kv { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .kv .k { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .kv .v { font-size: 13px; color: var(--text); word-break: break-word; }
+
+  .emo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+  .emo-btn {
+    padding: 7px 8px;
+    text-align: left;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: 600;
+  }
+  .emo-btn .hk { font-size: 11px; opacity: 0.65; font-family: ui-monospace, monospace; }
+  .emo-btn.active { border-width: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,0.12) inset; }
+
+  .row-flex { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .seg-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #fda4af; font-weight: 600; }
+  .flag-chip {
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .flag-chip.active { background: rgba(245, 158, 11, 0.2); border-color: var(--warn); color: #fde68a; font-weight: 600; }
+  .flag-chip.active-ok { background: rgba(16, 185, 129, 0.2); border-color: var(--ok); color: #6ee7b7; font-weight: 600; }
+
+  .dup-box {
+    background: rgba(239, 68, 68, 0.08);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dup-entry { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; font-size: 12px; }
+
+  .shortcuts-bar {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 6px 16px;
+    background: #0d1016;
+    border-top: 1px solid var(--border);
+  }
+  kbd {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text);
+  }
+  .hidden { display: none !important; }
+  .status-toast {
+    position: fixed;
+    bottom: 38px;
+    right: 20px;
+    background: #1f2937;
+    border: 1px solid var(--ok);
+    color: #d1fae5;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    z-index: 99;
+  }
+  .checkbox-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div>
+      <h1>惠惠 691 条日语 TTS 情绪人工复核</h1>
+      <div class="sub">Qwen3-TTS instruct SFT · 原声直连 wavs_24k</div>
+    </div>
+  </div>
+
+  <div class="progress-wrap">
+    <div class="progress-meta">
+      <span id="progressText">已审核 0 / 691 (0.0%)</span>
+      <span id="editedText">已修改 0 · drop 0</span>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+  </div>
+
+  <div class="actions">
+    <button id="btnImport">导入 JSONL</button>
+    <input type="file" id="fileImport" accept=".jsonl,.json,.txt" class="hidden" />
+    <button id="btnExportJsonl" class="primary">导出 reviewed_691.jsonl</button>
+    <button id="btnExportCsv" class="good">导出 reviewed_691.csv</button>
+    <button id="btnReset" class="danger" title="清空本地缓存的修改与审核进度">重置进度</button>
+  </div>
+</header>
+
+<section class="filters">
+  <div class="filter-row" id="modePills"></div>
+  <div class="filter-row">
+    <div id="emoPills" class="row-flex"></div>
+    <input type="text" id="searchInput" class="search-input" placeholder="搜索 uid / 日语台词 / 听感备注 / 旧标签 / flag..." />
+    <select id="sortSelect" title="排序方式">
+      <option value="default">按原表顺序</option>
+      <option value="conf_asc">置信度由低到高</option>
+      <option value="unverified_first">未审核优先</option>
+      <option value="dur_asc">时长由短到长</option>
+      <option value="dur_desc">时长由长到短</option>
+    </select>
+    <label class="checkbox-label" style="font-size:12px;color:var(--muted);">
+      <input type="checkbox" id="chkAutoPlay" checked />
+      切条自动播放
+    </label>
+  </div>
+</section>
+
+<main>
+  <aside class="list-pane">
+    <div class="list-header">
+      <span id="listCount">显示 0 / 691 条</span>
+      <span id="listPos">-</span>
+    </div>
+    <div class="list-items" id="listItems"></div>
+  </aside>
+
+  <section class="detail-pane" id="detailPane">
+    <div class="card" id="emptyState">正在加载数据...</div>
+    <div id="activeWorkspace" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- Top Playback & Transcript -->
+      <div class="card">
+        <div class="card-title">
+          <div class="row-flex">
+            <span class="uid-tag" id="dUid" style="font-size:15px;color:#fff;"></span>
+            <span class="badge b-info" id="dDur"></span>
+            <span id="dNewBadge" class="badge"></span>
+            <span style="color:var(--muted);font-size:12px;">vs 旧标:</span>
+            <span id="dOldBadge" class="badge b-old"></span>
+            <span id="dConfBadge" class="badge"></span>
+            <span id="dEditedBadge" class="badge b-warn hidden">已修改</span>
+          </div>
+          <div class="row-flex">
+            <button id="btnPrev" title="上一条 (K)">← 上一条 (K)</button>
+            <button id="btnVerifyNext" class="good" title="确认并跳转下一条 (Enter)">✓ 确认并下一条 (Enter)</button>
+            <button id="btnNext" title="下一条 (J)">下一条 (J) →</button>
+          </div>
+        </div>
+
+        <div class="transcript-box" id="dTranscript"></div>
+
+        <div class="audio-bar">
+          <audio id="audioPlayer" controls preload="auto"></audio>
+          <button id="btnReplay" title="重播 (R)">重播 (R)</button>
+          <select id="speedSelect" title="播放倍速">
+            <option value="0.85">0.85x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.2">1.2x</option>
+          </select>
+          <label class="checkbox-label" style="padding:5px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);">
+            <input type="checkbox" id="chkVerified" />
+            <span>已人工确认 (V)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Near duplicate warning -->
+      <div class="dup-box hidden" id="dupBox"></div>
+
+      <!-- AI Acoustic Notes & Old Info -->
+      <div class="meta-grid">
+        <div class="kv">
+          <div class="k">AI 盲听声学备注 (acoustic_note)</div>
+          <div class="v" id="dAcousticNote"></div>
+        </div>
+        <div class="kv">
+          <div class="k">旧版标注备注 (old_note)</div>
+          <div class="v" id="dOldNote" style="color:var(--muted);"></div>
+        </div>
+        <div class="kv">
+          <div class="k">优先复核触发原因</div>
+          <div class="v row-flex" id="dPriorityReasons"></div>
+        </div>
+      </div>
+
+      <!-- Quick Edit Panel -->
+      <div class="card">
+        <div class="card-title">
+          <span>情绪与声学维度快速标注</span>
+          <button id="btnRevertItem" class="warn" style="font-size:12px;padding:3px 8px;">恢复本条 AI 初标</button>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">主情绪 emotion（快捷键 1~9）</div>
+          <div class="emo-grid" id="emoButtons"></div>
+        </div>
+
+        <div class="row-flex" style="margin-bottom:10px;gap:16px;">
+          <div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">强度 intensity</div>
+            <div class="row-flex" id="intensityButtons"></div>
+          </div>
+          <div style="flex:1;min-width:220px;">
+            <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">细微风味 flavor_hint (13 值)</div>
+            <select id="flavorSelect" style="width:100%;max-width:280px;"></select>
+          </div>
+          <div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">单 Speaker 中性锚点</div>
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkAnchor" />
+              <span>neutral_anchor_candidate</span>
+              <span id="anchorRuleHint" style="font-size:11px;color:var(--muted);"></span>
+            </label>
+          </div>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:5px;display:flex;justify-content:space-between;">
+            <span>Qwen3-TTS instruct（切换 emotion / flavor 自动同步默认模板，也可手动微调）</span>
+            <button id="btnSyncInstruct" style="font-size:11px;padding:2px 7px;">重置为默认模板</button>
+          </div>
+          <input type="text" id="instructInput" style="width:100%;font-family:ui-monospace,monospace;" />
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">声学异常/特征标记 flags（点击切换）</div>
+          <div class="row-flex" id="flagChips"></div>
+        </div>
+
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">人工备注（可选，随导出保存）</div>
+          <input type="text" id="reviewerNoteInput" style="width:100%;" placeholder="记录你的复核意见（可选）..." />
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="shortcuts-bar">
+  <span><kbd>Space</kbd> 播放/暂停</span>
+  <span><kbd>R</kbd> 重播</span>
+  <span><kbd>J</kbd>/<kbd>K</kbd> 下一条/上一条</span>
+  <span><kbd>1</kbd>~<kbd>8</kbd> 8种情绪</span>
+  <span><kbd>9</kbd> drop</span>
+  <span><kbd>V</kbd> 切换已确认</span>
+  <span><kbd>Enter</kbd> 确认并跳下一条</span>
+</div>
+
+<div id="toast" class="status-toast hidden"></div>
+
+<script src="./review_data.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "megumin_phase3_review_state_v1";
+  const WAV_BASE = "../../Megumin_Dataset_Verified/colab_bundle/wavs_24k/";
+
+  const EMOTIONS = [
+    { id: "neutral", label: "neutral 平静", key: "1" },
+    { id: "happy", label: "happy 开心", key: "2" },
+    { id: "proud", label: "proud 得意", key: "3" },
+    { id: "angry", label: "angry 生气", key: "4" },
+    { id: "sad", label: "sad 失落", key: "5" },
+    { id: "shy", label: "shy 害羞", key: "6" },
+    { id: "surprised", label: "surprised 惊讶", key: "7" },
+    { id: "excited", label: "excited 高燃", key: "8" },
+    { id: "drop", label: "drop 剔除", key: "9" }
+  ];
+
+  const INTENSITIES = ["low", "mid", "high"];
+  const FLAVORS = [
+    ["default", "default (常规)"],
+    ["gentle", "gentle (柔声轻语/安抚)"],
+    ["smug", "smug (暗爽摆谱)"],
+    ["serious", "serious (冷静认真/警告)"],
+    ["doubt", "doubt (怀疑审视)"],
+    ["puzzle", "puzzle (困惑不解)"],
+    ["wry", "wry (无奈苦笑/吐槽)"],
+    ["bluff", "bluff (嘴硬死撑)"],
+    ["sulk", "sulk (气鼓鼓憋屈抱怨)"],
+    ["fierce", "fierce (压低冷厉威慑)"],
+    ["flustered", "flustered (慌乱急促)"],
+    ["chant", "chant (咏唱蓄力呐喊)"],
+    ["exhausted", "exhausted (空蓝虚脱无力)"]
+  ];
+
+  const FLAGS = [
+    "ok", "imitation", "singing", "clipping", "bgm", "multi_speaker",
+    "laughter", "sigh", "breathy", "stutter", "whisper", "shouting",
+    "crying", "exasperated", "transcript_mismatch"
+  ];
+
+  const REASON_LABELS = {
+    low_conf: "低置信 <0.75",
+    non_ok_flag: "非 ok flag",
+    drop: "drop 剔除",
+    old_mismatch: "新旧情绪变化",
+    small_class: "小类 (sad/shy/surprised)",
+    near_dup: "疑似重复台词"
+  };
+
+  function defaultInstruct(emotion, flavor) {
+    if (emotion === "drop") return "";
+    if (flavor === "exhausted") return "Exhausted, weak, breathy, and slow voice.";
+    if (flavor === "gentle" && (emotion === "neutral" || emotion === "happy" || emotion === "sad")) {
+      return "Warm, gentle, and reassuring soft voice.";
+    }
+    if (emotion === "neutral") {
+      if (flavor === "serious" || flavor === "doubt") return "Calm, serious, and focused tone.";
+      return "Calm, steady, natural conversational tone.";
+    }
+    if (emotion === "happy") return "Cheerful, bright, and lively tone.";
+    if (emotion === "proud") return "Confident, smug, and boastful tone.";
+    if (emotion === "angry" && flavor === "sulk") return "Pouty, annoyed, and complaining tone.";
+    if (emotion === "angry" && flavor === "fierce") return "Low, sharp, stern, and intimidating tone.";
+    if (emotion === "angry") return "Sharp, indignant, and angry tone.";
+    if (emotion === "sad") return "Soft, downcast, and sad tone.";
+    if (emotion === "shy") return "Shy, hesitant, and slightly flustered soft voice.";
+    if (emotion === "surprised") return "Startled, surprised, and quick-paced tone.";
+    if (emotion === "excited") return "Very excited, dramatic, and energetic shouting tone.";
+    return "";
+  }
+
+  let baseRecords = [];
+  let recordByUid = new Map();
+  let overrides = {}; // uid -> { emotion, intensity, flavor_hint, instruct, flags, neutral_anchor_candidate, verified, reviewer_note }
+  let filtered = [];
+  let activeUid = null;
+  let filterMode = "all";
+  let filterEmotion = "all";
+  let searchQuery = "";
+  let sortMode = "default";
+
+  // DOM refs
+  const $ = (id) => document.getElementById(id);
+  const elListItems = $("listItems");
+  const elAudio = $("audioPlayer");
+  const elToast = $("toast");
+  let toastTimer = null;
+
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => elToast.classList.add("hidden"), 2200);
+  }
+
+  function clearEl(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function loadStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) overrides = JSON.parse(raw) || {};
+    } catch (_) {
+      overrides = {};
+    }
+  }
+
+  function saveStorage() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
+    } catch (e) {
+      showToast("localStorage 保存失败: " + e.message);
+    }
+  }
+
+  function getMergedRecord(base) {
+    const ov = overrides[base.uid];
+    if (!ov) {
+      return Object.assign({}, base, {
+        verified: false,
+        reviewer_note: "",
+        edited: false
+      });
+    }
+    const merged = Object.assign({}, base, ov);
+    const edited =
+      merged.emotion !== base.emotion ||
+      merged.intensity !== base.intensity ||
+      merged.flavor_hint !== base.flavor_hint ||
+      merged.instruct !== base.instruct ||
+      Boolean(merged.neutral_anchor_candidate) !== Boolean(base.neutral_anchor_candidate) ||
+      JSON.stringify(merged.flags) !== JSON.stringify(base.flags);
+    merged.edited = edited;
+    merged.verified = Boolean(ov.verified);
+    merged.reviewer_note = ov.reviewer_note || "";
+    return merged;
+  }
+
+  function updateOverride(uid, patch) {
+    const base = recordByUid.get(uid);
+    if (!base) return;
+    const cur = overrides[uid] ? Object.assign({}, overrides[uid]) : {};
+    Object.assign(cur, patch);
+    overrides[uid] = cur;
+    saveStorage();
+  }
+
+  const RISK_FLAGS = new Set([
+    "imitation", "singing", "clipping", "bgm", "multi_speaker", "transcript_mismatch"
+  ]);
+
+  function hasRiskFlag(r) {
+    return (r.flags || []).some((fl) => RISK_FLAGS.has(fl));
+  }
+
+  function computeModes() {
+    const all = baseRecords.map(getMergedRecord);
+    const counts = {
+      all: all.length,
+      priority: 0,
+      priority_core: 0,
+      low_conf: 0,
+      risk_flag: 0,
+      non_ok: 0,
+      near_dup: 0,
+      old_mismatch: 0,
+      small_class: 0,
+      anchor: 0,
+      unverified: 0,
+      verified: 0,
+      edited: 0
+    };
+    const emoCounts = { all: all.length };
+    for (const e of EMOTIONS) emoCounts[e.id] = 0;
+
+    for (const r of all) {
+      emoCounts[r.emotion] = (emoCounts[r.emotion] || 0) + 1;
+      const isLow = r.confidence < 0.75;
+      const isRisk = hasRiskFlag(r);
+      const isNonOk = !(r.flags.length === 1 && r.flags[0] === "ok");
+      const isDrop = r.emotion === "drop";
+      const isDup = r.near_dups && r.near_dups.length > 0;
+      const isSmall = r.emotion === "sad" || r.emotion === "shy" || r.emotion === "surprised";
+      const isMismatch = Boolean(r.old_mismatch);
+      if (isLow || isNonOk || isDrop || isDup || isSmall || isMismatch) counts.priority++;
+      if (isLow || isRisk || isDrop || isDup) counts.priority_core++;
+      if (isLow) counts.low_conf++;
+      if (isRisk) counts.risk_flag++;
+      if (isNonOk) counts.non_ok++;
+      if (isDup) counts.near_dup++;
+      if (isMismatch) counts.old_mismatch++;
+      if (isSmall) counts.small_class++;
+      if (r.neutral_anchor_candidate) counts.anchor++;
+      if (r.verified) counts.verified++; else counts.unverified++;
+      if (r.edited) counts.edited++;
+    }
+    return { counts, emoCounts };
+  }
+
+  function renderHeaderAndPills() {
+    const { counts, emoCounts } = computeModes();
+    const pct = baseRecords.length ? ((counts.verified / baseRecords.length) * 100).toFixed(1) : "0.0";
+    $("progressText").textContent = "已审核 " + counts.verified + " / " + baseRecords.length + " (" + pct + "%)";
+    $("editedText").textContent = "已修改 " + counts.edited + " · drop " + (emoCounts.drop || 0);
+    $("progressFill").style.width = pct + "%";
+
+    const modeDefs = [
+      ["all", "全部 (" + counts.all + ")"],
+      ["priority_core", "重点必看 (" + counts.priority_core + ")"],
+      ["priority", "待优先审核 (" + counts.priority + ")"],
+      ["low_conf", "低置信<0.75 (" + counts.low_conf + ")"],
+      ["risk_flag", "异常风险flag (" + counts.risk_flag + ")"],
+      ["non_ok", "全部非ok (" + counts.non_ok + ")"],
+      ["near_dup", "疑似重复 (" + counts.near_dup + ")"],
+      ["old_mismatch", "新旧变化 (" + counts.old_mismatch + ")"],
+      ["small_class", "小类 sad/shy/surp (" + counts.small_class + ")"],
+      ["anchor", "中性锚点 (" + counts.anchor + ")"],
+      ["unverified", "未确认 (" + counts.unverified + ")"],
+      ["verified", "已确认 (" + counts.verified + ")"],
+      ["edited", "已修改 (" + counts.edited + ")"]
+    ];
+    const modeWrap = $("modePills");
+    clearEl(modeWrap);
+    for (const [id, label] of modeDefs) {
+      const btn = document.createElement("span");
+      btn.className = "pill" + (filterMode === id ? " active" : "");
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        filterMode = id;
+        refreshAll(false);
+      });
+      modeWrap.appendChild(btn);
+    }
+
+    const emoWrap = $("emoPills");
+    clearEl(emoWrap);
+    const allEmoBtn = document.createElement("span");
+    allEmoBtn.className = "pill" + (filterEmotion === "all" ? " emo-active" : "");
+    allEmoBtn.textContent = "全情绪";
+    allEmoBtn.addEventListener("click", () => {
+      filterEmotion = "all";
+      refreshAll(false);
+    });
+    emoWrap.appendChild(allEmoBtn);
+
+    for (const e of EMOTIONS) {
+      const btn = document.createElement("span");
+      btn.className = "pill" + (filterEmotion === e.id ? " emo-active" : "");
+      btn.textContent = e.id + " (" + (emoCounts[e.id] || 0) + ")";
+      btn.addEventListener("click", () => {
+        filterEmotion = filterEmotion === e.id ? "all" : e.id;
+        refreshAll(false);
+      });
+      emoWrap.appendChild(btn);
+    }
+  }
+
+  function applyFilters() {
+    const q = searchQuery.trim().toLowerCase();
+    const list = [];
+    for (const base of baseRecords) {
+      const r = getMergedRecord(base);
+      const isLow = r.confidence < 0.75;
+      const isRisk = hasRiskFlag(r);
+      const isNonOk = !(r.flags.length === 1 && r.flags[0] === "ok");
+      const isDrop = r.emotion === "drop";
+      const isDup = r.near_dups && r.near_dups.length > 0;
+      const isSmall = r.emotion === "sad" || r.emotion === "shy" || r.emotion === "surprised";
+      const isMismatch = Boolean(r.old_mismatch);
+
+      if (filterMode === "priority" && !(isLow || isNonOk || isDrop || isDup || isSmall || isMismatch)) continue;
+      if (filterMode === "priority_core" && !(isLow || isRisk || isDrop || isDup)) continue;
+      if (filterMode === "low_conf" && !isLow) continue;
+      if (filterMode === "risk_flag" && !isRisk) continue;
+      if (filterMode === "non_ok" && !isNonOk) continue;
+      if (filterMode === "near_dup" && !isDup) continue;
+      if (filterMode === "old_mismatch" && !isMismatch) continue;
+      if (filterMode === "small_class" && !isSmall) continue;
+      if (filterMode === "anchor" && !r.neutral_anchor_candidate) continue;
+      if (filterMode === "unverified" && r.verified) continue;
+      if (filterMode === "verified" && !r.verified) continue;
+      if (filterMode === "edited" && !r.edited) continue;
+
+      if (filterEmotion !== "all" && r.emotion !== filterEmotion) continue;
+
+      if (q) {
+        const hay = [
+          r.uid, r.transcript_ja, r.acoustic_note, r.old_emotion,
+          r.old_note, r.emotion, r.flavor_hint, r.instruct, r.flags.join(" "), r.reviewer_note
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      list.push(r);
+    }
+
+    if (sortMode === "conf_asc") {
+      list.sort((a, b) => a.confidence - b.confidence || a.uid.localeCompare(b.uid));
+    } else if (sortMode === "unverified_first") {
+      list.sort((a, b) => (a.verified === b.verified ? 0 : a.verified ? 1 : -1));
+    } else if (sortMode === "dur_asc") {
+      list.sort((a, b) => a.duration_s - b.duration_s);
+    } else if (sortMode === "dur_desc") {
+      list.sort((a, b) => b.duration_s - a.duration_s);
+    }
+
+    filtered = list;
+  }
+
+  function renderList() {
+    clearEl(elListItems);
+    $("listCount").textContent = "显示 " + filtered.length + " / " + baseRecords.length + " 条";
+
+    const activeIdx = filtered.findIndex((x) => x.uid === activeUid);
+    $("listPos").textContent = activeIdx >= 0 ? "#" + (activeIdx + 1) + " / " + filtered.length : "-";
+
+    const frag = document.createDocumentFragment();
+    for (const r of filtered) {
+      const row = document.createElement("div");
+      row.className = "item-row" + (r.uid === activeUid ? " selected" : "") + (r.verified ? " verified" : "");
+      row.dataset.uid = r.uid;
+
+      const top = document.createElement("div");
+      top.className = "item-top";
+
+      const uidEl = document.createElement("span");
+      uidEl.className = "uid-tag";
+      uidEl.textContent = (r.verified ? "✓ " : "") + r.uid;
+
+      const badges = document.createElement("div");
+      badges.className = "mini-badges";
+
+      const emoB = document.createElement("span");
+      emoB.className = "badge emo-" + r.emotion;
+      emoB.textContent = r.emotion;
+      badges.appendChild(emoB);
+
+      if (r.confidence < 0.75) {
+        const cB = document.createElement("span");
+        cB.className = "badge b-warn";
+        cB.textContent = r.confidence.toFixed(2);
+        badges.appendChild(cB);
+      }
+      if (r.near_dups && r.near_dups.length) {
+        const dB = document.createElement("span");
+        dB.className = "badge b-dup";
+        dB.textContent = "重复";
+        badges.appendChild(dB);
+      }
+      if (r.neutral_anchor_candidate) {
+        const aB = document.createElement("span");
+        aB.className = "badge b-info";
+        aB.textContent = "锚点";
+        badges.appendChild(aB);
+      }
+
+      top.appendChild(uidEl);
+      top.appendChild(badges);
+
+      const txt = document.createElement("div");
+      txt.className = "item-text";
+      txt.textContent = r.transcript_ja;
+
+      row.appendChild(top);
+      row.appendChild(txt);
+      row.addEventListener("click", () => selectUid(r.uid, $("chkAutoPlay").checked));
+      frag.appendChild(row);
+    }
+    elListItems.appendChild(frag);
+
+    if (activeUid) {
+      const sel = elListItems.querySelector('.item-row[data-uid="' + activeUid + '"]');
+      if (sel) sel.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function renderDetail(autoPlay) {
+    const base = activeUid ? recordByUid.get(activeUid) : null;
+    if (!base) {
+      $("emptyState").textContent = "当前筛选条件下没有匹配条目。";
+      $("emptyState").classList.remove("hidden");
+      $("activeWorkspace").classList.add("hidden");
+      return;
+    }
+    $("emptyState").classList.add("hidden");
+    $("activeWorkspace").classList.remove("hidden");
+
+    const r = getMergedRecord(base);
+
+    $("dUid").textContent = r.uid;
+    $("dDur").textContent = r.duration_s.toFixed(2) + "s";
+
+    const newB = $("dNewBadge");
+    newB.className = "badge emo-" + r.emotion;
+    newB.textContent = r.emotion + " · " + r.flavor_hint + " · " + r.intensity;
+
+    $("dOldBadge").textContent = r.old_emotion || "(空)";
+
+    const confB = $("dConfBadge");
+    confB.className = "badge " + (r.confidence < 0.75 ? "b-warn" : "b-ok");
+    confB.textContent = "conf " + r.confidence.toFixed(2);
+
+    $("dEditedBadge").classList.toggle("hidden", !r.edited);
+    $("dTranscript").textContent = r.transcript_ja;
+    $("dAcousticNote").textContent = r.acoustic_note;
+    $("dOldNote").textContent = r.old_note || "（无旧备注）";
+    $("chkVerified").checked = r.verified;
+
+    // Priority reasons
+    const prWrap = $("dPriorityReasons");
+    clearEl(prWrap);
+    if (r.priority_reasons && r.priority_reasons.length) {
+      for (const reason of r.priority_reasons) {
+        const sp = document.createElement("span");
+        sp.className = "badge " + (reason === "drop" || reason === "near_dup" ? "b-dup" : "b-warn");
+        sp.textContent = REASON_LABELS[reason] || reason;
+        prWrap.appendChild(sp);
+      }
+    } else {
+      const sp = document.createElement("span");
+      sp.className = "badge b-ok";
+      sp.textContent = "常规样本";
+      prWrap.appendChild(sp);
+    }
+
+    // Near duplicates box
+    const dupBox = $("dupBox");
+    clearEl(dupBox);
+    if (r.near_dups && r.near_dups.length) {
+      dupBox.classList.remove("hidden");
+      const title = document.createElement("div");
+      title.style.fontWeight = "700";
+      title.style.color = "#fecaca";
+      title.textContent = "疑似重复台词提示（共 " + r.near_dups.length + " 条相近样本）";
+      dupBox.appendChild(title);
+
+      for (const d of r.near_dups) {
+        const otherBase = recordByUid.get(d.uid);
+        const other = otherBase ? getMergedRecord(otherBase) : null;
+        const entry = document.createElement("div");
+        entry.className = "dup-entry";
+
+        const info = document.createElement("span");
+        info.textContent =
+          d.uid + " (相似度 " + (d.ratio * 100).toFixed(0) + "%" + (d.contained ? ", 包含" : "") + ") · " +
+          (other ? other.duration_s.toFixed(2) + "s · [" + other.emotion + "] " + other.transcript_ja : "");
+
+        const jumpBtn = document.createElement("button");
+        jumpBtn.textContent = "跳转对比 " + d.uid;
+        jumpBtn.style.padding = "3px 8px";
+        jumpBtn.style.fontSize = "12px";
+        jumpBtn.addEventListener("click", () => {
+          filterMode = "all";
+          filterEmotion = "all";
+          searchQuery = "";
+          $("searchInput").value = "";
+          activeUid = d.uid;
+          refreshAll(true);
+        });
+
+        entry.appendChild(info);
+        entry.appendChild(jumpBtn);
+        dupBox.appendChild(entry);
+      }
+    } else {
+      dupBox.classList.add("hidden");
+    }
+
+    // Emotion buttons
+    const emoBtns = $("emoButtons");
+    clearEl(emoBtns);
+    for (const e of EMOTIONS) {
+      const btn = document.createElement("button");
+      btn.className = "emo-btn emo-" + e.id + (r.emotion === e.id ? " active" : "");
+      const lbl = document.createElement("span");
+      lbl.textContent = e.label;
+      const hk = document.createElement("span");
+      hk.className = "hk";
+      hk.textContent = e.key;
+      btn.appendChild(lbl);
+      btn.appendChild(hk);
+      btn.addEventListener("click", () => setEmotion(e.id));
+      emoBtns.appendChild(btn);
+    }
+
+    // Intensity buttons
+    const intWrap = $("intensityButtons");
+    clearEl(intWrap);
+    for (const val of INTENSITIES) {
+      const btn = document.createElement("button");
+      btn.className = "seg-btn" + (r.intensity === val ? " active" : "");
+      btn.textContent = val;
+      btn.addEventListener("click", () => {
+        updateOverride(r.uid, { intensity: val });
+        refreshAll(false);
+      });
+      intWrap.appendChild(btn);
+    }
+
+    // Flavor select
+    $("flavorSelect").value = r.flavor_hint;
+
+    // Anchor checkbox
+    $("chkAnchor").checked = Boolean(r.neutral_anchor_candidate);
+    const eligible = r.emotion === "neutral" && r.flavor_hint === "default" && r.duration_s >= 3.0 && r.duration_s <= 6.0;
+    $("anchorRuleHint").textContent = eligible ? "(符合 3~6s neutral/default 条件)" : "(建议仅 3~6s 纯 neutral/default 勾选)";
+
+    // Instruct & reviewer note
+    $("instructInput").value = r.instruct;
+    $("reviewerNoteInput").value = r.reviewer_note || "";
+
+    // Flag chips
+    const flagWrap = $("flagChips");
+    clearEl(flagWrap);
+    for (const fl of FLAGS) {
+      const chip = document.createElement("span");
+      const isOn = r.flags.includes(fl);
+      chip.className = "flag-chip" + (isOn ? (fl === "ok" ? " active-ok" : " active") : "");
+      chip.textContent = fl;
+      chip.addEventListener("click", () => toggleFlag(r, fl));
+      flagWrap.appendChild(chip);
+    }
+
+    // Audio source
+    const expectedSrc = WAV_BASE + encodeURIComponent(r.uid) + ".wav";
+    if (elAudio.dataset.uid !== r.uid) {
+      elAudio.dataset.uid = r.uid;
+      elAudio.src = expectedSrc;
+      elAudio.playbackRate = parseFloat($("speedSelect").value) || 1.0;
+      if (autoPlay) {
+        elAudio.play().catch(() => {});
+      }
+    }
+  }
+
+  function setEmotion(newEmo) {
+    if (!activeUid) return;
+    const r = getMergedRecord(recordByUid.get(activeUid));
+    const nextInstruct = defaultInstruct(newEmo, r.flavor_hint);
+    const patch = { emotion: newEmo, instruct: nextInstruct };
+    if (newEmo !== "neutral") patch.neutral_anchor_candidate = false;
+    updateOverride(r.uid, patch);
+    refreshAll(false);
+  }
+
+  function toggleFlag(r, fl) {
+    let next = r.flags.slice();
+    if (fl === "ok") {
+      next = ["ok"];
+    } else {
+      next = next.filter((x) => x !== "ok");
+      if (next.includes(fl)) {
+        next = next.filter((x) => x !== fl);
+      } else {
+        next.push(fl);
+      }
+      if (!next.length) next = ["ok"];
+    }
+    updateOverride(r.uid, { flags: next });
+    refreshAll(false);
+  }
+
+  function selectUid(uid, autoPlay) {
+    activeUid = uid;
+    renderList();
+    renderDetail(autoPlay);
+  }
+
+  function stepItem(delta) {
+    if (!filtered.length) return;
+    const idx = filtered.findIndex((x) => x.uid === activeUid);
+    let nextIdx = idx < 0 ? 0 : idx + delta;
+    if (nextIdx < 0) nextIdx = 0;
+    if (nextIdx >= filtered.length) nextIdx = filtered.length - 1;
+    selectUid(filtered[nextIdx].uid, $("chkAutoPlay").checked);
+  }
+
+  function refreshAll(autoPlay) {
+    renderHeaderAndPills();
+    applyFilters();
+    if (!filtered.some((x) => x.uid === activeUid)) {
+      activeUid = filtered.length ? filtered[0].uid : null;
+    }
+    renderList();
+    renderDetail(autoPlay);
+  }
+
+  function downloadFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function buildExportRecords() {
+    return baseRecords.map((base) => {
+      const r = getMergedRecord(base);
+      return {
+        uid: r.uid,
+        emotion: r.emotion,
+        intensity: r.intensity,
+        flavor_hint: r.flavor_hint,
+        instruct: r.instruct,
+        flags: r.flags,
+        confidence: r.confidence,
+        neutral_anchor_candidate: Boolean(r.neutral_anchor_candidate),
+        acoustic_note: r.acoustic_note,
+        old_emotion: r.old_emotion,
+        old_note: r.old_note,
+        transcript_ja: r.transcript_ja,
+        duration_s: r.duration_s,
+        rel_path: r.rel_path,
+        near_dup_with: (r.near_dups || []).map((d) => d.uid + "(" + d.ratio.toFixed(2) + ")").join(","),
+        verified: Boolean(r.verified),
+        edited: Boolean(r.edited),
+        reviewer_note: r.reviewer_note || ""
+      };
+    });
+  }
+
+  function csvEscape(v) {
+    const s = String(v == null ? "" : v);
+    if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
+  }
+
+  function exportJsonl() {
+    const rows = buildExportRecords();
+    const text = rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    downloadFile("reviewed_691.jsonl", text, "application/x-ndjson;charset=utf-8");
+    showToast("已导出 reviewed_691.jsonl (" + rows.length + " 条)");
+  }
+
+  function exportCsv() {
+    const rows = buildExportRecords();
+    const cols = [
+      "uid", "emotion", "intensity", "flavor_hint", "instruct", "flags",
+      "confidence", "neutral_anchor_candidate", "acoustic_note",
+      "old_emotion", "old_note", "transcript_ja", "duration_s", "rel_path",
+      "near_dup_with", "verified", "edited", "reviewer_note"
+    ];
+    const lines = [cols.join(",")];
+    for (const r of rows) {
+      const vals = cols.map((c) => {
+        if (c === "flags") return csvEscape((r.flags || []).join("|"));
+        return csvEscape(r[c]);
+      });
+      lines.push(vals.join(","));
+    }
+    downloadFile("reviewed_691.csv", "\uFEFF" + lines.join("\r\n") + "\r\n", "text/csv;charset=utf-8");
+    showToast("已导出 reviewed_691.csv (" + rows.length + " 条)");
+  }
+
+  function importJsonlText(text) {
+    const lines = text.split(/\r?\n/).filter((l) => l.trim());
+    let imported = 0;
+    for (const line of lines) {
+      const obj = JSON.parse(line);
+      if (!obj || !obj.uid || !recordByUid.has(obj.uid)) continue;
+      const base = recordByUid.get(obj.uid);
+      const ov = {
+        emotion: obj.emotion || base.emotion,
+        intensity: obj.intensity || base.intensity,
+        flavor_hint: obj.flavor_hint || base.flavor_hint,
+        instruct: typeof obj.instruct === "string" ? obj.instruct : base.instruct,
+        flags: Array.isArray(obj.flags) && obj.flags.length ? obj.flags : base.flags,
+        neutral_anchor_candidate: Boolean(obj.neutral_anchor_candidate),
+        verified: Boolean(obj.verified),
+        reviewer_note: typeof obj.reviewer_note === "string" ? obj.reviewer_note : ""
+      };
+      overrides[obj.uid] = ov;
+      imported++;
+    }
+    saveStorage();
+    refreshAll(false);
+    showToast("已成功导入 " + imported + " 条审核记录");
+  }
+
+  function bindControls() {
+    // Populate flavor select
+    const flavSel = $("flavorSelect");
+    for (const [val, label] of FLAVORS) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      flavSel.appendChild(opt);
+    }
+
+    flavSel.addEventListener("change", () => {
+      if (!activeUid) return;
+      const r = getMergedRecord(recordByUid.get(activeUid));
+      const newFlav = flavSel.value;
+      const patch = {
+        flavor_hint: newFlav,
+        instruct: defaultInstruct(r.emotion, newFlav)
+      };
+      if (newFlav !== "default") patch.neutral_anchor_candidate = false;
+      updateOverride(r.uid, patch);
+      refreshAll(false);
+    });
+
+    $("chkAnchor").addEventListener("change", () => {
+      if (!activeUid) return;
+      updateOverride(activeUid, { neutral_anchor_candidate: $("chkAnchor").checked });
+      refreshAll(false);
+    });
+
+    $("chkVerified").addEventListener("change", () => {
+      if (!activeUid) return;
+      updateOverride(activeUid, { verified: $("chkVerified").checked });
+      refreshAll(false);
+    });
+
+    $("instructInput").addEventListener("input", () => {
+      if (!activeUid) return;
+      updateOverride(activeUid, { instruct: $("instructInput").value });
+      renderHeaderAndPills();
+    });
+
+    $("btnSyncInstruct").addEventListener("click", () => {
+      if (!activeUid) return;
+      const r = getMergedRecord(recordByUid.get(activeUid));
+      const inst = defaultInstruct(r.emotion, r.flavor_hint);
+      updateOverride(r.uid, { instruct: inst });
+      refreshAll(false);
+    });
+
+    $("reviewerNoteInput").addEventListener("input", () => {
+      if (!activeUid) return;
+      updateOverride(activeUid, { reviewer_note: $("reviewerNoteInput").value });
+    });
+
+    $("btnRevertItem").addEventListener("click", () => {
+      if (!activeUid) return;
+      delete overrides[activeUid];
+      saveStorage();
+      refreshAll(false);
+      showToast("已恢复 " + activeUid + " 为 AI 初标");
+    });
+
+    $("btnPrev").addEventListener("click", () => stepItem(-1));
+    $("btnNext").addEventListener("click", () => stepItem(1));
+    $("btnVerifyNext").addEventListener("click", () => {
+      if (!activeUid) return;
+      updateOverride(activeUid, { verified: true });
+      const idx = filtered.findIndex((x) => x.uid === activeUid);
+      const nextUid = idx >= 0 && idx + 1 < filtered.length ? filtered[idx + 1].uid : activeUid;
+      activeUid = nextUid;
+      refreshAll($("chkAutoPlay").checked);
+    });
+
+    $("btnReplay").addEventListener("click", () => {
+      elAudio.currentTime = 0;
+      elAudio.play().catch(() => {});
+    });
+
+    $("speedSelect").addEventListener("change", () => {
+      elAudio.playbackRate = parseFloat($("speedSelect").value) || 1.0;
+    });
+
+    $("searchInput").addEventListener("input", (e) => {
+      searchQuery = e.target.value;
+      refreshAll(false);
+    });
+
+    $("sortSelect").addEventListener("change", (e) => {
+      sortMode = e.target.value;
+      refreshAll(false);
+    });
+
+    $("btnExportJsonl").addEventListener("click", exportJsonl);
+    $("btnExportCsv").addEventListener("click", exportCsv);
+
+    $("btnImport").addEventListener("click", () => $("fileImport").click());
+    $("fileImport").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          importJsonlText(String(reader.result || ""));
+        } catch (err) {
+          showToast("导入失败: " + err.message);
+        }
+      };
+      reader.readAsText(file, "utf-8");
+      e.target.value = "";
+    });
+
+    $("btnReset").addEventListener("click", () => {
+      if (!confirm("确定清空 localStorage 中保存的全部人工审核与修改记录吗？（建议先导出备份）")) return;
+      overrides = {};
+      saveStorage();
+      refreshAll(false);
+      showToast("已重置全部本地审核进度");
+    });
+
+    // Global keyboard shortcuts
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (elAudio.paused) elAudio.play().catch(() => {});
+        else elAudio.pause();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        elAudio.currentTime = 0;
+        elAudio.play().catch(() => {});
+      } else if (e.key === "j" || e.key === "J" || e.key === "ArrowDown") {
+        e.preventDefault();
+        stepItem(1);
+      } else if (e.key === "k" || e.key === "K" || e.key === "ArrowUp") {
+        e.preventDefault();
+        stepItem(-1);
+      } else if (e.key === "v" || e.key === "V") {
+        e.preventDefault();
+        if (!activeUid) return;
+        const r = getMergedRecord(recordByUid.get(activeUid));
+        updateOverride(r.uid, { verified: !r.verified });
+        refreshAll(false);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        $("btnVerifyNext").click();
+      } else if (e.key >= "1" && e.key <= "9") {
+        e.preventDefault();
+        const idx = parseInt(e.key, 10) - 1;
+        if (EMOTIONS[idx]) setEmotion(EMOTIONS[idx].id);
+      }
+    });
+  }
+
+  async function init() {
+    loadStorage();
+    bindControls();
+
+    if (window.MEGUMIN_REVIEW_DATA && Array.isArray(window.MEGUMIN_REVIEW_DATA.records)) {
+      baseRecords = window.MEGUMIN_REVIEW_DATA.records;
+    } else {
+      try {
+        const resp = await fetch("./merged_691.jsonl");
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const text = await resp.text();
+        baseRecords = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => {
+          const obj = JSON.parse(l);
+          obj.near_dups = [];
+          obj.priority_reasons = [];
+          return obj;
+        });
+      } catch (err) {
+        $("emptyState").textContent = "加载数据失败，请通过本地 HTTP 服务打开本页面并确保 review_data.js 存在：" + err.message;
+        return;
+      }
+    }
+
+    for (const r of baseRecords) recordByUid.set(r.uid, r);
+    activeUid = baseRecords.length ? baseRecords[0].uid : null;
+    refreshAll(false);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
